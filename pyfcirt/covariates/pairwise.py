@@ -4,13 +4,15 @@ from functools import lru_cache
 from math import ceil, isfinite, lgamma, log, prod
 from numbers import Integral, Real
 
+import jax.numpy as jnp
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
+from jax import enable_x64, jit, lax
+from jax.scipy.special import logsumexp, ndtri
 from pytensor.tensor.random.op import RandomVariable
 from scipy.interpolate import PchipInterpolator
 from scipy.linalg import helmert
-from scipy.special import logsumexp, ndtri
 from scipy.stats import qmc
 
 
@@ -30,18 +32,33 @@ def _penalty(values, contrasts, cutoff, *, tensor=np):
     return tensor.minimum(tensor.abs(distances), cutoff).sum(axis=-1)
 
 
+@jit
+def _sobol_log_weight(points, contrasts, strengths, cutoff, base_sd):
+    """Sum unnormalized weights while bounding the strength-by-point workspace."""
+
+    def accumulate(total, chunk):
+        penalty = _penalty(base_sd * ndtri(chunk), contrasts, cutoff, tensor=jnp)
+        return jnp.logaddexp(total, logsumexp(-strengths[:, None] * penalty, axis=-1)), None
+
+    total, _ = lax.scan(accumulate, jnp.full_like(strengths, -jnp.inf), points)
+    return total
+
+
 @lru_cache(maxsize=32)
 def _truncated_log_mass(groups, strength, cutoff, base_sd):
     """Integrate over shared Sobol points at one or more fixed strengths."""
     _, contrasts = _group_contrasts(groups)
-    strengths = np.atleast_1d(strength)[:, None]
+    strengths = np.atleast_1d(strength).astype(np.float64)
 
     def integrate(order, seed):
         net = qmc.Sobol(groups - 1, scramble=True, seed=seed)
         total = -np.inf
-        for _ in range(2 ** (order - 12)):
-            penalty = _penalty(base_sd * ndtri(net.random(4096)), contrasts, cutoff)
-            total = np.logaddexp(total, logsumexp(-strengths * penalty, axis=-1))
+        # Stream fixed-size blocks so refinement reuses the same compiled kernel.
+        with enable_x64():
+            for _ in range(2 ** (order - 15)):
+                points = net.random(2**15).reshape(8, 4096, groups - 1)
+                weights = _sobol_log_weight(points, contrasts, strengths, cutoff, base_sd)
+                total = np.logaddexp(total, np.asarray(weights))
         return total - order * log(2)
 
     previous = integrate(15, 17)
