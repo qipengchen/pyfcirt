@@ -92,6 +92,34 @@ def test_bayes_factor_reuses_fitted_groups_and_prior(law):
     assert_allclose(direct["mean"], -reverse["mean"])
 
 
+@pytest.mark.parametrize("law", ["laplace", "pairwise_l1", "truncated_l1"])
+def test_dif_shared_strength_and_fixed_override(law):
+    model = _tirt(law)
+    native = model.build()
+    strength_nodes = [
+        name
+        for name in native.named_vars
+        if name.startswith("dif_strength_") and not name.endswith("_raw")
+    ]
+    assert len(strength_nodes) == 2
+    assert np.isfinite(native.compile_logp(mode="JAX")(native.initial_point()))
+    strengths = pm.draw([native[name] for name in strength_nodes], draws=500, random_seed=671)
+    assert np.all(np.array(strengths) > 0)
+    if law == "laplace":
+        assert_allclose(np.mean(np.square(strengths), axis=1), 10, rtol=0.09)
+
+    fixed = {"b": 0.3} if law == "laplace" else {"strength": 3.0}
+    assert all(
+        plan.dif_strength is None for plan in _tirt(law, prior_options=fixed).prepared.regressions
+    )
+    user = {"strength_prior": pm.Uniform.dist(1, 3)}
+    custom = _tirt(law, prior_options=user).build()
+    explicit = [node for node in custom.free_RVs if node.name.startswith("dif_strength_")]
+    vals = pm.draw(explicit, draws=50, random_seed=273)
+    assert len(vals) == 2
+    assert np.all((np.array(vals) >= 1) & (np.array(vals) <= 3))
+
+
 def test_bayes_factor_rejects_a_single_comparison_from_three_groups():
     model = _tirt("laplace", sites=("A", "B", "C"))
     model.attach_samples(_prior_as_samples(model, draws=80))

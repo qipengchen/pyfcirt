@@ -175,7 +175,7 @@ def _check_bf_plan(prepared, plan, matrix, *, group_count):
         or any(models[index] != "TIRT" for target in plan.targets for index in target.unit_indices)
         or np.any(plan.standardized_coefficients)
     ):
-        raise ValueError("Bayes factors require one fixed-scale, two-group TIRT coefficient")
+        raise ValueError("Bayes factors require one eligible two-group TIRT coefficient")
     inclusion = set()
     for prior in plan.priors.values():
         op = prior.owner.op

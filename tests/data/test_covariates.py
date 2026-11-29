@@ -1016,11 +1016,13 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
     assert np.isnan(prepared.parameter_layouts["cutpoint"].fixed).all()
     assert np.count_nonzero(prepared.person_effect_pools["loading"][0][1] >= 0) == 10
     assert np.count_nonzero(prepared.person_effect_pools["cutpoint"][0][1] >= 0) == 5
-    for plan, scale in ((loading, 1 / 6), (cutpoint, 0.25)):
+    for plan, scale in ((loading, 1.0), (cutpoint, 0.25)):
         block = plan.blocks[0]
         for prior in block.priors.values():
             assert isinstance(prior.owner.op, pm.Laplace.rv_type)
             assert_allclose(prior.owner.op.dist_params(prior.owner)[1].eval(), scale)
+    assert loading.dif_strength is not None
+    assert cutpoint.dif_strength is None
     assert "Reference levels: {'site': 'A', 'language': 'en'}" in model.summary()
     assert "DIF anchors (cutpoints ~ site * language): (('B1', 'B1_1', 'B1_2'),)" in model.summary()
     native = model.build()
@@ -1628,6 +1630,7 @@ def test_native_conditional_density_gradients_and_fixed_slots(family):
             )
         },
         blocks_by_kind={layout.kind: [layout]},
+        regressions=(),
     )
     with pm.Model(coords={"entity": range(3)}) as graph:
         bindings = ParameterFactory(prepared).build(

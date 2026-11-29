@@ -8,8 +8,9 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.integrate import quad
 from scipy.linalg import helmert
+from scipy.stats import norm
 
-from pyfcirt.covariates.pairwise import PairwiseL1
+from pyfcirt.covariates.pairwise import PairwiseL1, _conditional_log_mass
 
 
 @pytest.mark.parametrize("cutoff", [None, 0.5])
@@ -56,3 +57,19 @@ def test_ordinary_pairwise_spacing_rates():
     assert_allclose(spacings.mean(axis=0), 1 / (strength * k * (groups - k)), rtol=0.05)
     with pytest.raises(ValueError, match="at least two"):
         PairwiseL1.dist(1)
+
+
+def test_conditional_truncated_mass_matches_independent_two_group_quadrature():
+    strength = pt.scalar("strength")
+    log_mass = _conditional_log_mass(2, strength, 6.0, 0.5, 0.55)
+    evaluate = pytensor.function([strength], [log_mass, pt.grad(log_mass, strength)], mode="JAX")
+    for value in np.linspace(0.1, 6, 13):
+
+        def integrand(z, strength_value=value):
+            return 2 * norm.pdf(z, scale=0.55 * np.sqrt(2)) * np.exp(-strength_value * min(z, 0.5))
+
+        mass = quad(integrand, 0, 0.5)[0] + quad(integrand, 0.5, np.inf)[0]
+        derivative = -quad(lambda z: z * integrand(z), 0, 0.5)[0]
+        derivative -= 0.5 * quad(integrand, 0.5, np.inf)[0]
+        result = evaluate(value)
+        assert_allclose(result, [np.log(mass), derivative / mass], atol=5e-5)

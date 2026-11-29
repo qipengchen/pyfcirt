@@ -8,6 +8,7 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 from pytensor.tensor.random.op import RandomVariable
+from scipy.interpolate import PchipInterpolator
 from scipy.linalg import helmert
 from scipy.special import logsumexp, ndtri
 from scipy.stats import qmc
@@ -31,27 +32,49 @@ def _penalty(values, contrasts, cutoff, *, tensor=np):
 
 @lru_cache(maxsize=32)
 def _truncated_log_mass(groups, strength, cutoff, base_sd):
-    """Integrate the penalty under the Gaussian proposal before building the RV."""
+    """Integrate over shared Sobol points at one or more fixed strengths."""
     _, contrasts = _group_contrasts(groups)
+    strengths = np.atleast_1d(strength)[:, None]
 
     def integrate(order, seed):
         net = qmc.Sobol(groups - 1, scramble=True, seed=seed)
-        log_weight = [
-            logsumexp(-strength * _penalty(base_sd * ndtri(net.random(4096)), contrasts, cutoff))
-            for _ in range(2 ** (order - 12))
-        ]
-        return float(logsumexp(log_weight) - order * log(2))
+        total = -np.inf
+        for _ in range(2 ** (order - 12)):
+            penalty = _penalty(base_sd * ndtri(net.random(4096)), contrasts, cutoff)
+            total = np.logaddexp(total, logsumexp(-strengths * penalty, axis=-1))
+        return total - order * log(2)
 
     previous = integrate(15, 17)
     for order in (16, 17, 18, 19):
         first, second = (integrate(order, seed) for seed in (17, 29))
-        if max(abs(first - previous), abs(second - first)) <= 5e-4:
-            estimate = float(np.logaddexp(first, second) - log(2))
-            if estimate < log(1e-3):
+        if max(np.max(abs(first - previous)), np.max(abs(second - first))) <= 5e-4:
+            estimate = np.logaddexp(first, second) - log(2)
+            if np.min(estimate) < log(1e-3):
                 raise ValueError("PairwiseL1 rejection sampling accepts fewer than 0.1% of draws")
-            return estimate
+            return tuple(estimate) if isinstance(strength, tuple) else float(estimate[0])
         previous = first
     raise ValueError("PairwiseL1 could not resolve the truncated prior's normalizing constant")
+
+
+@lru_cache(maxsize=32)
+def truncated_normalizer(groups, upper, cutoff, base_sd):
+    """Tabulate a differentiable log normalizer on the strength prior's support."""
+    for count in (33, 65, 129):
+        grid = np.linspace(0, upper, 2 * count - 1)
+        mass = np.asarray(_truncated_log_mass(groups, tuple(grid), cutoff, base_sd))
+        spline = PchipInterpolator(grid[::2], mass[::2])
+        if np.max(abs(spline(grid[1::2]) - mass[1::2])) <= 1e-4:
+            return spline.c, upper / (count - 1)
+    raise ValueError("PairwiseL1 could not interpolate the truncated prior's normalizing constant")
+
+
+def _conditional_log_mass(groups, strength, upper, cutoff, base_sd):
+    coefficients, step = truncated_normalizer(groups, upper, cutoff, base_sd)
+    # The last knot belongs to the final interval, with its full local offset.
+    index = pt.clip(pt.cast(pt.floor(strength / step), "int64"), 0, coefficients.shape[1] - 1)
+    c3, c2, c1, c0 = (pt.constant(row, dtype=strength.dtype)[index] for row in coefficients)
+    x = strength - step * index
+    return ((c3 * x + c2) * x + c1) * x + c0
 
 
 class PairwiseL1RV(RandomVariable):
@@ -121,6 +144,16 @@ class PairwiseL1(pm.Continuous):
         else:
             log_density = -_truncated_log_mass(groups, strength, cutoff, base_sd)
         return super().dist([basis, contrasts, strength, cutoff, base_sd, log_density], **kwargs)
+
+    @classmethod
+    def conditioned(cls, template, name, shape, strength, upper):
+        """Bind a truncated native RV to a bounded scalar strength."""
+        basis, contrasts, _, cutoff, base_sd, _ = cls.rv_op.dist_params(template.owner)
+        log_mass = _conditional_log_mass(
+            shape[-1] + 1, strength, upper, float(cutoff.data), float(base_sd.data)
+        )
+        prior = cls.rv_op(basis, contrasts, strength, cutoff, base_sd, -log_mass, size=shape[:-1])
+        return pm.modelcontext(None).register_rv(prior, name)
 
     @staticmethod
     def support_point(rv, size, *parameters):

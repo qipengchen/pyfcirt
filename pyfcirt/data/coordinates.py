@@ -268,6 +268,7 @@ class PreparedRegression:
     coefficient_entries: np.ndarray
     targets: tuple[RegressionTarget, ...]
     standardized_coefficients: np.ndarray | None = None
+    dif_strength: tuple[TensorVariable, bool, float | None] | None = None
 
     @property
     def person_effects(self) -> bool:

@@ -174,6 +174,11 @@ and any retained hierarchical scales using their prepared pool indices.
 Explicit coefficient priors and joint contrast priors use fitted units
 directly. The analysis uses the frozen encoder to compare two profiles at
 the same baseline draw, then reports the difference on the parameter scale.
+A DIF regression may carry a single frozen strength declaration for its
+free coefficient pools. Construction binds the scalar strength once and
+publishes the resulting coefficients in the existing layout. Analysis and
+scoring use those coefficients on the declared regression scale.
+
 Data preparation resolves DIF anchor IDs against the selected parameter entries
 before allocating coefficient pools. Anchored entries keep their ordinary
 measurement bindings and receive no respondent offset for that term.

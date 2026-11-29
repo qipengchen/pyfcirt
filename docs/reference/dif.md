@@ -60,20 +60,20 @@ to see the eligible targets for the prepared design.
   0.2) and `slab_sd` (default 1.0 on the regression scale) in `prior_options`.
   Fit with `nuts_sampler="pymc"` to use native compound sampling for the
   binary inclusion indicators and continuous parameters.
-- **prior_options** sets Laplace `b` or the chosen pairwise parameters.
-  The automatic Laplace scales are 1/6 for loading effects and 1/3 for other
-  effects, divided by the fitted continuous predictor scale for numeric terms.
-  Smaller `b` gives stronger Laplace shrinkage. Larger `strength` gives
-  stronger pairwise shrinkage.
-  Ordinary pairwise L1 defaults to `strength=3.0`. For truncated L1 on
-  loading magnitudes, the default strength is `3 * sqrt(N / 800) * (2 / S)`,
-  where `N` is the number of respondents in the fitted design and `S` is
-  the number of represented groups for that DIF term. For an explicit
-  crossed term, `S` counts observed group combinations. The strength is
-  3.0 for 800 respondents in two groups. Other targets use `strength=1.5`
-  under truncated L1, which uses `cutoff=0.5` and `base_sd=0.55` for all
-  targets by default. An explicit `strength` overrides the default.
-  These settings apply on the selected parameter's regression scale.
+- **prior_options** accepts a fixed Laplace scale `b`, a fixed pairwise
+  `strength`, or a scalar positive PyMC `strength_prior` for the strength
+  itself. Fixed values and a custom hyperprior are mutually exclusive.
+  Without either, each DIF target and declared term shares one strength
+  across its free coefficients. The two TIRT targets therefore learn separate
+  strengths. For Laplace, the default is λ² ~ Gamma(shape=10, rate=1),
+  following Chen et al. (2022), and the Laplace scale is 1/λ. Divide this scale by the fitted predictor scale for
+  numeric terms. For ordinary Pairwise L1, λ² ~ Gamma(10, 10/3²).
+  Truncated L1 uses λ² ~ Gamma(10, 10/λ₀²), restricted to
+  0.5λ₀ ≤ λ ≤ 2λ₀. Its reference strength λ₀ is 1.5, or
+  `3 * sqrt(N / 800) * (2 / S)` for loading magnitudes, with N respondents
+  and S represented groups. The DIF cutoff defaults to 0.5 and the
+  Gaussian base SD to 0.55. A custom truncated-L1 strength prior needs a
+  finite positive upper bound.
 - **anchors** in a target configuration identify statement IDs, item IDs,
   or comparison keys `(block_id, statement_1, statement_2)`. The selected
   parameters share their estimated baseline across all levels of the
@@ -125,9 +125,12 @@ individual comparisons.
 ### Per-parameter Bayes factors
 
 Set `bayes_factor=True` to add Savage–Dickey Bayes factors for one two-group
-TIRT contrast and independent, fixed-scale coefficient priors. Supply one
-categorical comparison through `contrasts`. Supported priors are fixed-scale
-Normal or Laplace, Pairwise L1, and truncated Pairwise L1. Each reported target
+TIRT contrast. Supply one categorical comparison through `contrasts`.
+Supported continuous priors are fixed-scale Normal and fixed- or random-strength
+Laplace, Pairwise L1 and truncated Pairwise L1. For random strength, the null
+uses the conditional prior of the remaining parameters given a zero contrast
+in the full model. A custom strength prior must yield a finite marginal density
+at zero for the tested contrast. Each reported target
 must have a single free coefficient for the requested comparison. Anchors and
 fixed parameters have no free contrast to test.
 
@@ -142,7 +145,8 @@ be at least 40.
 `random_seed` makes prior sampling reproducible. Both the prior and posterior
 draws use the same fitted encoder and contrast.
 When attaching posterior draws, rebuild the model with the DIF coefficient
-priors and bindings used to fit those draws.
+priors and bindings used to fit those draws. When restoring a fit from before
+the default changed, supply its original fixed `b` or `strength` explicitly.
 
 For continuous priors, the table reports the BF values returned by
 [ArviZ](https://python.arviz.org/projects/stats/en/latest/api/generated/arviz_stats.bayes_factor.html).
@@ -233,6 +237,21 @@ model.add_dif_terms(
 )
 ```
 
+### Set a strength hyperprior
+
+This example uses a Gamma prior on the Laplace strength λ itself. The default
+Gamma prior is on λ². One strength is shared across the selected free cutpoints.
+
+```python
+import pymc as pm
+
+model.add_dif_terms(
+    "fc.cutpoints",
+    formula="site",
+    prior_options={"strength_prior": pm.Gamma.dist(alpha=8, beta=2)},
+)
+```
+
 ### Compare sites within each language
 
 For a teaching illustration, assign two synthetic language labels within each
@@ -282,6 +301,8 @@ rejection sampling during construction. The integrated proposal acceptance
 must be at least 0.1%. Specify at least two groups.
 
 ## References
+
+Chen, S. M., Bauer, D. J., Belzak, W. M., & Brandt, H. (2022). Advantages of spike and slab priors for detecting differential item functioning relative to other Bayesian regularizing priors and frequentist lasso. *Structural Equation Modeling: A Multidisciplinary Journal, 29*(1), 122–139. [https://doi.org/10.1080/10705511.2021.1948335](https://doi.org/10.1080/10705511.2021.1948335)
 
 Chen, Y., Li, C., Ouyang, J., & Xu, G. (2023). DIF statistical inference without knowing anchoring items. *Psychometrika, 88*(4), 1097–1122. [https://doi.org/10.1007/s11336-023-09930-9](https://doi.org/10.1007/s11336-023-09930-9)
 
