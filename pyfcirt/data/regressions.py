@@ -18,7 +18,7 @@ from jax import enable_x64
 
 from pyfcirt.common.validation import align_rows, identifier
 from pyfcirt.covariates.design import fit_design, pairwise_design
-from pyfcirt.covariates.pairwise import PairwiseL1
+from pyfcirt.covariates.pairwise import PairwiseL1, truncated_normalizer
 from pyfcirt.covariates.specification import Regression, _measurement_level, validate_formula
 from pyfcirt.data.arrays import LayoutBuilder, merge_prepared
 from pyfcirt.data.constraints import (
@@ -29,7 +29,14 @@ from pyfcirt.data.constraints import (
 )
 from pyfcirt.data.coordinates import REGRESSION_KINDS, REGRESSION_POOL_FIELDS, finalize_parameters
 from pyfcirt.data.grouping import theta_target_indices
-from pyfcirt.models.priors import PriorPreparation, prior_shape, require_proper, subset_prior
+from pyfcirt.models.priors import (
+    PriorPreparation,
+    prior_shape,
+    prior_support,
+    require_proper,
+    subset_prior,
+    validate_prior,
+)
 from pyfcirt.models.specification import (
     conditional_defaults,
     person_effect_defaults,
@@ -305,7 +312,14 @@ def _rank_check(matrix, label):
 
 
 def _resolve_coefficients(
-    spec, design, pool_defaults, qualified_priors=None, *, person_effects=False, laplace=False
+    spec,
+    design,
+    pool_defaults,
+    qualified_priors=None,
+    *,
+    person_effects=False,
+    laplace=False,
+    learn_strength=False,
 ):
     qualified_priors = qualified_priors or {}
     if unknown := qualified_priors.keys() - {type(model).__name__ for model, _ in pool_defaults}:
@@ -349,7 +363,11 @@ def _resolve_coefficients(
                     if laplace:
                         # Loading effects live on the log scale. Continuous terms
                         # use the scale of their frozen formula design columns.
-                        b = 1 / 6 if role == "loading_magnitude" else 1 / 3
+                        b = (
+                            1
+                            if learn_strength
+                            else (1 / 6 if role == "loading_magnitude" else 1 / 3)
+                        )
                         prior = PriorPreparation.default(pm.Laplace.dist, mu=0, b=b * sigma)
                     else:
                         prior = PriorPreparation.default(pm.Normal.dist, mu=0, sigma=sigma)
@@ -392,6 +410,7 @@ def _coefficient_layout(
             qualified_priors,
             person_effects=person_effects,
             laplace=laplace,
+            learn_strength="dif_strength" in design.attrs,
         )
     else:
         native = [joint_prior]
@@ -925,6 +944,7 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
     if options.get("categorical") and not categorical:
         raise ValueError("DIF groups require categorical columns; cast numeric group labels")
     joint_prior = None
+    reference, bounded = sqrt(10), False
     if categorical and (pairwise := options.get("pairwise")) is not None:
         if (
             spec.priors
@@ -935,13 +955,13 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
             raise ValueError("PairwiseL1 supplies the entire joint coefficient prior")
         design = pairwise_design(design)
         group_count = len(design.attrs["group_basis"])
-        if "strength" not in pairwise and pairwise.get("cutoff") is not None:
-            strength = 1.5
-            if target == "loading_magnitude":
-                # Match strength 3 at 800 respondents and two represented groups.
-                strength = 3.0 * sqrt(design.sizes["row"] / 800) * (2 / group_count)
-            pairwise = {**pairwise, "strength": strength}
-        joint_prior = PairwiseL1.dist(group_count, **pairwise)
+        bounded = pairwise.get("cutoff") is not None
+        reference = 1.5 if bounded else 3.0
+        if bounded and target == "loading_magnitude":
+            reference = 3.0 * sqrt(design.sizes["row"] / 800) * (2 / group_count)
+        settings = {key: value for key, value in pairwise.items() if key != "strength_prior"}
+        settings.setdefault("strength", reference)
+        joint_prior = PairwiseL1.dist(group_count, **settings)
     _, defaults, targets, _, labels, anchors = _item_targets(
         constant,
         selected,
@@ -950,6 +970,30 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
         shared=options.get("shared", False),
         anchors=options.get("anchors", ()),
     )
+    if defaults and options.get("learn_strength"):
+        prior = options["strength_prior"]
+        squared = prior is None
+        upper = None
+        if squared:
+            prior = pm.Gamma.dist(alpha=10, beta=10 / reference**2)
+            if bounded:
+                upper = 2 * reference
+                prior = pm.Truncated.dist(prior, lower=(reference / 2) ** 2, upper=upper**2)
+        else:
+            validate_prior(prior, shape=(), role="DIF strength")
+            require_proper(prior, role="DIF strength")
+            lower, limit = prior_support(prior)
+            if lower < 0 or limit <= 0:
+                raise ValueError("DIF strength prior must have positive support")
+            if bounded:
+                if not isfinite(limit):
+                    raise ValueError(
+                        "Truncated PairwiseL1 strength prior requires a finite upper bound"
+                    )
+                upper = float(limit)
+        if upper is not None:
+            truncated_normalizer(group_count, upper, pairwise["cutoff"], pairwise["base_sd"])
+        design.attrs["dif_strength"] = (prior, squared, upper)
     return design, defaults, targets, labels, joint_prior, anchors
 
 

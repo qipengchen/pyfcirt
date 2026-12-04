@@ -14,7 +14,7 @@ from pymc.distributions.transforms import _default_transform
 from pymc.logprob.transforms import IntervalTransform, LogTransform
 from pytensor import config, wrap_jax
 
-from pyfcirt.covariates.model import apply_person_effects
+from pyfcirt.covariates.model import apply_person_effects, bind_dif_coefficient
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.priors import (
     bind_prior,
@@ -51,6 +51,11 @@ class ParameterFactory:
         self.layouts = prepared.parameter_layouts
         self.blocks = prepared.blocks_by_kind
         self.bindings = {}
+        self._dif_strengths = {
+            plan.blocks[0].binding_id: plan.dif_strength
+            for plan in prepared.regressions
+            if plan.dif_strength is not None
+        }
 
     def build(self, kinds, *, regressions=None):
         """Construct each final kind once, using its prepared native blocks."""
@@ -130,23 +135,33 @@ class ParameterFactory:
             shape=shape,
         )
 
-    @classmethod
-    def _free_draws(cls, layout, regressions):
+    def _free_draws(self, layout, regressions):
         """Yield native free draws in each prepared prior group."""
         multiple = layout.prior_role_index is not None
+        strength, upper = None, None
+        if (spec := self._dif_strengths.get(layout.binding_id)) is not None:
+            prior, squared, upper = spec
+            name = f"dif_strength_{layout.binding_id}"
+            strength = bind_prior(prior, name=f"{name}_squared_raw" if squared else name, shape=())
+            if squared:
+                strength = pm.Deterministic(name, pt.sqrt(strength))
         for role, positions in layout.prior_groups:
             binding = None if regressions is None else regressions.get((layout.binding_id, role))
             if binding is not None:
                 yield (
                     positions,
-                    cls.regression(layout, role=role, size=len(positions), binding=binding),
+                    self.regression(layout, role=role, size=len(positions), binding=binding),
                 )
                 continue
             name = f"_parameter_{layout.binding_id}{'_' + role if multiple else ''}"
             declaration = layout.priors[role]
             shape = layout.prior_shapes[role]
-            if layout.ordered:
-                draw = cls.ordered(
+            if strength is not None:
+                draw = bind_dif_coefficient(
+                    declaration, name=f"{name}_raw", shape=shape, strength=strength, upper=upper
+                )
+            elif layout.ordered:
+                draw = self.ordered(
                     f"{name}_raw", declaration, rows=shape[0], count=layout.shape[-1]
                 )
             else:
@@ -158,7 +173,7 @@ class ParameterFactory:
                 if noncentered:
                     node = declaration.owner
                     mean, scale = node.op.dist_params(node)
-                    draw = cls.scaled(
+                    draw = self.scaled(
                         name,
                         pm.Normal.dist(mu=0, sigma=1),
                         scale,

@@ -11,6 +11,9 @@ import pytensor.tensor as pt
 from pytensor import wrap_jax
 from pytensor.tensor.variable import TensorVariable
 
+from pyfcirt.covariates.pairwise import PairwiseL1, PairwiseL1RV
+from pyfcirt.models.priors import bind_prior
+
 if TYPE_CHECKING:
     from pyfcirt.data.coordinates import PreparedRegression
 
@@ -23,6 +26,17 @@ class RegressionBinding:
     scale: object | None
     conditional: Mapping
     noncentered: bool
+
+
+def bind_dif_coefficient(declaration, *, name, shape, strength, upper):
+    """Bind one frozen coefficient pool to its declaration's shared strength."""
+    op = declaration.owner.op
+    if isinstance(op, PairwiseL1RV):
+        if upper is not None:
+            return PairwiseL1.conditioned(declaration, name, shape, strength, upper)
+        unit = PairwiseL1.dist(shape[-1] + 1)
+        return bind_prior(unit, name=name, shape=shape) / strength
+    return bind_prior(declaration, name=name, shape=shape) / strength
 
 
 def _measurement_mean(matrix, coefficients):

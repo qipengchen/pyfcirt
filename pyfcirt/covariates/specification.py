@@ -278,16 +278,18 @@ def _dif_prior(prior, settings):
             raise ValueError("A native DIF coefficient prior must be scalar")
         defaults, allowed = {}, ()
     elif prior == "laplace":
-        defaults, allowed = {}, ("b",)
+        defaults, allowed = {}, ("b", "strength_prior")
+    elif prior == "spike_and_slab":
+        defaults = {"inclusion_prob": 0.2, "slab_sd": 1.0}
+        allowed = defaults.keys()
     elif prior == "hierarchical":
         allowed = RegressionOptions.__annotations__.keys() - {"deviation_noncentered"}
         defaults = {}
     elif prior == "pairwise_l1":
-        defaults = {"strength": 3.0}
-        allowed = defaults.keys()
+        defaults, allowed = {}, ("strength", "strength_prior")
     elif prior == "truncated_l1":
         defaults = {"cutoff": 0.5, "base_sd": 0.55}
-        allowed = defaults.keys() | {"strength"}
+        allowed = defaults.keys() | {"strength", "strength_prior"}
     else:
         raise ValueError("Unknown DIF prior; supply a supported name or a PyMC distribution")
     if unknown := settings.keys() - allowed:
@@ -295,10 +297,29 @@ def _dif_prior(prior, settings):
     result = {**defaults, **settings}
     if "cutoff" in result and result["cutoff"] is None:
         raise ValueError("Truncated L1 requires a finite positive cutoff")
+    if "strength_prior" in result and {"b", "strength"} & result.keys():
+        raise ValueError("Supply fixed DIF strength or strength_prior, not both")
+    if "strength_prior" in result and not isinstance(result["strength_prior"], TensorVariable):
+        raise TypeError("strength_prior must be an unnamed scalar PyMC distribution")
     if "b" in result:
         b = result["b"]
         if isinstance(b, bool) or not isinstance(b, Real) or not isfinite(b) or b <= 0:
             raise ValueError("Laplace b must be finite and positive")
+    if prior == "spike_and_slab":
+        probability, scale = result["inclusion_prob"], result["slab_sd"]
+        if (
+            isinstance(probability, bool)
+            or not isinstance(probability, Real)
+            or not 0 < probability < 1
+        ):
+            raise ValueError("Spike-and-slab inclusion_prob must be strictly between zero and one")
+        if (
+            isinstance(scale, bool)
+            or not isinstance(scale, Real)
+            or not isfinite(scale)
+            or scale <= 0
+        ):
+            raise ValueError("Spike-and-slab slab_sd must be finite and positive")
     return result
 
 
@@ -361,6 +382,12 @@ def dif_declarations(
             if law is prior or (isinstance(law, str) and isinstance(prior, str) and law == prior)
             else {}
         )
+        if "strength_prior" in specific:
+            inherited = {
+                key: value for key, value in inherited.items() if key not in {"b", "strength"}
+            }
+        elif {"b", "strength"} & specific.keys():
+            inherited = {key: value for key, value in inherited.items() if key != "strength_prior"}
         settings = _dif_prior(law, {**inherited, **specific})
         is_pairwise = isinstance(law, str) and law in {"pairwise_l1", "truncated_l1"}
         for rhs, columns, category in terms:
@@ -369,6 +396,11 @@ def dif_declarations(
                 regression_options = {"priors": {"common": law}}
             elif laplace and "b" in settings:
                 regression_options = {"priors": {"common": pm.Laplace.dist(mu=0, b=settings["b"])}}
+            elif law == "spike_and_slab":
+                from pyfcirt.covariates.spike_slab import spike_and_slab
+
+                template = spike_and_slab(settings["inclusion_prob"], settings["slab_sd"])
+                regression_options = {"priors": {"common": template}}
             elif law == "hierarchical":
                 regression_options = settings
             else:
@@ -381,6 +413,9 @@ def dif_declarations(
                 "categorical": category,
                 "pairwise": settings if is_pairwise else None,
                 "laplace": laplace,
+                "learn_strength": (laplace or is_pairwise)
+                and not ({"b", "strength"} & settings.keys()),
+                "strength_prior": settings.get("strength_prior"),
                 "shared": method == "shared",
                 "anchors": tuple(anchors),
                 "reference_levels": dict(levels),

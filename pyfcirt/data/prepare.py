@@ -1024,6 +1024,7 @@ class PreparedInputs:
                     design=design,
                     blocks=blocks,
                     priors=design.attrs["resolved_priors"],
+                    dif_strength=design.attrs.get("dif_strength"),
                     coefficient_positions=positions,
                     coefficient_entries=entries,
                     targets=tuple(targets),
