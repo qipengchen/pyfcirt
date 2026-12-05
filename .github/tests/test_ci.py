@@ -25,6 +25,7 @@ class CITests(unittest.TestCase):
                 False,
             ),
             ("tests/test_io.py", ["tests/test_io.py"], False),
+            ("tests/integration/test_mcmc_smoke.py", [], False),
             ("scripts/ci.py", [], False),
             (".github/workflows/docs.yml", [], False),
             ("tests/helpers.py", ["tests"], True),
@@ -84,6 +85,31 @@ class CITests(unittest.TestCase):
         for name in ("pyproject.toml", "pyfcirt/py.typed", "pyfcirt/_example_data/new.json"):
             self.assertTrue(ci.select(ROOT, [("M", name)])["package"])
 
+    def test_r_runs_for_explicit_full_checks_or_interface_changes(self):
+        self.assertTrue(ci.select(ROOT, [], full=True)["run_r"])
+        for name in (
+            "r/pyfcirt/tests/tirt.R",
+            "pyfcirt/__init__.py",
+            "pyfcirt/model.py",
+            "pyfcirt/analysis/output.py",
+            "pyfcirt/analysis/summary.py",
+            "pyfcirt/analysis/dif.py",
+            "pyfcirt/analysis/description.py",
+        ):
+            with self.subTest(name=name):
+                self.assertTrue(ci.select(ROOT, [("M", name)])["run_r"])
+        plan = ci.select(ROOT, [("R-old", "r/pyfcirt/tests/old.R")])
+        self.assertTrue(plan["run_r"])
+        self.assertFalse(plan["tests"])
+        for name in (
+            "README.md",
+            "pyfcirt/models/graph.py",
+            "pyfcirt/unknown.py",
+            "r-other/test.R",
+        ):
+            with self.subTest(name=name):
+                self.assertFalse(ci.select(ROOT, [("M", name)])["run_r"])
+
     def test_baseline_uses_complete_pr_range_or_push_before(self):
         with patch.object(ci, "git", side_effect=[b"base\n", b"common\n"]) as git:
             event = {"before": "previous-pr-head", "pull_request": {"base": {"sha": "base-sha"}}}
@@ -141,12 +167,27 @@ class CITests(unittest.TestCase):
             ):
                 self.assertEqual(ci.main(), 0)
             result = json.loads(plan.read_text(encoding="utf-8"))
+            outputs = output.read_text(encoding="utf-8").splitlines()
             self.assertEqual(result["tests"], ["tests"])
             self.assertTrue(result["fallback"])
-            self.assertIn("tests=true", output.read_text(encoding="utf-8"))
-            self.assertIn("full=true", output.read_text(encoding="utf-8"))
+            self.assertIn("tests=true", outputs)
+            self.assertIn("full=true", outputs)
+            self.assertIn("run_r=false", outputs)
 
-    def test_workflow_keeps_native_commands_and_no_mcmc(self):
+    def test_cli_exports_r_output_for_full_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan = Path(directory) / "plan.json"
+            output = Path(directory) / "outputs"
+            with (
+                patch.object(ci, "git", return_value=b"head\n"),
+                patch.object(sys, "argv", ["ci.py", "--plan", str(plan)]),
+                patch.dict(os.environ, {"FULL_CHECKS": "true", "GITHUB_OUTPUT": str(output)}),
+                patch("builtins.print"),
+            ):
+                self.assertEqual(ci.main(), 0)
+            self.assertIn("run_r=true", output.read_text(encoding="utf-8").splitlines())
+
+    def test_workflow_keeps_native_commands_and_gates_r_and_mcmc(self):
         text = (ROOT / ".github/workflows/ci.yml").read_text()
         self.assertEqual(text.count("branches: [main]"), 2)
         for required in (
@@ -160,6 +201,10 @@ class CITests(unittest.TestCase):
             "github.event_name == 'push'",
             "--cov-branch",
             "not slow and not reference and not recovery",
+            "needs.plan.outputs.run_r == 'true'",
+            "PYFCIRT_R_INTEGRATION: 'true'",
+            "PYFCIRT_R_SAMPLE: 'false'",
+            "github.event_name == 'workflow_dispatch' && inputs.mcmc_smoke",
         ):
             self.assertIn(required, text)
         self.assertNotIn("pull_request_target", text)

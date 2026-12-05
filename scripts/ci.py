@@ -63,6 +63,14 @@ CI_FILES = {
     "scripts/check_docs.py",
     ".github/tests/test_ci.py",
 }
+R_API_FILES = {
+    "pyfcirt/__init__.py",
+    "pyfcirt/model.py",
+    "pyfcirt/analysis/output.py",
+    "pyfcirt/analysis/summary.py",
+    "pyfcirt/analysis/dif.py",
+    "pyfcirt/analysis/description.py",
+}
 
 
 def git(root, *args):
@@ -106,6 +114,7 @@ def select(root, changes, *, full=False):
         lint=[],
         docs=[],
         package=full,
+        run_r=full,
         reasons=[],
         fallback=[],
     )
@@ -115,8 +124,13 @@ def select(root, changes, *, full=False):
         patterns = RULES.get(name) or FOLDERS.get(Path(name).parent.as_posix())
         if path.is_file() and path.suffix in {".py", ".ipynb"}:
             lint.add(name)
+        plan["run_r"] |= name.startswith("r/") or name in R_API_FILES
         if name in CI_FILES:
             reason = "CI self-checks only"
+        elif name.startswith("r/"):
+            reason = "R interface tests"
+        elif name == "tests/integration/test_mcmc_smoke.py":
+            reason = "manual MCMC smoke tests only"
         elif name.startswith("tests/"):
             if path.name.startswith("test_") and path.suffix == ".py":
                 if path.is_file():
@@ -193,14 +207,14 @@ def main():
         plan = select(root, [] if full else changed_files(root, base, head), full=full)
         plan.update(base=base, head=head)
     except (ValueError, subprocess.CalledProcessError) as error:
-        plan = select(root, [], full=False)
+        plan = select(root, [], full=full)
         plan.update(full=True, tests=["tests"], fallback=[str(error)])
     args.plan.parent.mkdir(parents=True, exist_ok=True)
     args.plan.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(plan, indent=2))
     if output := os.environ.get("GITHUB_OUTPUT"):
         with Path(output).open("a", encoding="utf-8") as stream:
-            for key in ("full", "tests", "lint", "docs", "package"):
+            for key in ("full", "tests", "lint", "docs", "package", "run_r"):
                 stream.write(f"{key}={str(bool(plan[key])).lower()}\n")
     return 0
 

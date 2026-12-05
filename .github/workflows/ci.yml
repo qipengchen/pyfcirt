@@ -11,6 +11,10 @@ on:
         description: Run the full ordinary suite, global coverage and package checks
         type: boolean
         default: false
+      mcmc_smoke:
+        description: Run the short MCMC integration tests
+        type: boolean
+        default: false
       base:
         description: Base revision for affected checks; unavailable baselines use full tests
         type: string
@@ -37,6 +41,7 @@ jobs:
       lint: ${{ steps.select.outputs.lint }}
       docs: ${{ steps.select.outputs.docs }}
       package: ${{ steps.select.outputs.package }}
+      run_r: ${{ steps.select.outputs.run_r }}
     steps:
       # PR merge commits include their base parent at depth 2. Missing baselines
       # fall back to full tests without fetching every branch's history.
@@ -60,6 +65,65 @@ jobs:
           name: ci-plan
           path: ${{ runner.temp }}/ci-plan.json
           retention-days: 7
+
+  r:
+    needs: plan
+    if: needs.plan.outputs.run_r == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      JAX_PLATFORMS: cpu
+      JAX_ENABLE_X64: 'true'
+      PYTENSOR_FLAGS: mode=FAST_COMPILE,cxx=,floatX=float64,cast_policy=numpy+floatX
+      PYFCIRT_R_INTEGRATION: 'true'
+      PYFCIRT_R_SAMPLE: 'false'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+      - name: Install Python and R packages
+        run: |
+          python -m pip install -e ".[covariates]"
+          Rscript -e 'install.packages(c("reticulate", "posterior", "ggplot2"))'
+          R CMD INSTALL r/pyfcirt
+      - name: Run R integration tests without MCMC
+        run: |
+          export RETICULATE_PYTHON="$(command -v python)"
+          Rscript r/pyfcirt/tests/tirt.R
+          Rscript r/pyfcirt/tests/mixed.R
+          Rscript r/pyfcirt/tests/dif.R
+
+  mcmc-smoke:
+    if: github.event_name == 'workflow_dispatch' && inputs.mcmc_smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      JAX_PLATFORMS: cpu
+      JAX_ENABLE_X64: 'true'
+      OMP_NUM_THREADS: '1'
+      OPENBLAS_NUM_THREADS: '1'
+      PYTENSOR_FLAGS: mode=FAST_COMPILE,cxx=,floatX=float64,cast_policy=numpy+floatX
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install smoke test dependencies
+        run: python -m pip install -e ".[test,covariates,posterior,numpyro]"
+      - name: Run short MCMC integration tests
+        run: python -m pytest tests/integration/test_mcmc_smoke.py -m slow --durations=4
 
   quality:
     needs: plan
