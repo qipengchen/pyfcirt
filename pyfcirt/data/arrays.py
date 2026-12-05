@@ -4,6 +4,13 @@ import numpy as np
 import xarray as xr
 
 
+def readonly(values):
+    """Expose a read-only view of a prepared NumPy array."""
+    result = np.asarray(values).view()
+    result.flags.writeable = False
+    return result
+
+
 def freeze_arrays(dataset):
     """Make owned preparation buffers safe to share with xarray results."""
     indexes = dataset.indexes
@@ -52,12 +59,6 @@ class LayoutBuilder:
 
     def __getitem__(self, key):
         return self.variables[key]
-
-    def __getattr__(self, key):
-        try:
-            return self.variables[key]
-        except KeyError:
-            raise AttributeError(key) from None
 
     def update(self, dataset):
         self.add_coords({key: dataset.variables[key] for key in dataset.coords})

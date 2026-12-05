@@ -19,22 +19,17 @@ from pandas.api.typing import NAType
 
 from pyfcirt.common.validation import align_rows, fixed_values_match, identifiers
 from pyfcirt.covariates.specification import regression_declarations
-from pyfcirt.data.arrays import LayoutBuilder, freeze_arrays
+from pyfcirt.data.arrays import LayoutBuilder, freeze_arrays, readonly
 from pyfcirt.data.constraints import freeze_layout, parameter_block_layout
 from pyfcirt.data.coordinates import (
     PARAMETER_INDEX_FIELDS,
-    EventLayout,
     ParameterBlock,
     ParameterLayout,
     PersonEffect,
     PopulationLayout,
     PreparedBatch,
     PreparedRegression,
-    RegressionFeature,
-    RegressionTarget,
-    SlotRef,
     identity_digest,
-    parameter_scopes,
     person_key,
     prepare_layout,
 )
@@ -56,7 +51,12 @@ from pyfcirt.data.encoding import (
     response_category_count,
     warn_unobserved_statements,
 )
-from pyfcirt.data.regressions import ParameterDeclarations, compile_parameters, declare_regressions
+from pyfcirt.data.regressions import (
+    CompiledParameters,
+    ParameterDeclarations,
+    compile_parameters,
+    declare_regressions,
+)
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.models.priors import PriorPreparation
 from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
@@ -126,7 +126,7 @@ def _copy_scope(scope):
 @dataclass(frozen=True)
 class _FrozenDesign:
     layout: xr.Dataset
-    invariants: Mapping = dataclass_field(default_factory=dict)
+    invariants: Mapping[str | tuple[int, str], np.ndarray] = dataclass_field(default_factory=dict)
 
     def attributes(self):
         attrs = self.layout.attrs
@@ -148,27 +148,28 @@ class _FrozenDesign:
         arrays.update(self.layout)
         return arrays
 
-    def with_invariants(self, constant):
+    def with_invariants(self, compiled: CompiledParameters):
         """Share canonical fixed values and slot gathers across full compiles."""
-        names = [
-            f"{record['kind']}_fixed_value"
-            for record in constant.attrs["parameters"]
-            if record["kind"] not in {"regression_coefficient", "regression_sd"}
-        ]
-        names.extend(
-            slot["entry_index"]
-            for measurement in constant.attrs["measurements"]
-            for slot in measurement["slots"]
+        catalogue = compiled.catalogue
+        invariants = {
+            kind: layout.fixed
+            for kind, layout in catalogue.layouts.items()
+            if kind not in {"regression_coefficient", "regression_sd"}
+        }
+        invariants.update(
+            ((unit, slot.key), slot.entry_index)
+            for unit, measurement in enumerate(catalogue.measurements)
+            for slot in measurement.slots
         )
-        return replace(
-            self, invariants=MappingProxyType({name: constant.variables[name] for name in names})
-        )
+        return replace(self, invariants=MappingProxyType(invariants))
 
 
 @dataclass(frozen=True)
 class _ParameterSource:
     design: _FrozenDesign
     declarations: ParameterDeclarations
+    compiled: CompiledParameters
+    batches: tuple[PreparedBatch, ...] = ()
 
     def __deepcopy__(self, memo):
         # Runtime-only metadata is shared when xarray copies a tree. The source
@@ -180,8 +181,8 @@ class _ParameterSource:
 class PreparedInputs:
     """Validated runtime inputs; native declarations and encoders are never persisted.
 
-    The labelled arrays remain authoritative. Cached views bind their existing
-    indices once, without restoring specifications or validating saved records.
+    Compiled parameters and encoded batches provide the native runtime views.
+    The labelled tree exposes their projections and carries the runtime handoff.
     """
 
     data: xr.DataTree
@@ -196,13 +197,12 @@ class PreparedInputs:
         fixed = self.fixed_parameters
         values = {name: value.values for name, value in fixed.data_vars.items()} if fixed else {}
         if "covariance" in values:
-            template = self.constant_data
+            template = self.parameter_layouts
             values.update(
                 PopulationFactory.fixed_covariance_values(
                     values["covariance"],
-                    shared_correlation="population_group"
-                    not in template["trait_correlation_fixed_value"].dims,
-                    sd_shape=template["population_sd_fixed_value"].shape,
+                    shared_correlation="population_group" not in template["trait_correlation"].dims,
+                    sd_shape=template["population_sd"].shape,
                 )
             )
         object.__setattr__(self, "intervention_values", MappingProxyType(values))
@@ -307,33 +307,41 @@ class PreparedInputs:
                     theta_alignment=person_alignment if same_person_table else None,
                 )
             layout.attrs = frozen.attributes()
-            groups, snapshot = compile_parameters(layout, snapshot, frozen.invariants)
+            compiled, groups, snapshot = compile_parameters(layout, snapshot, frozen.invariants)
             constant = groups["/constant_data"]
-            frozen = frozen.with_invariants(constant)
+            frozen = frozen.with_invariants(compiled)
+            source = _ParameterSource(frozen, snapshot, compiled)
             if fixed_parameters is not None:
                 # Validate external values against the completed parameter catalogue.
-                design = cls(xr.DataTree.from_dict(groups))
+                tree = xr.DataTree.from_dict(groups)
+                tree.encoding["_pyfcirt_parameter_source"] = source
+                design = cls(tree)
                 groups["/fixed_parameters"] = calibration_values(design, fixed_parameters)
             rows = index_response_rows(constant.person.values, _channel_units(constant), channels)
-            prepared = cls._from_rows(
-                groups, rows, purpose=purpose, source=_ParameterSource(frozen, snapshot)
-            )
+            prepared = cls._from_rows(groups, rows, purpose=purpose, source=source)
             if purpose == "observed" and fixed_parameters is None:
-                warn_unobserved_statements(prepared.constant_data)
+                warn_unobserved_statements(
+                    prepared.constant_data, prepared._parameter_source.batches
+                )
             return prepared
 
     @classmethod
     def _from_rows(cls, groups, rows, *, purpose, source):
         """Publish one complete candidate using its prepared design and indexed rows."""
-        constant, observed = encode_batches(groups["/constant_data"], *rows, purpose=purpose)
+        constant, observed, batches = encode_batches(
+            groups["/constant_data"],
+            *rows,
+            purpose=purpose,
+            measurements=source.compiled.catalogue.measurements,
+        )
         root = groups.get("/")
         groups.update({"/constant_data": constant, "/observed_data": observed})
         groups["/"] = (xr.Dataset() if root is None else root).assign_attrs(
             purpose=purpose,
-            theta_parameterization=constant.attrs["population"]["theta_parameterization"],
+            theta_parameterization=source.compiled.population.theta_parameterization,
         )
         tree = xr.DataTree.from_dict(groups)
-        tree.encoding["_pyfcirt_parameter_source"] = source
+        tree.encoding["_pyfcirt_parameter_source"] = replace(source, batches=batches)
         return cls(tree)
 
     @property
@@ -343,14 +351,16 @@ class PreparedInputs:
     def _compile(self, declarations):
         """Publish a full parameter candidate with the existing response buffers."""
         frozen = self._parameter_source.design
-        groups, declarations = compile_parameters(frozen.arrays(), declarations, frozen.invariants)
+        compiled, groups, declarations = compile_parameters(
+            frozen.arrays(), declarations, frozen.invariants
+        )
         current = self.constant_data
         variables = current.attrs["observation_variables"]
         response = current[list(variables)]
-        compiled = xr.merge(
+        constant = xr.merge(
             [groups.pop("/constant_data"), response], join="exact", combine_attrs="override"
         )
-        compiled.attrs.update(batches=current.attrs["batches"], observation_variables=variables)
+        constant.attrs.update(batches=current.attrs["batches"], observation_variables=variables)
         result = self.data.to_dict()
         result = {
             path: dataset
@@ -358,9 +368,11 @@ class PreparedInputs:
             if path != "/covariates" and not path.startswith("/covariates/")
         }
         result.update(groups)
-        result["/constant_data"] = compiled
+        result["/constant_data"] = constant
         tree = xr.DataTree.from_dict(result, name=self.data.name)
-        tree.encoding["_pyfcirt_parameter_source"] = _ParameterSource(frozen, declarations)
+        tree.encoding["_pyfcirt_parameter_source"] = replace(
+            self._parameter_source, declarations=declarations, compiled=compiled
+        )
         return type(self)(tree, _response_projection=self.response_metadata)
 
     def _design_groups(self):
@@ -371,10 +383,7 @@ class PreparedInputs:
         design.attrs = attrs
         return {
             "/constant_data": design,
-            **{
-                f"/{record['path']}": self.data[record["path"]].dataset
-                for record in self.constant_data.attrs["regression_scopes"]
-            },
+            **{f"/covariates/{plan.name}": plan.design for plan in self.regressions},
         }
 
     @cached_property
@@ -406,123 +415,25 @@ class PreparedInputs:
         )
 
     def _array(self, name):
-        if name is None:
-            return None
-        values = self.constant_data.variables[name].values.view()
-        values.flags.writeable = False
-        return values
-
-    def _build_blocks(self, scope):
-        priors = (
-            scope["specification"].priors
-            if "specification" in scope
-            else self.data[scope["path"]].attrs["resolved_priors"]
-        )
-        arrays = {
-            "free_flat",
-            "entry_index",
-            "orientation",
-            "prior_role_index",
-            "scale_entry_index",
-        }
-        result = []
-        for record in scope["blocks"]:
-            if "scope" in record:
-                continue
-            values = {
-                key: self._array(value) if key in arrays else value
-                for key, value in record.items()
-                if key in ParameterBlock.__dataclass_fields__ and key != "bounds"
-            }
-            if record["key"] == "B":
-                regression = self.constant_data.attrs["population"]["recipe"]["regression"]
-                priors = self.data[f"covariates/{regression}"].attrs["resolved_priors"]
-            groups = []
-            for role, positions in record["prior_groups"].items():
-                if isinstance(positions, range):
-                    (dim,) = self.constant_data.variables[record["free_flat"]].dims
-                    indices = self._array(dim)
-                else:
-                    indices = np.asarray(positions, dtype=np.int64)
-                    indices.flags.writeable = False
-                groups.append((role, indices))
-            values.update(
-                dims=tuple(record["dims"]),
-                shape=tuple(record["shape"]),
-                priors=priors,
-                prior_groups=tuple(groups),
-            )
-            if record.get("bounds") is not None:
-                # A bounded block has one lower kind and limit for all entries.
-                entry_data = self.parameter_layouts[record["kind"]].entry_data
-                entries = values["entry_index"].ravel()
-                lower = entry_data.lower_entry_index.values[entries[values["free_flat"]]]
-                lower.flags.writeable = False
-                values["bounds"] = (
-                    entry_data.lower_kind.values[entries[0]],
-                    lower,
-                    entry_data.upper_limit.values[entries[0]],
-                )
-            result.append(ParameterBlock(**values))
-        return tuple(result)
+        return readonly(self.constant_data.variables[name].values)
 
     @cached_property
     def parameters(self) -> tuple[ParameterLayout, ...]:
         """Final parameter layouts in preparation order."""
         return tuple(self.parameter_layouts.values())
 
-    @cached_property
+    @property
     def parameter_layouts(self) -> Mapping[str, ParameterLayout]:
         """The prepared final parameter layouts keyed by kind."""
-        result = {}
-        for record in self.constant_data.attrs["parameters"]:
-            kind, dims = record["kind"], tuple(record["dims"])
-            variables = {
-                field: self.constant_data.variables[f"{kind}_{field}"]
-                for field in record["columns"]
-            }
-            if dims != (f"{kind}_id",):
-                entry_dim = f"{kind}_entry"
-                entry_data = xr.Dataset(
-                    {
-                        name: (entry_dim, value.values.reshape(-1))
-                        for name, value in variables.items()
-                    },
-                    coords={entry_dim: np.arange(int(np.prod(record["shape"])))},
-                )
-                entry_data.attrs.update(parameter_dims=list(dims), parameter_shape=record["shape"])
-            else:
-                entry_data = xr.Dataset(
-                    variables, coords={dim: self.constant_data[dim] for dim in dims}
-                )
-            fixed = self._array(f"{kind}_fixed_value")
-            free_mask = np.isnan(fixed)
-            free, bound = np.flatnonzero(free_mask), np.flatnonzero(~free_mask)
-            free.flags.writeable = bound.flags.writeable = False
-            result[kind] = ParameterLayout(
-                kind=kind,
-                dims=dims,
-                shape=tuple(record["shape"]),
-                fixed=fixed,
-                free_flat=free,
-                fixed_flat=bound,
-                entry_data=entry_data,
-                # A supplied scoring point retains the canonical axes of a kind.
-                fixed_for_scoring=bool(entry_data.fixed_for_scoring.any()),
-                point_parameter=bool(entry_data.point_parameter.any()),
-            )
-        return MappingProxyType(result)
-
-    @cached_property
-    def _blocks_by_scope(self):
-        return {
-            scope["name"]: self._build_blocks(scope)
-            for scope in parameter_scopes(self.constant_data)
-        }
+        return self._parameter_source.compiled.catalogue.layouts
 
     @cached_property
     def blocks(self) -> tuple[ParameterBlock, ...]:
-        return tuple(block for blocks in self._blocks_by_scope.values() for block in blocks)
+        return tuple(
+            block
+            for blocks in self._parameter_source.compiled.catalogue.blocks_by_scope.values()
+            for block in blocks
+        )
 
     @cached_property
     def blocks_by_kind(self) -> MappingProxyType[str, tuple[ParameterBlock, ...]]:
@@ -531,15 +442,9 @@ class PreparedInputs:
             groups[block.kind].append(block)
         return MappingProxyType({kind: tuple(blocks) for kind, blocks in groups.items()})
 
-    @cached_property
+    @property
     def parameter_uses(self) -> xr.Dataset:
-        return xr.Dataset(
-            {
-                name.removeprefix("parameter_use_"): value
-                for name, value in self.constant_data.variables.items()
-                if name.startswith("parameter_use_")
-            }
-        )
+        return self._parameter_source.compiled.catalogue.uses
 
     @cached_property
     def parameter_units(self) -> pd.DataFrame:
@@ -557,14 +462,14 @@ class PreparedInputs:
     def output_coords(self) -> xr.Dataset:
         """Label the prepared identity columns on their authoritative axes."""
         result = {}
-        for record in self.constant_data.attrs["parameters"]:
-            kind, dims = record["kind"], tuple(record["dims"])
+        for layout in self.parameters:
+            kind, dims = layout.kind, layout.dims
             # Population matrices already carry their mathematical identity axes.
             if dims != (f"{kind}_id",):
                 continue
             for field in ("parameter_set_index", *PARAMETER_INDEX_FIELDS):
                 name = f"{kind}_{field}"
-                value = self.constant_data.variables[name]
+                value = layout.entry_data.variables[field]
                 if np.any(value.values >= 0):
                     result[name] = value
         for name, value in self.constant_data.variables.items():
@@ -659,7 +564,7 @@ class PreparedInputs:
                 np.broadcast_to(1.0, batch.person.shape),
                 batch.category_order,
                 batch.administration_index,
-                tuple(getattr(batch.events, field.name) for field in fields(EventLayout)),
+                tuple(getattr(batch.events, field.name) for field in fields(batch.events)),
                 batch.y,
             )
             for batch in self.batches
@@ -704,7 +609,7 @@ class PreparedInputs:
             )
             for spec in self.measurement_specs
         ]
-        recipe = self.constant_data.attrs["population"]["recipe"]
+        recipe = self.population.recipe
         population = {
             name: recipe[name]
             for name in (
@@ -880,7 +785,7 @@ class PreparedInputs:
     def result_metadata(self) -> dict[str, xr.Dataset]:
         """Publish the current parameter groups alongside the frozen response design."""
         result = {
-            "parameter_uses": self.parameter_uses,
+            "parameter_uses": self.parameter_uses.copy(deep=False),
             **{
                 f"parameter_data/{layout.kind}": layout.entry_data.copy(deep=False)
                 for layout in self.parameters
@@ -977,75 +882,39 @@ class PreparedInputs:
         return MappingProxyType({kind: tuple(bindings) for kind, bindings in by_kind.items()})
 
     def _batch_slot(self, slot, people):
-        entries = self._array(slot["entry_index"])
+        entries = slot.entry_index
         effects = []
-        for plan, lookup, link in self.person_effect_pools.get(slot["kind"], ()):
+        for plan, lookup, link in self.person_effect_pools.get(slot.kind, ()):
             pools = lookup[entries.ravel()]
             position = np.flatnonzero(pools >= 0)
             if position.size:
                 stride = int(np.prod(entries.shape[1:]))
-                person, pool = people[position // stride], pools[position]
-                position.flags.writeable = person.flags.writeable = pool.flags.writeable = False
                 effects.append(
                     PersonEffect(
                         regression_name=plan.name,
-                        position=position,
-                        person=person,
-                        pool=pool,
+                        position=readonly(position),
+                        person=readonly(people[position // stride]),
+                        pool=readonly(pools[position]),
                         link=link,
                     )
                 )
-        return SlotRef(
-            key=slot["key"], kind=slot["kind"], entry_index=entries, effects=tuple(effects)
-        )
+        return replace(slot, effects=tuple(effects))
 
     @cached_property
     def batches(self) -> tuple[PreparedBatch, ...]:
         """Native batches in global observation order."""
-        batches = []
-        constant = self.constant_data
-        keying, people, pairs, administrations = (
-            self._array(name)
-            for name in ("statement_keying", "obs_person", "obs_pair", "obs_input_event_index")
+        observed = self.data.attrs["purpose"] == "observed"
+        return tuple(
+            replace(
+                batch,
+                specification=self.measurement_specs[batch.unit_index],
+                slots=tuple(self._batch_slot(slot, batch.person) for slot in batch.slots)
+                if self.person_effect_regressions
+                else batch.slots,
+                y=batch.y if observed else None,
+            )
+            for batch in self._parameter_source.batches
         )
-        for batch in constant.attrs["batches"]:
-            events = batch["events"]
-            event = EventLayout(
-                **{
-                    key: value if key in {"response_format", "labels"} else self._array(value)
-                    for key, value in events.items()
-                    if key in EventLayout.__dataclass_fields__
-                }
-            )
-            obs = batch["obs_slice"]
-            unit_index = batch["unit_index"]
-            value = PreparedBatch(
-                likelihood_kind=constant.attrs["units"][unit_index]["likelihood_kind"],
-                obs_slice=obs,
-                person=people[obs],
-                pair_index=pairs[obs],
-                administration_index=administrations[obs],
-                projected_pairs=constant.variables.get(events.get("pairs")),
-                statement=self._array(batch["statement"]),
-                trait=self._array(batch["trait"]),
-                category_order=self._array(batch["category_order"]),
-                name=batch["name"],
-                response_name=batch["response_name"],
-                unit_index=unit_index,
-                specification=self.measurement_specs[unit_index],
-                events=event,
-                obs_dim=batch["obs_dim"],
-                category_dim=batch["category_dim"],
-                statement_keying=keying,
-                y=(
-                    self.observed_data.variables[batch["response_name"]].values
-                    if self.data.attrs["purpose"] == "observed"
-                    else None
-                ),
-                slots=tuple(self._batch_slot(slot, people[obs]) for slot in batch["slots"]),
-            )
-            batches.append(value)
-        return tuple(batches)
 
     @cached_property
     def batches_by_unit(self) -> tuple[tuple[PreparedBatch, ...], ...]:
@@ -1058,7 +927,10 @@ class PreparedInputs:
     @cached_property
     def measurement_specs(self) -> tuple[MeasurementSpec, ...]:
         """Declared measurement laws in unit order, including unanswered units."""
-        return tuple(scope["specification"] for scope in self.constant_data.attrs["measurements"])
+        return tuple(
+            measurement.specification
+            for measurement in self._parameter_source.compiled.catalogue.measurements
+        )
 
     @cached_property
     def measurement_overview(
@@ -1086,96 +958,29 @@ class PreparedInputs:
             rows.append((unit["size"], link, multiplier, categories or pd.NA, declared or pd.NA))
         return tuple(rows)
 
-    @cached_property
+    @property
     def regressions(self) -> tuple[PreparedRegression, ...]:
-        bindings = {block.binding_id: block for block in self.blocks}
-        plans = []
-        for scope in self.constant_data.attrs["regression_scopes"]:
-            theta = scope["target"] == "theta"
-            blocks = (
-                (bindings[scope["blocks"][0]["binding_id"]],)
-                if theta
-                else self._blocks_by_scope[scope["name"]]
-            )
-            positions = self._array(scope["coefficient_positions"])
-            coefficient = blocks[0]
-            entries = coefficient.entry_index.ravel()[positions]
-            entries.flags.writeable = False
-            targets = []
-            for record in scope["targets"]:
-                indices = record["indices"]
-                rows, pools = self._array(indices)
-                binding = record["binding_id"]
-                targets.append(
-                    RegressionTarget(
-                        block=None if theta else bindings[binding],
-                        prior_role=record["prior_role"],
-                        row_index=rows,
-                        pool_index=pools,
-                        conditional=record["conditional"],
-                        noncentered=record["noncentered"],
-                        local_position=(
-                            None if theta else self._array(self.constant_data[indices].dims[-1])
-                        ),
-                        unit_indices=tuple(sorted({unit for unit, _ in record["unit_pools"]})),
-                    )
-                )
-            design = self.data[scope["path"]].to_dataset()
-            metadata = design.attrs
-            plans.append(
-                PreparedRegression(
-                    name=scope["name"],
-                    design=design,
-                    formula=metadata["formula"],
-                    feature_records=tuple(
-                        RegressionFeature(
-                            name=record["name"],
-                            kind=record["kind"],
-                            levels=tuple(record["levels"]),
-                            center=record["center"],
-                        )
-                        for record in metadata["feature_records"]
-                    ),
-                    group_columns=metadata.get("group_columns", ()),
-                    group_levels=metadata.get("group_levels", ()),
-                    blocks=blocks,
-                    priors=metadata["resolved_priors"],
-                    dif_strength=metadata.get("dif_strength"),
-                    coefficient_positions=positions,
-                    coefficient_entries=entries,
-                    targets=tuple(targets),
-                    standardized_coefficients=(
-                        self._array(f"{scope['name']}_standardized")
-                        if scope.get("person_effects", False)
-                        else None
-                    ),
-                )
-            )
-        return tuple(plans)
+        return self._parameter_source.compiled.regressions
 
     @cached_property
     def person_effect_regressions(self) -> tuple[PreparedRegression, ...]:
         """The regressions whose design rows correspond to current people."""
         return tuple(plan for plan in self.regressions if plan.person_effects)
 
-    @cached_property
+    @property
     def dif_anchors(
         self,
     ) -> Mapping[tuple[str, str], tuple[str | int | tuple[str | int, ...], ...]]:
         """Report resolved anchor labels by baseline role and respondent formula."""
-        by_term = defaultdict(dict)
-        for _, role, formula, labels in self.constant_data.attrs.get("dif_anchors", ()):
-            by_term[role, formula].update(dict.fromkeys(labels))
-        return MappingProxyType({term: tuple(labels) for term, labels in by_term.items()})
+        return self._parameter_source.compiled.dif_anchors
 
-    @cached_property
+    @property
     def theta_regression(self) -> PreparedRegression | None:
-        name = self.constant_data.attrs["population"]["recipe"]["regression"]
-        return next((plan for plan in self.regressions if plan.name == name), None)
+        return self._parameter_source.compiled.theta_regression
 
-    @cached_property
+    @property
     def marginal_correlation(self) -> bool:
-        return self.constant_data.attrs["marginal_correlation"]
+        return self._parameter_source.compiled.marginal_correlation
 
     @cached_property
     def has_composite_rank(self) -> bool:
@@ -1189,22 +994,9 @@ class PreparedInputs:
             )
         )
 
-    @cached_property
+    @property
     def population(self) -> PopulationLayout:
-        scope = self.constant_data.attrs["population"]
-        regression = self.theta_regression
-        return PopulationLayout(
-            specification=scope["specification"],
-            blocks=self._blocks_by_scope[scope["name"]],
-            recipe=scope["recipe"],
-            theta_parameterization=scope["theta_parameterization"],
-            person_group=self._array("person_group"),
-            predictors=(
-                self._array("predictors") if regression is None else regression.design.X.values
-            ),
-            centered_index=self._array("centered_index"),
-            noncentered_index=self._array("noncentered_index"),
-        )
+        return self._parameter_source.compiled.population
 
 
 def resolve_prepared_inputs(data: Model | PreparedInputs) -> PreparedInputs:
@@ -1473,7 +1265,7 @@ def _new_channels(reference, responses, administration):
 def _scheduled_person_inputs(reference, people, schedule):
     """Validate and copy saved encodings in their frozen respondent order."""
     constant = reference.constant_data
-    recipe = constant.attrs["population"]["recipe"]
+    recipe = reference.population.recipe
     person_effects = reference.person_effect_regressions
     if schedule.attrs.get("population_recipe") != recipe:
         raise ValueError("The generation schedule must use the frozen population recipe")
@@ -1525,9 +1317,9 @@ def _person_inputs(reference: PreparedInputs, people, *, person_data=None, admin
         return _scheduled_person_inputs(reference, people, administration)
 
     constant = reference.constant_data
-    recipe = constant.attrs["population"]["recipe"]
-    name = recipe["regression"]
-    design = None if name is None else reference.data[f"covariates/{name}"].dataset
+    recipe = reference.population.recipe
+    theta = reference.theta_regression
+    design = None if theta is None else theta.design
     person_effects = reference.person_effect_regressions
     if person_data is None and tuple(people) == tuple(constant.person.values):
         return None
@@ -1593,8 +1385,8 @@ def _replace_people(
                         drop.update(old[layout[key]].dims)
                     invalidated.update(
                         (
-                            f"{layout['kind']}_fixed_value",
-                            f"{scope['name']}_{slot['key']}_entry_index",
+                            layout["kind"],
+                            (scope["unit_index"], slot["key"]),
                         )
                     )
     labels = np.asarray(people, dtype=object)
@@ -1637,8 +1429,10 @@ def _replace_people(
             ),
         )
         if person_blocks:
-            groups, snapshot = compile_parameters(frozen.arrays(), snapshot, frozen.invariants)
-            frozen = frozen.with_invariants(groups["/constant_data"])
+            compiled, groups, snapshot = compile_parameters(
+                frozen.arrays(), snapshot, frozen.invariants
+            )
+            frozen = frozen.with_invariants(compiled)
         else:
             # Only row bindings change. The compiled parameter catalogues and
             # measurement gathers belong to the same calibration design.
@@ -1647,29 +1441,15 @@ def _replace_people(
             constant = (constant.drop_dims("person") if resize else constant).assign_coords(
                 person=labels
             )
-            constant["person_group"] = "person", person_groups
-            theta_name = constant.attrs["population"]["recipe"]["regression"]
-            if theta_name is None:
-                constant["predictors"] = ("person", "theta_predictor"), predictors
-            else:
-                scope = next(
-                    scope
-                    for scope in constant.attrs["regression_scopes"]
-                    if scope["name"] == theta_name
-                )
-                name = scope["targets"][0]["indices"]
-                declaration = next(d for d in snapshot.regressions if d.name == theta_name)
-                ((_, target),) = declaration.targets
-                constant[name] = (
-                    ("regression_target_field", "person", "trait"),
-                    np.stack((target.rows, target.pools)),
-                )
-            for declaration in snapshot.regressions:
-                if declaration.name == theta_name or declaration.name in effects:
-                    path = f"/covariates/{declaration.name}"
-                    groups[path] = declaration.design.assign_attrs(groups[path].attrs)
+            compiled, variables = source.compiled.for_people(snapshot, person_groups, predictors)
+            constant = constant.assign(
+                person_group=("person", compiled.population.person_group), **variables
+            )
+            groups.update(
+                {f"/covariates/{plan.name}": plan.design for plan in compiled.regressions}
+            )
             groups["/constant_data"] = constant
-    return groups, _ParameterSource(frozen, snapshot)
+    return groups, _ParameterSource(frozen, snapshot, compiled)
 
 
 def calibration_values(prepared, parameters, *, partial=False, existing=None):
@@ -1749,7 +1529,7 @@ def generation_schedule(
     if not people or len(set(people)) != len(people):
         raise ValueError("person_ids must be nonempty and unique")
     constant = model.prepared.constant_data
-    recipe = constant.attrs["population"]["recipe"]
+    recipe = model.prepared.population.recipe
     population = _person_inputs(model.prepared, people, person_data=person_data)
     if population is None:
         frozen = model.prepared.population
@@ -1778,7 +1558,7 @@ def generation_schedule(
         attrs=dict(
             schema="pyfcirt-generation-schedule",
             schema_version=1,
-            population_recipe=deepcopy(recipe),
+            population_recipe=deepcopy(dict(recipe)),
         ),
     )
     if effects:

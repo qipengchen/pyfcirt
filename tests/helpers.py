@@ -15,7 +15,13 @@ def generated_pair_frame(prepared, values):
 
     design = prepared._design_groups()["/constant_data"]
     admin, responses = generated_rows(prepared, values)
-    _, observed = encode_batches(design, admin, responses, purpose="observed")
+    _, observed, _ = encode_batches(
+        design,
+        admin,
+        responses,
+        purpose="observed",
+        measurements=prepared._parameter_source.compiled.catalogue.measurements,
+    )
     for row in responses.index[responses.native_response.to_numpy(dtype=bool)]:
         unit = design.attrs["units"][observed.response_unit.values[row]]
         scale = unit["scale"]

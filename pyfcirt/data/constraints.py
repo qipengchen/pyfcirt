@@ -286,7 +286,7 @@ def _slot(layout, positions, axis=None):
 def _fc_owner(ds, owner, measurements):
     name = owner["name"]
     indices = ds[owner["statement_indices"]].values
-    labels = ds.statement_label.values[indices]
+    labels = ds["statement_label"].values[indices]
     local = {int(index): position for position, index in enumerate(indices)}
     unit_indices = owner["units"]
     specs = [measurements[index]["specification"] for index in unit_indices]
@@ -296,7 +296,7 @@ def _fc_owner(ds, owner, measurements):
     overrides = {}
     dim = f"{name}_statement"
     units = [ds.attrs["units"][index] for index in unit_indices]
-    membership, block_indices = ds.fc_statement.values, ds.unit_block.values[unit_indices]
+    membership, block_indices = ds["fc_statement"].values, ds["unit_block"].values[unit_indices]
     rows = [
         np.fromiter(
             map(local.__getitem__, membership[block, : unit["size"]]),
@@ -311,7 +311,7 @@ def _fc_owner(ds, owner, measurements):
         component_index[component] = index
     ds[f"{name}_component"] = dim, component_index
     owner["component"] = f"{name}_component"
-    loading = ds.statement_fix_loading.values[indices].copy()
+    loading = ds["statement_fix_loading"].values[indices].copy()
     loading_sources = np.where(np.isnan(loading), "", "design").astype("U16")
     if np.any(~np.isnan(loading) & (~np.isfinite(loading) | (loading < 0))):
         raise ValueError("fix_loading must be finite and nonnegative")
@@ -320,7 +320,7 @@ def _fc_owner(ds, owner, measurements):
         for label, value in anchors.items():
             position = int(np.flatnonzero(labels == label)[0])
             loading[position], loading_sources[position] = value, "user"
-        traits = ds.statement_trait.values[indices]
+        traits = ds["statement_trait"].values[indices]
         for component in components:
             if len(set(traits[component])) == 1 and np.isnan(loading[component]).all():
                 if loading_policy == "required":
@@ -360,7 +360,7 @@ def _fc_owner(ds, owner, measurements):
             role = graded_role
         overrides[offset] = dict(role=role, fixed=fixed, sources=sources)
         if loading_policy == "linear":
-            traits = ds.statement_trait.values[indices]
+            traits = ds["statement_trait"].values[indices]
             pinned = np.asarray([np.isfinite(loading[group]).any() for group in components])
             for unit, row in zip(units, rows, strict=True):
                 group = component_index[row[0]]
@@ -376,7 +376,7 @@ def _fc_owner(ds, owner, measurements):
     if "residual_variance" in declarations:
         declaration = declarations["residual_variance"]
         reference_value = declaration.reference_value
-        residual = ds.statement_fix_var.values[indices].copy()
+        residual = ds["statement_fix_var"].values[indices].copy()
         sources = np.where(np.isnan(residual), "", "design").astype("U16")
         if np.any(~np.isnan(residual) & (~np.isfinite(residual) | (residual <= 0))):
             raise ValueError("fix_var must be finite and positive")
@@ -395,10 +395,10 @@ def _fc_owner(ds, owner, measurements):
                         "reference_scale",
                     )
         overrides["residual_variance"] = dict(fixed=residual, sources=sources)
-    elif np.any(np.isfinite(ds.statement_fix_var.values[indices])):
+    elif np.any(np.isfinite(ds["statement_fix_var"].values[indices])):
         raise ValueError("fix_var applies only to Gaussian TIRT and TIRTRank residuals")
     if "location" in declarations:
-        sides = ds.statement_location_side.values[indices]
+        sides = ds["statement_location_side"].values[indices]
         if not np.isin(sides, (-1, 0, 1)).all():
             raise ValueError(f"{model} requires location_side -1, 0 or +1 for every statement")
         overrides["location"] = dict(orientation=sides)
@@ -436,8 +436,8 @@ def _item_owner(ds, owner, measurements):
     dim = f"{name}_item"
     spec = owner["specification"]
     declarations = tuple(p for p in spec.parameter_declarations() if p.scope == "owner")
-    q = ds.item_q.values[indices]
-    loading = ds.item_fix_loading.values[indices].copy()
+    q = ds["item_q"].values[indices]
+    loading = ds["item_fix_loading"].values[indices].copy()
     sources = np.where(np.isnan(loading), "", "design").astype("U16")
     if np.any(~np.isnan(loading[q]) & (~np.isfinite(loading[q]) | (loading[q] < 0))):
         raise ValueError("fix_loading must be finite and nonnegative on active item/trait rows")
@@ -455,7 +455,7 @@ def _item_owner(ds, owner, measurements):
             loading[q] = declared[0]
     overrides = {"loading_magnitude": dict(fixed=loading, sources=sources)}
     if any(p.key == "location" for p in declarations):
-        sides = ds.item_location_side.values[indices]
+        sides = ds["item_location_side"].values[indices]
         if not np.isin(sides[q], (-1, 0, 1)).all():
             raise ValueError("GGUM requires location_side -1, 0 or +1 on every active Q row")
         sides = np.where(q, sides, 0)
@@ -505,8 +505,8 @@ def _measurement(ds, measurement, pair_rows):
                 cut_dim: np.arange(count, dtype=np.int64),
             }
         )
-        block = ds.unit_block.values[index]
-        members = ds.fc_statement.values[block]
+        block = ds["unit_block"].values[index]
+        members = ds["fc_statement"].values[block]
         pair_rows.extend(
             zip(repeat(index, n_pairs), first, second, members[first], members[second], strict=True)
         )
@@ -561,7 +561,7 @@ def check_population_directions(ds):
     common_loadings, anchored = [], []
     for owner in ds.attrs["owners"]:
         if owner["channel"] == "items":
-            q = ds.item_q.values[ds[owner["item_indices"]].values]
+            q = ds["item_q"].values[ds[owner["item_indices"]].values]
             layout = next(block for block in owner["blocks"] if block["key"] == "loading_magnitude")
             if layout.get("shared"):
                 common_loadings.append(q.astype(np.int64))
@@ -569,7 +569,7 @@ def check_population_directions(ds):
                 touched |= q.any(axis=0)
             continue
         indices = ds[owner["statement_indices"]].values
-        traits = ds.statement_trait.values[indices]
+        traits = ds["statement_trait"].values[indices]
         layout = next(block for block in owner["blocks"] if block["key"] == "loading_magnitude")
         if owner["specification"].loading_identification in {"automatic", "required"} and not len(
             ds[layout["free_flat"]]
@@ -577,7 +577,7 @@ def check_population_directions(ds):
             # A common shift within a connected component cancels in every block.
             groups = ds[owner["component"]].values
             _, first = np.unique(groups, return_index=True)
-            weights = block_constraint(ds, layout) * ds.statement_keying.values[indices]
+            weights = block_constraint(ds, layout) * ds["statement_keying"].values[indices]
             anchored.append((weights, traits, first[groups]))
         else:
             touched[traits] = True
@@ -595,7 +595,7 @@ def check_population_directions(ds):
         else:
             direction = " ".join(
                 f"{int(value):+d}*{trait!r}"
-                for trait, value in zip(ds.trait.values, candidate, strict=True)
+                for trait, value in zip(ds["trait"].values, candidate, strict=True)
                 if value
             )
             raise ValueError(
@@ -645,10 +645,10 @@ def _resolve_measurement_priors(ds, owners, measurements):
             if layout["orientation"] is not None:
                 sides = ds[layout["orientation"]].values
                 if owner["channel"] == "fc":
-                    traits = ds.statement_trait.values[ds[owner["statement_indices"]].values]
+                    traits = ds["statement_trait"].values[ds[owner["statement_indices"]].values]
                     missing = set(traits) - set(traits[sides != 0])
                 else:
-                    q = ds.item_q.values[ds[owner["item_indices"]].values]
+                    q = ds["item_q"].values[ds[owner["item_indices"]].values]
                     missing = set(np.flatnonzero(q.any(axis=0))) - set(np.nonzero(sides)[1])
                 if missing:
                     warn(

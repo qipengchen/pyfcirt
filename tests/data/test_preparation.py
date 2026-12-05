@@ -319,6 +319,32 @@ def test_presentation_fields_are_independent_of_frozen_measurement_identity():
     assert prepared.scoring_batch_identity == original.scoring_batch_identity
 
 
+def test_runtime_does_not_read_parameter_or_batch_projection_records():
+    model = mixed_model()
+    features = pd.DataFrame({"person_id": [1, 2], "age": [20, 30]})
+    model.add_regressions("theta ~ age", person_data=features)
+    prepared = model.prepared
+    tree = prepared.data.copy(deep=False)
+    for name in (
+        "parameters",
+        "owners",
+        "measurements",
+        "population",
+        "regression_scopes",
+        "marginal_correlation",
+        "batches",
+    ):
+        del tree["constant_data"].attrs[name]
+    runtime = fc.PreparedInputs(tree)
+    assert runtime.parameter_layouts is prepared.parameter_layouts
+    assert runtime.population is prepared.population
+    assert runtime.theta_regression is prepared.theta_regression
+    assert runtime.parameter_uses is prepared.parameter_uses
+    assert runtime.calibration_identity == prepared.calibration_identity
+    assert runtime.scoring_batch_identity == prepared.scoring_batch_identity
+    assert all(not batch.person.flags.writeable for batch in runtime.batches)
+
+
 def test_annotation_selects_parameter_and_observation_identities_on_their_output_axes(reference):
     model, point = reference
     prepared = model.prepared

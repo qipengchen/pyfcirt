@@ -770,14 +770,16 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     assert replay.calibration_identity == model.prepared.calibration_identity
 
     # A schedule produced when the offsets were centered on the group mean is incompatible.
-    groups = model.prepared.data.to_dict()
-    path = f"/covariates/{plan.name}"
-    groups[path] = (
-        groups[path]
-        .assign(X=(("row", "term"), basis[[1, 2, 0]]))
-        .assign_attrs(group_basis=basis.tolist())
+    tree = model.prepared.data.copy(deep=False)
+    path = f"covariates/{plan.name}"
+    old_design = plan.design.assign(X=(("row", "term"), basis[[1, 2, 0]])).assign_attrs(
+        group_basis=basis.tolist()
     )
-    old = fc.PreparedInputs(xr.DataTree.from_dict(groups))
+    tree[path] = old_design
+    runtime = model.prepared._parameter_source
+    old_compiled = replace(runtime.compiled, regressions=(replace(plan, design=old_design),))
+    tree.encoding["_pyfcirt_parameter_source"] = replace(runtime, compiled=old_compiled)
+    old = fc.PreparedInputs(tree)
     old_schedule = fc.generation_schedule(fc.Model(old), ["pY", "pX"], person_data=new_people)
     with pytest.raises(ValueError, match="different frozen design"):
         prepare_generation(model.prepared, old_schedule)

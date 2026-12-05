@@ -34,30 +34,35 @@ changing a boundary. Update this map in the same change when responsibilities mo
 
 ### Data preparation
 
-- `pyfcirt/data/prepare.py` owns `PreparedInputs`, its runtime views and preparation
-  of initial, scoring and generation data, including final-parameter validation
-  and the resolved runtime values for fixed population covariance. It keeps the frozen
-  measurement and response arrays and publishes complete parameter candidates.
-  It also creates automatic simulation designs and labels fixed simulation arrays.
+- `pyfcirt/data/prepare.py` owns `PreparedInputs` and the publication of complete
+  initial, scoring and generation candidates. It combines the frozen design,
+  compiled parameters and encoded batches, validates final parameters and resolves
+  fixed population covariance. It also creates simulation designs and labels
+  fixed simulation arrays.
 - `pyfcirt/data/design.py` owns input declarations and parses design notation.
 - `pyfcirt/data/encoding.py` normalizes storage formats and encodes/decodes actual response
-  events, category supports, batches and observation provenance. Prepared batches
-  define likelihood kinds and names shared by construction, prediction and checks.
+  events, category supports and observation provenance. It constructs typed batches
+  from compiled measurement gathers and projects the labelled response catalogue.
+  Prepared batches define likelihood kinds and names shared by construction, prediction and checks.
 - `pyfcirt/data/constraints.py` applies model-owned identification/domain/prior declarations
   to the concrete design; resolves anchors, connected components and local blocks.
-- `pyfcirt/data/coordinates.py` owns layout records and the production of canonical
-  coordinates, parameter entries and gather/usage relationships in one full catalogue
-  build, including the read-only prepared population and regression views.
+- `pyfcirt/data/coordinates.py` owns the canonical parameter catalogue, native
+  blocks, measurement gathers and usage relationships. Finalization builds the
+  runtime layouts and projects them onto the existing labelled axes and names.
 - `pyfcirt/data/regressions.py` owns the effective ordinary, baseline regression and DIF
-  declarations. It freezes new predictor encodings and prior pools, resolves ownership
-  by binding and role, and compiles the complete parameter layout for publication.
+  declarations. It freezes predictor encodings and prior pools, resolves ownership by
+  binding and role, and publishes `CompiledParameters` with the catalogue, population
+  layout and prepared regressions. It also rebinds person rows to shared layouts.
 - `pyfcirt/data/grouping.py` aligns people to frozen population groups and reference labels.
 - `pyfcirt/data/arrays.py` collects aligned arrays and explicit coordinate declarations
   before one Dataset construction. The temporary builder stays inside preparation.
 - `pyfcirt/data/examples.py` loads bundled declarations/data and their study provenance.
 
-Preparation publishes complete inputs. Construction and analysis consume their
-indices and constraints instead of reprocessing raw tables or reselecting anchors.
+Preparation publishes complete inputs. Construction and analysis consume the
+compiled indices and constraints. The labelled `constant_data` and result
+metadata are projections of the prepared design, parameter catalogue and
+response batches. Replaying new people reuses the calibration catalogue when
+the measurement parameter axes are unchanged.
 
 ### Model declarations, native construction and response laws
 

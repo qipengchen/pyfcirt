@@ -17,7 +17,8 @@ import pandas as pd
 import xarray as xr
 
 from pyfcirt.common.validation import identifier, identifiers, require_frame
-from pyfcirt.data.arrays import LayoutBuilder, merge_prepared
+from pyfcirt.data.arrays import LayoutBuilder, merge_prepared, readonly
+from pyfcirt.data.coordinates import EventLayout, MeasurementLayout, PreparedBatch, SlotRef
 from pyfcirt.data.design import (
     BlockSpec,
     CategoryScale,
@@ -1467,30 +1468,32 @@ def _put_array(dataset, name, value, dims):
     return name
 
 
-def _batch_slots(constant, arrays, record, measurement, pairs, item_traits, cut_rows, people):
+def _batch_slots(arrays, record, measurement, pairs, item_traits, cut_rows, people):
     """Apply prepared gather axes to the observed rows."""
     name, obs_dim = record["name"], record["obs_dim"]
     selections = dict(position=pairs, trait_position=item_traits, cutpoint=cut_rows, person=people)
-    result = []
-    for slot in measurement["slots"]:
-        key, axis = slot["key"], slot["axis"]
-        values = constant[slot["entry_index"]].values
+    records, slots = [], []
+    for slot in measurement.slots:
+        key, axis, values = slot.key, slot.axis, slot.entry_index
         if (indices := selections.get(axis)) is not None:
             values = values[indices]
         dims = (obs_dim,) if axis in (None, "person") else (obs_dim, f"{name}_{axis}")
         if values.ndim < len(dims):
             values = np.broadcast_to(values, (len(people), *values.shape))
-        index = _put_array(arrays, f"{name}_{key}_entry_index", values, dims)
-        result.append(dict(key=key, kind=slot["kind"], entry_index=index))
-    return result
+        prepared = SlotRef(key=key, kind=slot.kind, entry_index=readonly(values))
+        index = _put_array(arrays, f"{name}_{key}_entry_index", prepared.entry_index, dims)
+        records.append(dict(key=key, kind=slot.kind, entry_index=index))
+        slots.append(prepared)
+    return records, tuple(slots)
 
 
-def _encode_batch(constant, unit, catalog, events, admin_people, *, index, encoding):
+def _encode_batch(
+    constant, unit, measurement, catalog, events, admin_people, *, index, offset, encoding
+):
     """Build one batch's record and arrays for the shared observation catalogue."""
     name = f"b{index}"
     obs_dim, category_dim = f"{name}_obs", f"{name}_category"
     unit_index = unit["unit_index"]
-    measurement = constant.attrs["measurements"][unit_index]
     unit_label = constant.variables["unit_id"].values[unit_index]
     channel = unit["channel"]
     if channel == "items":
@@ -1526,6 +1529,7 @@ def _encode_batch(constant, unit, catalog, events, admin_people, *, index, encod
         category_dim=category_dim,
         events=dict(response_format=catalog["response_format"], labels=labels),
     )
+    statements = readonly(statements)
     record["statement"] = _put_array(
         arrays, f"{name}_statement", statements, (obs_dim, position_dim)
     )
@@ -1534,6 +1538,7 @@ def _encode_batch(constant, unit, catalog, events, admin_people, *, index, encod
         if item_traits is None
         else np.broadcast_to(item_traits, (size, len(item_traits)))
     )
+    traits = readonly(traits)
     record["trait"] = _put_array(
         arrays,
         f"{name}_trait",
@@ -1545,51 +1550,80 @@ def _encode_batch(constant, unit, catalog, events, admin_people, *, index, encod
     categorical_scores = "scores" in catalog and "orders" not in catalog
     if (pairs is not None or categorical_scores) and unit["scale"]["higher_prefers"] == "second":
         category_order = category_order[::-1]
+    category_order = readonly(category_order)
     record["category_order"] = _put_array(
         arrays, f"{name}_category_order", category_order, (category_dim,)
     )
     cut_rows, pair_index = None, np.full(size, -1, np.int64)
     if pairs is not None:
         cut_rows = _pair_row(*pairs.T, unit["size"])
-        pair_index = constant[measurement["pair_indices"]].values[cut_rows]
+        pair_index = measurement.pair_indices[cut_rows]
     array_dims = {
         "orders": (f"{name}_pattern", position_dim),
         "scores": (f"{name}_pattern" if "orders" in catalog else category_dim, position_dim),
         "membership": (category_dim, f"{name}_pattern"),
         "contrasts": (f"{name}_pattern", f"{name}_difference", position_dim),
     }
+    support = {}
     for field, dims in array_dims.items():
         if field in catalog:
-            record["events"][field] = _put_array(arrays, f"{name}_{field}", catalog[field], dims)
+            support[field] = readonly(np.asarray(catalog[field]))
+            record["events"][field] = _put_array(arrays, f"{name}_{field}", support[field], dims)
+    projected_pairs = None
     if catalog.get("pairs"):
-        record["events"]["pairs"] = _put_array(
+        pair_variable = _put_array(
             arrays,
             f"{name}_pairs",
-            np.asarray(catalog["pairs"], np.int64),
+            readonly(np.asarray(catalog["pairs"], np.int64)),
             (f"{name}_pair", f"{name}_pair_member"),
         )
+        record["events"]["pairs"] = pair_variable
+        projected_pairs = arrays[pair_variable]
     if events.edges is not None:
         basis, masks = encoding.augmentation(
-            measurement["specification"].distribution, unit["size"], events.edges
+            measurement.specification.distribution, unit["size"], events.edges
         )
+        support["basis"] = readonly(basis)
         record["events"]["basis"] = _put_array(
             arrays,
             f"{name}_basis",
-            basis,
+            support["basis"],
             (obs_dim, f"{name}_difference", position_dim),
         )
         if masks is not None:
+            support["mask"] = readonly(masks)
             record["events"]["mask"] = _put_array(
                 arrays,
                 f"{name}_mask",
-                masks,
+                support["mask"],
                 (obs_dim, position_dim, f"{name}_position_aux"),
             )
-    y = events.y
-    record["slots"] = _batch_slots(
-        constant, arrays, record, measurement, pairs, item_traits, cut_rows, people
+    record["slots"], slots = _batch_slots(
+        arrays, record, measurement, pairs, item_traits, cut_rows, people
     )
-    return record, arrays, y, dict(person=people, pair=pair_index, input_event_index=parents)
+    batch = PreparedBatch(
+        name=name,
+        response_name=record["response_name"],
+        likelihood_kind=unit["likelihood_kind"],
+        obs_slice=slice(offset, offset + size),
+        person=readonly(people),
+        pair_index=readonly(pair_index),
+        administration_index=readonly(parents),
+        projected_pairs=projected_pairs,
+        unit_index=unit_index,
+        specification=measurement.specification,
+        statement=statements,
+        trait=traits,
+        category_order=category_order,
+        events=EventLayout(response_format=catalog["response_format"], labels=labels, **support),
+        y=None if events.y is None else readonly(events.y),
+        slots=slots,
+        obs_dim=obs_dim,
+        category_dim=category_dim,
+        statement_keying=readonly(constant.variables["statement_keying"].values),
+    )
+    record["obs_slice"] = batch.obs_slice
+    return record, arrays, batch
 
 
 def _observation_layout(constant, observed, batches):
@@ -1606,19 +1640,17 @@ def _observation_layout(constant, observed, batches):
         )
     }
     obs_ids, origins, arrays, coordinates = [], [], {}, {}
-    offset = 0
-    for batch_index, (record, batch, indices, sources) in enumerate(batches):
-        ids = batch.variables[record["obs_dim"]].values
+    for batch_index, (_, batch_arrays, batch, sources) in enumerate(batches):
+        ids = batch_arrays.variables[batch.obs_dim].values
         size = len(ids)
         obs_ids.append(ids)
         origins.append(sources)
-        for field, values in indices.items():
-            columns[field].append(values)
-        columns["unit"].append(np.full(size, record["unit_index"], dtype=np.int64))
+        columns["person"].append(batch.person)
+        columns["pair"].append(batch.pair_index)
+        columns["input_event_index"].append(batch.administration_index)
+        columns["unit"].append(np.full(size, batch.unit_index, dtype=np.int64))
         columns["native_position"].append(np.arange(size, dtype=np.int64))
         columns["batch"].append(np.full(size, batch_index, dtype=np.int64))
-        record["obs_slice"] = slice(offset, offset + size)
-        offset += size
     coordinates["obs"] = np.concatenate(obs_ids, dtype=str) if batches else np.array([], dtype=str)
     for field, values in columns.items():
         arrays[f"obs_{field}"] = (
@@ -1717,8 +1749,13 @@ def index_response_rows(person_labels, units, channels, *, omitted=()):
 
 
 def encode_batches(
-    constant: xr.Dataset, administration: pd.DataFrame, responses: pd.DataFrame, *, purpose: str
-) -> tuple[xr.Dataset, xr.Dataset]:
+    constant: xr.Dataset,
+    administration: pd.DataFrame,
+    responses: pd.DataFrame,
+    *,
+    purpose: str,
+    measurements: tuple[MeasurementLayout, ...],
+) -> tuple[xr.Dataset, xr.Dataset, tuple[PreparedBatch, ...]]:
     """Encode indexed rows and publish the true observations and their origins."""
     generate = purpose == "generate"
     encoding = ResponseEncoding()
@@ -1738,29 +1775,33 @@ def encode_batches(
         source_row=np.flatnonzero(active),
     )
     batches, batch_coords, values = [], {}, {}
+    offset = 0
     for index, selected in events.groupby("unit", sort=True):
         unit = constant.attrs["units"][index]
+        measurement = measurements[index]
         for catalog, encoded in _unit_events(
             unit,
             selected,
-            specification=constant.attrs["measurements"][index]["specification"],
+            specification=measurement.specification,
             generate=generate,
             encoding=encoding,
         ):
-            record, arrays, y, indices = _encode_batch(
+            record, arrays, batch = _encode_batch(
                 constant,
                 unit,
+                measurement,
                 catalog,
                 encoded,
                 people,
                 index=len(batches),
+                offset=offset,
                 encoding=encoding,
             )
-            batches.append((record, arrays, indices, encoded.sources))
-            obs_dim = record["obs_dim"]
-            batch_coords[obs_dim] = arrays.variables[obs_dim]
-            if y is not None:
-                values[record["response_name"]] = obs_dim, y
+            batches.append((record, arrays, batch, encoded.sources))
+            offset = batch.obs_slice.stop
+            batch_coords[batch.obs_dim] = arrays.variables[batch.obs_dim]
+            if batch.y is not None:
+                values[batch.response_name] = batch.obs_dim, batch.y
     # Global indices belong to the published provenance; event construction uses local positions.
     statements = np.full_like(positions, -1)
     compared = positions[:, 0] >= 0
@@ -1802,18 +1843,19 @@ def encode_batches(
     result.attrs.update(
         batches=[record for record, _, _, _ in batches], observation_variables=observation_variables
     )
-    return result, observed
+    return result, observed, tuple(batch for _, _, batch, _ in batches)
 
 
-def warn_unobserved_statements(constant):
+def warn_unobserved_statements(constant, batches):
     """Report unused FC design entries, without changing the design or its anchors."""
     observed = set()
-    for batch in constant.attrs["batches"]:
-        if batch["channel"] != "fc":
+    unit_channels = constant.variables["unit_channel"].values
+    for batch in batches:
+        if unit_channels[batch.unit_index] != "fc":
             continue
-        statements = constant.variables[batch["statement"]].values
-        if "pairs" in batch["events"]:
-            statements = statements[0][constant.variables[batch["events"]["pairs"]].values]
+        statements = batch.statement
+        if batch.projected_pairs is not None:
+            statements = statements[0][batch.projected_pairs.values]
         observed.update(np.unique(statements).tolist())
     labels = constant.variables["statement_label"].values
     channels = constant.variables["statement_channel"].values
