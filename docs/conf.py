@@ -74,6 +74,12 @@ exclude_patterns = [
     "examples/tirt_rank.md",
     "examples/two_pl_rank.md",
     "tutorials/tirt_groups.ipynb",
+    # Legacy tutorial pointers to maintained examples and API pages.
+    "tutorials/design_and_prior.md",
+    "tutorials/external_parameters.md",
+    "tutorials/map_scoring.md",
+    "tutorials/pair_scoring.md",
+    "tutorials/saved_posterior_workflow.md",
     "models/extensions.md",
     "models/statistical_audit.md",
     "models/thurstonian_roadmap.md",

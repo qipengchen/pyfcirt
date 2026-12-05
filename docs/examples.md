@@ -192,6 +192,26 @@ preparation, fitting, diagnostics and model-checking workflow.
 
 ::::
 
+## Statement response functions
+
+::::{grid} 1 2 2 3
+:gutter: 2
+:class-container: model-gallery
+
+:::{grid-item-card}
+:link: tutorials/statement_curves
+:link-type: doc
+:shadow: none
+:header: **Interpret statement response functions**
+:footer: Compare fitted utility and endorsement curves across six forced-choice models.
+
+```{image} _static/thumbnails/statement_curves.png
+:alt: Six panels show fitted statement utility and endorsement curves across the agency trait scale.
+```
+:::
+
+::::
+
 ## Estimation and scoring
 
 ::::{grid} 1 2 2 3
@@ -303,6 +323,6 @@ Backends and estimation <examples/estimation_backends>
 Choose a prior <tutorials/prior_comparison>
 Score and update the calibration <tutorials/recursive_scoring>
 TIRT in R <tutorials/tirt_r>
-TIRT DIF in R <tutorials/tirt_dif_r>
 Mixed response types in R <tutorials/joint_r>
+TIRT DIF in R <tutorials/tirt_dif_r>
 ```
