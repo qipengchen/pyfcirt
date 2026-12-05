@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.1.0b3
+
+- **TIRT DIF Bayes factors.** Report optional parameter-level `BF10` and `BF01`
+  in `Model.dif_summary()` (Python and R) for two-group TIRT under continuous
+  shrinkage priors and an experimental point-zero spike-and-slab prior.
+- **Academic terminology alignment.** Rename TIRT and GTUM `cutpoint` /
+  `cutpoints` parameters, coordinates, selectors (`fc.thresholds`), and
+  documentation to `threshold` / `thresholds` (preserving `category_threshold`
+  for GGUM and `statement_threshold` for GGUM-RANK).
+- **Unified data preparation & typed runtime plans.** Replace incremental
+  prior/regression patching with a single full parameter-compilation pipeline
+  over frozen response buffers, emit frozen typed runtime layouts directly, and
+  keep `constant_data` / `result_metadata` as one-way xarray projections.
+- **Hardened contracts & state management.** Fix atomic rollback in
+  `set_platform()`, validate `posterior_run_id` before reusing cached
+  `log_likelihood`, track default sampling outputs explicitly on `ModelGraph`,
+  unify `random_seed` validation and `SeedSequence.spawn` stream derivation,
+  and register custom prior operators cleanly via `register_prior_op()`.
+- **Documentation & CI.** Document all optional dependency extras, fix model
+  prior/role errata and cross-page LaTeX notation, re-execute tutorial
+  notebooks, sync `docs/architecture.md` and R help pages, add an Ubuntu R
+  interface CI job, and add `@pytest.mark.slow` MCMC smoke tests.
+
+See the [installation guide](https://qipengchen.github.io/pyfcirt/guide/getting_started.html#installation)
+for PyPI, conda, and container commands.
+
 ## 0.1.0b2
 
 - **Experimental DIF analysis in Python and R.** Add respondent-level DIF terms
