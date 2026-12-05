@@ -17,13 +17,13 @@ import pymc as pm
 from pyfcirt.common.validation import identifier, identity_index, match_rows
 from pyfcirt.covariates.design import fit_design, pairwise_design
 from pyfcirt.covariates.pairwise import PairwiseL1, truncated_normalizer
-from pyfcirt.covariates.specification import Regression, _measurement_level, validate_formula
+from pyfcirt.covariates.specification import Regression, measurement_level, validate_formula
 from pyfcirt.data.arrays import LayoutBuilder, merge_prepared
 from pyfcirt.data.constraints import (
-    _check_population_directions,
-    _layout,
     check_asymptote_priors,
+    check_population_directions,
     freeze_prior_shapes,
+    parameter_block_layout,
 )
 from pyfcirt.data.coordinates import (
     REGRESSION_KINDS,
@@ -105,7 +105,7 @@ def available_covariate_targets(prepared, *, level, kind):
     for (channel, selector), families in candidates.items():
         for family, matches in families.items():
             layout = matches[0][0]
-            axis = _measurement_level(channel, layout["key"]) if layout["dims"] else "measurement"
+            axis = measurement_level(channel, layout["key"]) if layout["dims"] else "measurement"
             if level is not None and level != axis:
                 continue
             target = (channel, family, selector) if len(families) > 1 else (channel, selector)
@@ -433,7 +433,7 @@ def _coefficient_layout(
     for field, values in zip(REGRESSION_POOL_FIELDS, zip(*pool_labels, strict=True), strict=True):
         arrays[f"{pool_dim}_{field}"] = pool_dim, np.asarray(values)
     if theta:
-        layout = _layout(
+        layout = parameter_block_layout(
             arrays,
             "population",
             "B",
@@ -452,7 +452,7 @@ def _coefficient_layout(
         population["blocks"].append(layout)
         records = [dict(scope="population", key="B", binding_id=layout["binding_id"])]
     else:
-        layout = _layout(
+        layout = parameter_block_layout(
             arrays,
             name,
             "coefficients",
@@ -498,7 +498,7 @@ def _coefficient_layout(
                 )
             require_proper(prior, role="Regression residual_sd")
             residual_roles.append(register(prior))
-        residual = _layout(
+        residual = parameter_block_layout(
             arrays,
             name,
             "residual_sd",
@@ -676,7 +676,7 @@ def _finish_parameter_update(prepared, result, constant, changed_kinds):
     result["/constant_data"] = (
         finalize_parameters(constant, changed=changed_kinds) if changed_kinds else constant
     )
-    return prepared._with_parameter_updates(result)
+    return prepared.with_parameter_updates(result)
 
 
 def _require_mutable(state):
@@ -879,14 +879,14 @@ def prepare_regressions(
             raise ValueError("marginal_correlation is fixed after estimation or fixing parameters")
         result = state.to_dict()
         result["/constant_data"] = current.assign_attrs(marginal_correlation=marginal_correlation)
-        return prepared._with_parameter_updates(result)
+        return prepared.with_parameter_updates(result)
     result = _copy_parameter_groups(state)
     constant = result["/constant_data"]
-    active, replaced = _resolve_regressions(constant, declarations, person_effects=person_effects)
+    active, replaced = resolve_regressions(constant, declarations, person_effects=person_effects)
     constant, _ = _prune_regressions(result, constant, replaced)
     if marginal_correlation is not None:
         constant.attrs["marginal_correlation"] = marginal_correlation
-    constant, changed_kinds = _bind_regressions(
+    constant, changed_kinds = bind_regressions(
         constant,
         result,
         active,
@@ -898,7 +898,7 @@ def prepare_regressions(
     return _finish_parameter_update(prepared, result, constant, changed_kinds)
 
 
-def _resolve_regressions(constant, declarations, *, person_effects=False):
+def resolve_regressions(constant, declarations, *, person_effects=False):
     """Check every formula's syntax, then resolve the effective target declarations."""
     features_by_formula = {}
     for target, spec in declarations:
@@ -1006,7 +1006,7 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
     return design, defaults, targets, labels, joint_prior, anchors
 
 
-def _bind_regressions(
+def bind_regressions(
     constant,
     groups,
     active,
@@ -1110,7 +1110,7 @@ def _bind_regressions(
     constant.attrs.update(next_regression_id=next_id, **arrays.attrs)
     constant = merge_prepared([constant, arrays])
     if (-1, "theta") in replaced:
-        _check_population_directions(constant)
+        check_population_directions(constant)
     if person_effects:
         _check_person_effect_designs(constant, groups, replaced)
     return constant, changed_kinds

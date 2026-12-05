@@ -508,6 +508,13 @@ def test_supplied_final_arrays_preserve_mixed_coordinate_types():
     assert model.idata["posterior"].chain.values.tolist() == [7, "7"]
 
 
+def test_measurement_model_names_are_read_only():
+    from pyfcirt.models.specification import MEASUREMENT_MODELS
+
+    with pytest.raises(TypeError):
+        MEASUREMENT_MODELS["MGPPM"] = fc.MGPPM
+
+
 def test_documented_fc_design_string_matches_explicit_dataframe():
     design = """
     # The complete example in docs/data.md, including intentionally free sides.

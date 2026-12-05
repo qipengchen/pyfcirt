@@ -383,14 +383,14 @@ def test_attached_one_pl_samples_preserve_shared_identity_without_changing_prior
     supplied = xr.DataTree.from_dict({"posterior": posterior})
     supplied.attrs.update(inference_method="supplied", test_provenance="final arrays; no inference")
     with monkeypatch.context() as patch:
-        annotate = type(prepared)._attach_coordinates
+        annotate = type(prepared).annotate_coordinates
         checks = []
 
         def count_annotation(self, dataset, **kwargs):
             checks.append(kwargs)
             return annotate(self, dataset, **kwargs)
 
-        patch.setattr(type(prepared), "_attach_coordinates", count_annotation)
+        patch.setattr(type(prepared), "annotate_coordinates", count_annotation)
         model.attach_samples(supplied)
     assert checks == [{"positions": {}, "require": True}]
     xr.testing.assert_equal(model.idata["posterior"].to_dataset(), posterior)
@@ -718,7 +718,7 @@ def test_native_response_axes_and_plates_preserve_observed_forward_lifecycles(ra
     import pandas as pd
     from pymc.model_graph import ModelGraph
 
-    from pyfcirt.data.prepare import _prepare_generation
+    from pyfcirt.data.prepare import prepare_generation
 
     model = mixed_model()
     if ranking:
@@ -733,7 +733,7 @@ def test_native_response_axes_and_plates_preserve_observed_forward_lifecycles(ra
         model = fc.Model(fc.PreparedInputs.from_inputs(inputs))
     if generation:
         schedule = fc.generation_schedule(model, person_ids=["new", "new2"])
-        model = fc.Model(_prepare_generation(model.prepared, schedule))
+        model = fc.Model(prepare_generation(model.prepared, schedule))
 
     native = model.build()
     assert bool(native.observed_RVs) == (not generation)

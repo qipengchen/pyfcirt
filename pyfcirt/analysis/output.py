@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Hashable, Mapping, Sequence
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import numpy as np
+import pandas as pd
 import xarray as xr
 
 from pyfcirt.common.validation import fixed_values_match, has_labelled_axes, identifiers
-from pyfcirt.data.prepare import _align_ability, _align_point_axes, _validate_parameter_support
+from pyfcirt.data.coordinates import select_units
+from pyfcirt.data.prepare import align_ability, align_point_axes, validate_parameter_support
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -58,7 +61,7 @@ def prepare_output(prepared, dataset, name, *, attached=False):
             matches = np.array_equal(dataset[dim], prepared.coords[dim])
         if not matches:
             raise ValueError(message)
-    return prepared._attach_coordinates(dataset, positions=positions, require=attached)
+    return prepared.annotate_coordinates(dataset, positions=positions, require=attached)
 
 
 def fixed_reference(prepared, idata=None):
@@ -114,8 +117,198 @@ def posterior_samples(idata, *, mcmc=False):
     return posterior
 
 
-def parameter_point(model: Model, *, draw=None, include_person: bool = True) -> xr.Dataset:
-    """Read canonical final means or one sample using the prepared point policy."""
+def fixed_entries(layout, fixed):
+    """Read the sole constraint template, overridden by an explicit conditioning point."""
+    if fixed is not None and layout.kind in fixed:
+        values = fixed[layout.kind].transpose(*layout.dims).values
+        return values.astype(layout.fixed.dtype, copy=False), np.ones(layout.shape, dtype=bool)
+    return layout.fixed, ~np.isnan(layout.fixed)
+
+
+def response_label(value, *, separator=" > "):
+    """Format a display label while keeping ambiguous typed IDs distinguishable."""
+    if not isinstance(value, tuple):
+        return str(value)
+    identifiers = [part for part in value if part is not None]
+    names = list(map(str, identifiers))
+    if len(set(names)) != len(set(identifiers)) or any(
+        operator in name for name in names for operator in (" > ", " < ")
+    ):
+        names = list(map(repr, identifiers))
+    if None in value:
+        return f"{names[0]} (best)" + (f" / {names[-1]} (worst)" if value[-1] is not None else "")
+    return separator.join(names)
+
+
+def response_labels(values, formatter=str):
+    """Create display aliases once, preserving different values with identical text."""
+    unique = values.dropna().drop_duplicates().astype(object)
+    labels = unique.map(formatter)
+    if not labels.is_unique:
+        labels = unique.map(repr)
+    return values.map(dict(zip(unique, labels, strict=True)))
+
+
+def comparison_labels(values, scale):
+    """Name the declared scale direction, not each respondent's observed winner."""
+    separator = " > " if scale["higher_prefers"] == "first" else " < "
+    return response_labels(values, lambda pair: response_label(pair, separator=separator))
+
+
+def measurement_pair_labels(constant, pair_index, unit_index):
+    """Use the declared comparison direction for each pair label."""
+    result = np.full(len(pair_index), pd.NA, dtype=object)
+    positions = np.flatnonzero(pair_index >= 0)
+    paired_units = pd.Series(unit_index[positions], index=positions)
+    names = constant.statement_label.values
+    units = constant.attrs["units"]
+    for unit, rows in paired_units.groupby(paired_units, sort=False):
+        pairs, inverse = np.unique(pair_index[rows.index], return_inverse=True)
+        first = constant.pair_statement_1.values[pairs]
+        second = constant.pair_statement_2.values[pairs]
+        labels = pd.Series(list(zip(names[first], names[second], strict=True)))
+        formatted = comparison_labels(labels, units[unit]["scale"])
+        result[rows.index] = formatted.to_numpy()[inverse]
+    return result
+
+
+def _integer_labels(values):
+    return values.dtype.kind in "iu" or (
+        values.dtype.kind == "O" and pd.api.types.infer_dtype(values.ravel()) == "integer"
+    )
+
+
+def _draw_label_choices(values, choices):
+    tagged = [isinstance(value, str) and value.startswith("integer:") for value in choices]
+    if any(tagged) and _integer_labels(values):
+        choices = [
+            int(value.removeprefix("integer:")) if large else value
+            for value, large in zip(choices, tagged, strict=True)
+        ]
+    if not pd.Index(choices).is_unique:
+        raise ValueError("Draw selections require unique coordinate labels")
+    return choices
+
+
+def draw_labels(coordinate: xr.DataArray, *, format_names: bool = False) -> np.ndarray | list[str]:
+    """Transfer precise identities even when R cannot represent an integer directly."""
+    values = coordinate.values
+    if format_names:
+        return [
+            json.dumps(str(value), ensure_ascii=False) if isinstance(value, str) else str(value)
+            for value in values
+        ]
+    if _integer_labels(values):
+        large = (values < -(2**53 - 1)) | (values > 2**53 - 1)
+        if large.any():
+            values = values.astype(object)
+            values[large] = [f"integer:{value}" for value in values[large]]
+    return values
+
+
+def select_posterior_draws(
+    model: Model, variables: Sequence[str] | None, coords: Mapping[str, Sequence[Hashable]]
+) -> xr.Dataset:
+    """Select labelled posterior entries for clients that materialize draws."""
+    samples = posterior_samples(model.idata)
+    variables = list(samples.data_vars) if variables is None else variables
+    if not variables or set(variables) - samples.data_vars.keys():
+        raise ValueError("Select at least one known posterior variable")
+    entity_axes = {"block", "item", "statement", "pair", "trait"}
+    unknown = coords.keys() - (entity_axes | samples.coords.keys())
+    if unknown:
+        raise ValueError(f"Unknown draw coordinates: {sorted(unknown)}")
+
+    sample_coords = {
+        axis: _draw_label_choices(samples[axis].values, coords[axis])
+        for axis in ("chain", "draw")
+        if axis in coords
+    }
+    samples = samples[variables].sel(sample_coords)
+    selectors = {key: labels for key, labels in coords.items() if key not in sample_coords}
+    if not selectors:
+        return samples
+
+    prepared = model.prepared
+    constant = prepared.constant_data
+    memberships = {
+        axis: prepared.parameter_unit_table(
+            select_units(
+                constant,
+                **{f"{axis}s": _draw_label_choices(constant[axis].values, selectors[axis])},
+            )
+        )
+        .index.to_frame(index=False)
+        .groupby("kind", sort=False)
+        .entry_index.unique()
+        for axis in ("block", "item")
+        if axis in selectors
+    }
+    labels = {
+        "statement": constant.statement_label.values,
+        "trait": constant.trait.values,
+    }
+    if "pair" in selectors:
+        labels["pair"] = measurement_pair_labels(
+            constant, np.arange(constant.sizes["pair"]), constant.pair_unit.values
+        )
+
+    selected = {}
+    for name, value in samples.data_vars.items():
+        for axis, choices in selectors.items():
+            identity = f"{name}_{axis}_index"
+            if axis in value.dims:
+                value = value.sel({axis: _draw_label_choices(value[axis].values, choices)})
+            elif axis in memberships and f"{name}_id" in value.dims:
+                entry_axis = f"{name}_id"
+                members = memberships[axis].get(name, [])
+                ids = np.asarray(prepared.coords[entry_axis])[members]
+                value = value.isel({entry_axis: value[entry_axis].isin(ids)})
+            elif axis in labels and identity in value.coords:
+                position = value[identity]
+                choices = _draw_label_choices(labels[axis], choices)
+                order = np.flatnonzero(np.isin(labels[axis], np.asarray(choices, dtype=object)))
+                value = value.isel({position.dims[0]: position.isin(order)})
+            elif axis in value.coords and value[axis].ndim == 1:
+                choices = _draw_label_choices(value[axis].values, choices)
+                value = value.isel({value[axis].dims[0]: value[axis].isin(choices)})
+            else:
+                break
+        else:
+            if value.size:
+                selected[name] = value
+    if not selected:
+        raise ValueError("No posterior entries match the requested coordinates")
+    return xr.Dataset(selected)
+
+
+def entity_labels(indices, labels):
+    """Resolve typed entity references without coercing integer IDs through floats."""
+    indices = np.asarray(indices, dtype=int)
+    result = np.full(indices.shape, pd.NA, dtype=object)
+    active = indices >= 0
+    result[active] = np.asarray(labels, dtype=object)[indices[active]]
+    return result
+
+
+def parameter_point(
+    model: Model, *, draw: tuple[Hashable, Hashable] | None = None, include_person: bool = True
+) -> xr.Dataset:
+    """Read canonical final parameter values.
+
+    Args:
+        model: Prepared model with posterior samples.
+        draw: Chain and draw labels for a joint sample. None selects posterior means.
+        include_person: Include respondent-specific parameters and abilities.
+
+    Returns:
+        A labelled dataset of final values, including any fixed values.
+
+    Raises:
+        KeyError: A requested chain or draw label is absent.
+        TypeError: include_person is not boolean.
+        ValueError: Required posterior values are missing or invalid.
+    """
     if not isinstance(include_person, bool):
         raise TypeError("include_person must be boolean")
     return read_parameter_point(model, draw=draw, include_person=include_person)
@@ -156,7 +349,7 @@ def read_parameter_point(
         posterior,
         ("chain", "draw") if draw is None else (),
     ):
-        _align_point_axes(
+        align_point_axes(
             prepared.constant_data,
             source,
             {name: shapes[name] for name in selected},
@@ -182,7 +375,7 @@ def read_parameter_point(
 
     result = {name: result[name] for name in layouts}
     if theta is not None:
-        result["theta"] = _align_ability(prepared.constant_data, theta)
+        result["theta"] = align_ability(prepared.constant_data, theta)
     method = model.idata.attrs.get("inference_method", posterior.attrs.get("inference_method"))
     point = xr.Dataset(
         result,
@@ -192,7 +385,7 @@ def read_parameter_point(
             "approximate": int(method in {"advi", "fullrank_advi", "map_laplace"}),
         },
     )
-    return prepared._attach_coordinates(point, positions={})
+    return prepared.annotate_coordinates(point, positions={})
 
 
 def validate_attached_samples(prepared, idata, *, fixed=None):
@@ -228,7 +421,7 @@ def validate_attached_samples(prepared, idata, *, fixed=None):
         for name in sorted(posterior.data_vars.keys() & fixed.data_vars.keys()):
             if not fixed_values_match(posterior[name].data, fixed[name].data):
                 raise ValueError(f"{name}: sample values conflict with fixed calibration values")
-    _validate_parameter_support(posterior, layouts, fixed=fixed)
+    validate_parameter_support(posterior, layouts, fixed=fixed)
     if "sample_stats" in idata:
         stats = idata["sample_stats"].to_dataset()
         for axis in ("chain", "draw"):

@@ -11,7 +11,34 @@ from typing import Literal
 
 import pandas as pd
 
-from pyfcirt.models.specification import MGPPM, DichotomousIRT
+from pyfcirt.models.specification import (
+    GGUM,
+    GPCM,
+    GTUM,
+    MGPPM,
+    TIRT,
+    DichotomousIRT,
+    GGUMRank,
+    TIRTRank,
+    TwoPLRank,
+)
+
+FCMeasurement = MGPPM | TwoPLRank | GGUMRank | TIRT | GTUM | TIRTRank
+ItemMeasurement = DichotomousIRT | GPCM | GGUM
+type LiteralOption = (
+    str
+    | bytes
+    | int
+    | float
+    | complex
+    | bool
+    | None
+    | EllipsisType
+    | list[LiteralOption]
+    | tuple[LiteralOption, ...]
+    | dict[LiteralOption, LiteralOption]
+    | set[LiteralOption]
+)
 
 _LABEL = re.compile(r"[^\s~:=#,\[\]()\"']+")
 _RANGE = re.compile(r"(.*?)([0-9]+)-([^0-9\s-]*)([0-9]+)")
@@ -74,7 +101,7 @@ class BlockSpec:
     """Override one block; omitted response_format inherits and explicit None clears it."""
 
     block_id: str | int
-    model: object | None = field(default=None, kw_only=True)
+    model: FCMeasurement | str | None = field(default=None, kw_only=True)
     response_format: str | None | EllipsisType = field(default=..., kw_only=True)
     scale: CategoryScale | UnitIntervalScale | None = field(default=None, kw_only=True)
 
@@ -84,7 +111,7 @@ class ItemOverride:
     """Override the measurement law or complete category scale for one item."""
 
     item_id: str | int
-    model: object | None = field(default=None, kw_only=True)
+    model: ItemMeasurement | str | None = field(default=None, kw_only=True)
     categories: tuple | None = field(default=None, kw_only=True)
 
 
@@ -98,7 +125,7 @@ class FCInput:
 
     design: pd.DataFrame | str | FCDesignMapping | Mapping
     responses: ResponseTable
-    model: object = field(default_factory=MGPPM, kw_only=True)
+    model: FCMeasurement | str = field(default_factory=MGPPM, kw_only=True)
     response_format: Literal["rank", "pick", "mole"] | None = field(default="rank", kw_only=True)
     scale: CategoryScale | UnitIntervalScale | None = field(default=None, kw_only=True)
     blocks: Sequence[BlockSpec] | Mapping = field(default=(), kw_only=True)
@@ -112,20 +139,21 @@ class ItemInput:
 
     design: pd.DataFrame | str | ItemDesignMapping | Mapping
     responses: ResponseTable
-    model: object = field(default_factory=DichotomousIRT, kw_only=True)
+    model: ItemMeasurement | str = field(default_factory=DichotomousIRT, kw_only=True)
     categories: tuple = field(default=(0, 1), kw_only=True)
-    items: Mapping[str | int, Mapping[str, object]] | Sequence[ItemOverride] = field(
-        default=(), kw_only=True
-    )
+    items: (
+        Mapping[str | int, Mapping[str, ItemMeasurement | str | Sequence[int] | None]]
+        | Sequence[ItemOverride]
+    ) = field(default=(), kw_only=True)
     administration: pd.DataFrame | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
-class _ModelDeclaration:
+class ModelDeclaration:
     """Temporary constructor syntax; encoding owns the finite model mapping."""
 
     name: str
-    options: dict
+    options: dict[str, LiteralOption]
     line: int
 
 
@@ -194,7 +222,7 @@ def _block_options(text, line):
             raise ValueError("expected [model] or [model, response_format]")
         model = values.elts[0]
         if isinstance(model, ast.Name):
-            declaration = _ModelDeclaration(model.id, {}, line)
+            declaration = ModelDeclaration(model.id, {}, line)
         elif isinstance(model, ast.Call) and isinstance(model.func, ast.Name) and not model.args:
             options = {}
             for keyword in model.keywords:
@@ -206,7 +234,7 @@ def _block_options(text, line):
                         if len(keys) != len(set(keys)):
                             raise ValueError("duplicate literal dictionary key")
                 options[keyword.arg] = ast.literal_eval(keyword.value)
-            declaration = _ModelDeclaration(model.func.id, options, line)
+            declaration = ModelDeclaration(model.func.id, options, line)
         else:
             raise ValueError("expected a model name or literal-keyword constructor")
         result = {"model": declaration}
@@ -240,7 +268,7 @@ def _direction(head, members, line, signs, sides):
     return True
 
 
-def _fc_membership_table(blocks, assignments, keying, *, sides=None):
+def fc_membership_table(blocks, assignments, keying, *, sides=None):
     """Expand ordered block membership from validated labels."""
     rows = []
     for block, members in blocks.items():
@@ -301,7 +329,7 @@ def parse_design(text):
         for statement, (_, line) in values.items():
             if statement not in assignments:
                 raise ValueError(f"Line {line}: {kind} refers to unknown statement {statement!r}")
-    table = _fc_membership_table(
+    table = fc_membership_table(
         blocks,
         assignments,
         {statement: value for statement, (value, _) in signs.items()},

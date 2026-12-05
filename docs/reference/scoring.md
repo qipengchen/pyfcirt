@@ -26,6 +26,8 @@ Calibrate with `Model.fit(retain_calibration=True)`, then call
 `score_model(..., calibration="posterior")` or `score(..., calibration="posterior")`.
 To update a subset, pass an explicit `approximation` from
 `Model.posterior_approximation(var_names=...)`.
+The posterior-calibrated graph retains named report variables that survive
+conditioning, including inferred `dif_strength_*` values.
 See [the recursive scoring example](../tutorials/recursive_scoring.ipynb)
 for how one update supplies the prior for the next batch.
 

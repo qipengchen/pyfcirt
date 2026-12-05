@@ -83,6 +83,7 @@ def truncated_normalizer(groups, upper, cutoff, base_sd):
         mass = np.asarray(_truncated_log_mass(groups, tuple(grid), cutoff, base_sd))
         spline = PchipInterpolator(grid[::2], mass[::2])
         if np.max(abs(spline(grid[1::2]) - mass[1::2])) <= 1e-4:
+            spline.c.flags.writeable = False
             return spline.c, upper / (count - 1)
     raise ValueError("PairwiseL1 could not interpolate the truncated prior's normalizing constant")
 

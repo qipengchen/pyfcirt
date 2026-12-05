@@ -72,10 +72,14 @@ def test_ranking_reference_components_do_not_include_graded_bridges():
     )
 
 
-def test_declared_reference_replaces_default_without_zero_sum_centering():
-    c = fc.PreparedInputs.from_inputs(shared_input(fc.MGPPM(reference_statements=("c",)))).data[
-        "constant_data"
-    ]
+@pytest.mark.parametrize("references", [("c",), {"c"}, frozenset({"c"})])
+def test_declared_reference_replaces_default_without_zero_sum_centering(references):
+    spec = fc.MGPPM(reference_statements=references)
+    assert spec.reference_statements == ("c",)
+    prepared = fc.PreparedInputs.from_inputs(shared_input(spec))
+    canonical = fc.PreparedInputs.from_inputs(shared_input(fc.MGPPM(reference_statements=("c",))))
+    assert prepared.calibration_identity == canonical.calibration_identity
+    c = prepared.constant_data
     layout = c.attrs["owners"][0]["blocks"][1]
     labels = c[c.attrs["owners"][0]["statement_indices"]].values
     assert c.statement_label.values[labels[c[layout["fixed_flat"]].values]].tolist() == ["c"]

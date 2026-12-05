@@ -12,10 +12,10 @@ import xarray as xr
 
 from pyfcirt.analysis.output import posterior_samples, prepare_output
 from pyfcirt.analysis.prediction import (
-    _SOURCE_COORDS,
-    _native_forward,
-    _sample_responses,
-    _take_states,
+    SOURCE_COORDS,
+    native_forward,
+    sample_responses,
+    take_states,
 )
 from pyfcirt.common.validation import has_labelled_axes, validate_seed
 
@@ -31,14 +31,14 @@ def _prediction_states(model, predictions):
         raise ValueError("Predictions must declare posterior_run_id")
     if replicas.attrs["posterior_run_id"] != run:
         raise ValueError("Predictions belong to a different posterior operation")
-    present = [name in replicas.coords for name in _SOURCE_COORDS]
+    present = [name in replicas.coords for name in SOURCE_COORDS]
     positions = None
     if any(present):
         if not all(present) or replicas.sizes["chain"] != 1:
             raise ValueError(
                 "Selected predictions require paired source_chain/source_draw coordinates"
             )
-        if any(replicas[name].dims != ("draw",) for name in _SOURCE_COORDS):
+        if any(replicas[name].dims != ("draw",) for name in SOURCE_COORDS):
             raise ValueError("Predictive source labels must use the draw dimension")
         chain = posterior.get_index("chain").get_indexer(replicas.source_chain.values)
         draw = posterior.get_index("draw").get_indexer(replicas.source_draw.values)
@@ -62,7 +62,7 @@ def _prediction_states(model, predictions):
                 raise ValueError(f"Predictions and response probabilities must declare {field}")
             if probabilities.attrs[field] != replicas.attrs[field]:
                 raise ValueError(f"Response probabilities have a different {field}")
-        for name in ("chain", "draw", *_SOURCE_COORDS):
+        for name in ("chain", "draw", *SOURCE_COORDS):
             if (name in replicas.coords) != (name in probabilities.coords) or (
                 name in replicas.coords and not replicas[name].equals(probabilities[name])
             ):
@@ -174,12 +174,10 @@ def _pearson_event_terms(
         evaluated = native_logs
         if evaluated is None:
             if positions is not None:
-                posterior = _take_states(
+                posterior = take_states(
                     posterior, positions, chains=replicas.chain.values, draws=replicas.draw.values
                 )
-            evaluated = _native_forward(
-                model._bindings, posterior, missing, progressbar=progressbar
-            )
+            evaluated = native_forward(model._bindings, posterior, missing, progressbar=progressbar)
         for name, (index, batch, codes) in missing.items():
             log_p = evaluated[name].transpose("chain", "draw", batch.obs_dim, batch.category_dim)
             terms[index] = _pearson_terms(_event_values(log_p.values, batch.y, codes))
@@ -240,7 +238,7 @@ def chi_ppp(
     if fresh:
         seed = validate_seed(random_seed)
         posterior = posterior_samples(model.idata, mcmc=True)
-        replicas = _sample_responses(
+        replicas = sample_responses(
             model,
             posterior,
             batches,
@@ -293,10 +291,10 @@ def chi_ppp(
     indicator = xr.DataArray(indicator.astype(float), dims=dims, coords=coords)
     result["PPP"] = indicator.mean(("chain", "draw")).where(n_obs > 0)
     result["n_obs"] = n_obs
-    for name in _SOURCE_COORDS:
+    for name in SOURCE_COORDS:
         if name in replicas.coords:
             result = result.assign_coords({name: replicas[name]})
-    ordered = not any(name in replicas.coords for name in _SOURCE_COORDS)
+    ordered = not any(name in replicas.coords for name in SOURCE_COORDS)
     if ordered and replicas.sizes["draw"] >= 4:
         from arviz_stats import mcse
 
@@ -342,7 +340,7 @@ def chi_ppp(
                     "chain": replicas.chain,
                     "draw": replicas.draw,
                     "obs": constant.obs.values[selected],
-                    **{name: replicas[name] for name in _SOURCE_COORDS if name in replicas.coords},
+                    **{name: replicas[name] for name in SOURCE_COORDS if name in replicas.coords},
                 },
                 attrs=result.attrs,
             )
@@ -365,7 +363,7 @@ def _cached_residual_inputs(model, posterior, expected):
         ):
             continue
         values = node.to_dataset()
-        if any(name in values.coords for name in _SOURCE_COORDS) or not has_labelled_axes(
+        if any(name in values.coords for name in SOURCE_COORDS) or not has_labelled_axes(
             values, ("chain", "draw")
         ):
             continue
@@ -398,7 +396,7 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
     evaluated = _cached_residual_inputs(model, posterior, expected)
     if missing := [name for name in expected if name not in evaluated]:
         evaluated.update(
-            _native_forward(model._bindings, posterior, missing, progressbar=progressbar).data_vars
+            native_forward(model._bindings, posterior, missing, progressbar=progressbar).data_vars
         )
     result = {}
     for batch in prepared.batches:

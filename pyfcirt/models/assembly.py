@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from threading import Lock
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -17,13 +18,18 @@ from pytensor import config, wrap_jax
 from pytensor.compile.sharedvalue import SharedVariable
 from pytensor.graph.replace import graph_replace
 from pytensor.graph.traversal import ancestors, graph_inputs
+from pytensor.tensor.variable import TensorVariable
 
 from pyfcirt.covariates.model import build_regressions
-from pyfcirt.data.coordinates import _identity_digest
+from pyfcirt.data.coordinates import identity_digest
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.graph import ParameterFactory, ResponseBinding, register_response, slot_values
 from pyfcirt.models.population import MARGINAL_CORRELATION, PopulationFactory
 from pyfcirt.models.priors import prior_coordinates
+
+if TYPE_CHECKING:
+    from pyfcirt.data.prepare import PreparedInputs
+    from pyfcirt.scoring.approximation import PosteriorApproximation
 
 
 @dataclass(slots=True, kw_only=True)
@@ -31,22 +37,28 @@ class ModelGraph:
     """Hold actual nodes once; graph objects and caches never become saved state."""
 
     model: pm.Model
-    prepared: object
-    parameters: dict
+    prepared: PreparedInputs
+    parameters: dict[str, TensorVariable]
     responses: tuple[ResponseBinding, ...] = ()
     sampling_outputs: frozenset[str] = frozenset()
     _forward: bool = field(default=False, repr=False)
-    _calibration_graph: tuple[pm.Model, dict] | None = field(default=None, repr=False)
+    _calibration_graph: tuple[pm.Model, dict[str, TensorVariable]] | None = field(
+        default=None, repr=False
+    )
     _evaluation: ModelGraph | None = field(default=None, repr=False)
-    _stochastic_finals: dict | None = field(default=None, init=False, repr=False)
+    _stochastic_finals: dict[str, TensorVariable] | None = field(
+        default=None, init=False, repr=False
+    )
     _point_program: tuple | None = field(default=None, init=False, repr=False)
     _point_lock: Lock = field(default_factory=Lock, init=False, repr=False)
 
     @classmethod
-    def build(cls, prepared, *, approximation=None):
+    def build(
+        cls, prepared: PreparedInputs, *, approximation: PosteriorApproximation | None = None
+    ) -> ModelGraph:
         """Assemble frozen scopes; this is the only actual PyMC construction path."""
-        recipe = prepared.population.recipe
-        if recipe["regression_by_group"] and recipe["regression"] is None:
+        population = prepared.population
+        if population.regression_by_group and population.regression_name is None:
             raise ValueError("regression_by_group requires a theta Regression")
         with pm.Model(coords=prepared.coords) as model:
             factory = ParameterFactory(prepared)
@@ -64,12 +76,12 @@ class ModelGraph:
                 (target,) = plan.targets
                 theta_regression = regressions[target.binding_id, target.prior_role]
             person_mean, person_covariance = PopulationFactory.build(
-                prepared.population,
+                population,
                 parameter_factory=factory,
                 regression=theta_regression,
             )
             theta = factory.bindings["theta"]
-            if prepared.constant_data.attrs["marginal_correlation"]:
+            if prepared.marginal_correlation:
                 pm.Deterministic(
                     MARGINAL_CORRELATION,
                     wrap_jax(PopulationFactory.marginal_moments, allow_eval=False)(
@@ -126,6 +138,7 @@ class ModelGraph:
         else:
             conditioned = approximation._apply(model, fixed)
             roots.update(approximation.var_names)
+            roots.update(self.sampling_outputs.intersection(conditioned.named_vars))
         roots.update(node.name for node in (*conditioned.observed_RVs, *conditioned.potentials))
         updated = self._rebind(_retain_outputs(conditioned, roots))
         if approximation is not None:
@@ -157,7 +170,7 @@ class ModelGraph:
             for role, positions in block.prior_groups
             if role in block.priors
         ]
-        return _identity_digest(("native-calibration-v1", config.floatX, coordinates))
+        return identity_digest(("native-calibration-v1", config.floatX, coordinates))
 
     def calibration_source(self):
         """Return the source model and its shared final-to-free dependency relation."""

@@ -9,7 +9,11 @@ import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.information import _FISHER_BATCH_SIZE, _point, _response_fisher
+from pyfcirt.analysis.information import (
+    FISHER_BATCH_SIZE,
+    parameter_point_for_information,
+    response_fisher,
+)
 from pyfcirt.analysis.output import posterior_samples
 from pyfcirt.common.validation import has_labelled_axes, validate_seed
 
@@ -141,7 +145,7 @@ def information_reliability(
     refine_points=8192,
     scrambles=2,
     random_seed=42,
-    chunk_size=_FISHER_BATCH_SIZE,
+    chunk_size=FISHER_BATCH_SIZE,
 ) -> xr.Dataset:
     """Approximate fixed-calibration reliability from full Fisher matrices.
 
@@ -170,22 +174,17 @@ def information_reliability(
     if scrambles < 2 or chunk_size < 1:
         raise ValueError("Use at least two scrambles and a positive chunk_size")
     random_seed = validate_seed(random_seed, allow_none=False)
-    point = _point(model, None, draw, None, posterior=posterior)
+    point = parameter_point_for_information(model, None, draw, None, posterior=posterior)
     bindings = model._bindings
-    constant = bindings.prepared.constant_data
-    recipe = constant.attrs["population"]["recipe"]
-    if recipe["regression"] is not None or len(recipe["groups"]) > 1:
+    prepared = bindings.prepared
+    population = prepared.population
+    if population.regression_name is not None or len(population.groups) > 1:
         raise NotImplementedError(
             "Information reliability does not integrate covariate/group populations"
         )
-    if any("person" in block.dims for block in bindings.prepared.blocks):
+    if any("person" in block.dims for block in prepared.blocks):
         raise NotImplementedError("Use posterior reliability for individual nuisance effects")
-    if any(
-        bindings.prepared.measurement_specs[unit["unit_index"]].comparison_based
-        and unit["response_format"] in {"rank", "pick", "mole"}
-        and unit["size"] > 2
-        for unit in constant.attrs["units"]
-    ):
+    if prepared.has_composite_rank:
         raise NotImplementedError(
             "Pairwise composite information is not joint ranking Fisher information"
         )
@@ -216,7 +215,7 @@ def information_reliability(
         ):
             raise ValueError("All persons must have the same actual answered form")
         ability = theta_hat[jnp.asarray(batch.person[:, None]), jnp.asarray(batch.trait)]
-        matrices, _, _ = _response_fisher(
+        matrices, _, _ = response_fisher(
             response, ability, parameters, n_traits=n_traits, chunk_size=chunk_size
         )
         empirical_information = empirical_information.at[batch.person].add(matrices)
@@ -257,7 +256,7 @@ def information_reliability(
                 )
                 indices = jnp.tile(jnp.asarray(traits), (count, 1))
                 grid = ability[:, traits].reshape(count * rows, traits.shape[-1])
-                matrices, _, _ = _response_fisher(
+                matrices, _, _ = response_fisher(
                     response,
                     grid,
                     aligned,
@@ -295,7 +294,7 @@ def information_reliability(
             **{name: ("trait", np.asarray(value)) for name, value in values.items()},
             "marginal_by_scramble": (("scramble", "trait"), np.asarray(marginal_by_scramble)),
         },
-        coords={"trait": constant.trait.values, "scramble": np.arange(scrambles)},
+        coords={"trait": prepared.coords["trait"], "scramble": np.arange(scrambles)},
         attrs=dict(
             method="experimental_information_based_reliability",
             inference_method="mcmc",

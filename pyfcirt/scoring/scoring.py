@@ -9,7 +9,7 @@ import pandas as pd
 import xarray as xr
 
 from pyfcirt.analysis.output import parameter_point, posterior_samples, read_parameter_point
-from pyfcirt.data.prepare import _prepare_scoring
+from pyfcirt.data.prepare import prepare_scoring
 from pyfcirt.models.assembly import ModelGraph
 from pyfcirt.scoring.approximation import PosteriorApproximation
 
@@ -149,7 +149,7 @@ def score_model(
         attrs = {"calibration_uncertainty": POSTERIOR_CALIBRATION}
     else:
         raise ValueError("calibration must be 'point' or 'posterior'")
-    state = _prepare_scoring(
+    state = prepare_scoring(
         reference.prepared,
         new_responses,
         format=format,

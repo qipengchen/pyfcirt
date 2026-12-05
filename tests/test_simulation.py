@@ -223,7 +223,7 @@ def test_fixed_generation_rejects_changing_existing_calibration_conditions(
     def forbidden(*args, **kwargs):
         pytest.fail("Conflicting calibration values reached generation preparation")
 
-    monkeypatch.setattr(prepare, "_prepare_generation", forbidden)
+    monkeypatch.setattr(prepare, "prepare_generation", forbidden)
     with pytest.raises(ValueError, match="conflict"):
         fc.simulate(
             fixed, source="fixed", parameters=conflict, administration=schedule, random_seed=19

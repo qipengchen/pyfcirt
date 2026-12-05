@@ -11,9 +11,9 @@ import xarray as xr
 import pyfcirt as fc
 from pyfcirt.data.encoding import generated_rows
 from pyfcirt.data.prepare import (
-    _prepare_generated,
-    _prepare_generation,
-    _validate_parameters,
+    prepare_generated,
+    prepare_generation,
+    validate_parameters,
 )
 from tests.data.test_schema import fixed_tirt_design, graded_input, pair_input
 from tests.helpers import (
@@ -363,7 +363,7 @@ def test_reordered_point_identities_align_by_primary_labels_before_validation(re
     supplied = model.prepared.annotate_coordinates(point[["loading"]]).isel(
         loading_id=slice(None, None, -1)
     )
-    checked = _validate_parameters(model.prepared, supplied)
+    checked = validate_parameters(model.prepared, supplied)
     xr.testing.assert_identical(checked, point[["loading"]])
 
 
@@ -481,8 +481,8 @@ def test_complete_mixed_schedule_roundtrip_preserves_frozen_design(reference):
     model, point = reference
     before = model.idata.copy(deep=True)
     schedule = fc.generation_schedule(model, [7, 8]).isel(schedule=slice(None, None, -1))
-    parameters = _validate_parameters(model.prepared, point.drop_dims("person"), scoring=True)
-    state = _prepare_generation(model.prepared, schedule, fixed_parameters=parameters)
+    parameters = validate_parameters(model.prepared, point.drop_dims("person"), scoring=True)
+    state = prepare_generation(model.prepared, schedule, fixed_parameters=parameters)
     xr.testing.assert_identical(state.data["fixed_parameters"].to_dataset(), parameters)
     assert state.data.attrs["purpose"] == "generate"
     assert state.data["constant_data"].person.values.tolist() == [7, 8]
@@ -497,7 +497,7 @@ def test_complete_mixed_schedule_roundtrip_preserves_frozen_design(reference):
             for b in state.data["constant_data"].attrs["batches"]
         }
     )
-    result = _prepare_generated(state, values)
+    result = prepare_generated(state, values)
     assert result.data["constant_data"].sizes["obs"] == 10
     for prepared in (state, result):
         observed = prepared.observed_data
@@ -517,7 +517,7 @@ def test_complete_mixed_schedule_roundtrip_preserves_frozen_design(reference):
     xr.testing.assert_identical(model.idata, before)
     item = next(b for b in state.constant_data.attrs["batches"] if b["channel"] == "items")
     with pytest.raises(ValueError, match="Generated values are missing"):
-        _prepare_generated(state, values.drop_vars(item["response_name"]))
+        prepare_generated(state, values.drop_vars(item["response_name"]))
 
 
 @pytest.mark.parametrize("regression", [False, True])
@@ -556,7 +556,7 @@ def test_generation_schedule_detaches_borrowed_state(regression, same_people):
     drifted = fc.generation_schedule(model, people, person_data=person_data)
     drifted.attrs["population_recipe"]["groups"].append("changed")
     with pytest.raises(ValueError, match="frozen population recipe"):
-        _prepare_generation(model.prepared, drifted)
+        prepare_generation(model.prepared, drifted)
     xr.testing.assert_identical(model.prepared.data, before)
 
 
@@ -593,7 +593,7 @@ def test_mixed_native_and_comparison_schedules_preserve_full_event_support():
         ),
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
-    state = _prepare_generation(model.prepared, fc.generation_schedule(model, ["new", "new2"]))
+    state = prepare_generation(model.prepared, fc.generation_schedule(model, ["new", "new2"]))
     constant = state.data["constant_data"]
     expected_support = {"rank": 6, "pick": 3, "mole": 12, "pair": 2}
     values = {}
@@ -680,7 +680,7 @@ def test_generation_schedule_rejects_structural_drift(reference, problem, match)
     else:
         schedule.schedule_status.values[0] = "answered"
     with pytest.raises(ValueError, match=match):
-        _prepare_generation(model.prepared, schedule)
+        prepare_generation(model.prepared, schedule)
 
 
 @pytest.mark.parametrize(
@@ -800,7 +800,7 @@ def test_final_parameter_arrays_require_exact_labelled_domains(reference, proble
     else:
         value.values[0, 1] = 0.1
     with pytest.raises(ValueError):
-        _validate_parameters(model.prepared, value.to_dataset(name=name))
+        validate_parameters(model.prepared, value.to_dataset(name=name))
 
 
 def test_final_parameter_axes_can_be_reordered_and_transposed(reference):
@@ -808,7 +808,7 @@ def test_final_parameter_axes_can_be_reordered_and_transposed(reference):
     value = (
         point[["covariance"]].isel(trait=[1, 0], trait_aux=[1, 0]).transpose("trait_aux", "trait")
     )
-    checked = _validate_parameters(model.prepared, value)
+    checked = validate_parameters(model.prepared, value)
     xr.testing.assert_identical(checked[["covariance"]], point[["covariance"]])
     with pytest.raises(TypeError):
         fc.PreparedInputs.from_inputs(mixed_inputs(), population={})
@@ -1041,7 +1041,7 @@ def test_fixed_parameter_mathematical_domains_are_enforced(source, key, values):
         coords={dim: constant[dim] for dim in dims},
     )
     with pytest.raises(ValueError):
-        _validate_parameters(prepared, value.to_dataset(name=layout.kind))
+        validate_parameters(prepared, value.to_dataset(name=layout.kind))
 
 
 def test_final_loading_values_retain_a_user_prior_that_relaxes_orientation():
@@ -1057,7 +1057,7 @@ def test_final_loading_values_retain_a_user_prior_that_relaxes_orientation():
     point = xr.DataArray(
         values, dims=layout.dims, coords={dim: prepared.coords[dim] for dim in layout.dims}
     ).to_dataset(name=layout.kind)
-    xr.testing.assert_equal(_validate_parameters(prepared, point)[[layout.kind]], point)
+    xr.testing.assert_equal(validate_parameters(prepared, point)[[layout.kind]], point)
 
 
 def test_unfolding_orientation_and_zero_baseline_are_enforced_with_free_steps():
@@ -1087,14 +1087,14 @@ def test_unfolding_orientation_and_zero_baseline_are_enforced_with_free_steps():
             coords={dim: constant[dim] for dim in dims},
         )
         with pytest.raises(ValueError):
-            _validate_parameters(prepared, value.to_dataset(name=layout.kind))
+            validate_parameters(prepared, value.to_dataset(name=layout.kind))
     for values in ([0.0, 0.3, 0.5], [0.0, -0.2, -0.4], [0.0, 0.3, -0.4]):
         actual = valid_thresholds.copy()
         actual[first_category_entries] = values
         point = xr.DataArray(
             actual, dims=threshold.dims, coords={dim: constant[dim] for dim in threshold.dims}
         ).to_dataset(name=threshold.kind)
-        xr.testing.assert_identical(_validate_parameters(prepared, point)[[threshold.kind]], point)
+        xr.testing.assert_identical(validate_parameters(prepared, point)[[threshold.kind]], point)
 
 
 def test_mixed_rank_and_graded_shared_statements_require_compatible_priors():
@@ -1251,10 +1251,10 @@ def test_one_pl_estimates_one_shared_loading_and_preserves_inactive_zeros():
         coords={"loading_id": [0, 1]},
     )
     with pytest.raises(ValueError, match="coordinate"):
-        _validate_parameters(model.prepared, invalid)
+        validate_parameters(model.prepared, invalid)
     for common_value in (0.0, -0.5, 0.8):
         point = xr.Dataset({"loading": ("loading_id", [common_value])}, coords={"loading_id": [0]})
-        validated = _validate_parameters(model.prepared, point)
+        validated = validate_parameters(model.prepared, point)
         xr.testing.assert_equal(validated[["loading"]], point)
     with pytest.raises(ValueError, match="common loading"):
         model.add_regressions(
@@ -1375,7 +1375,7 @@ def test_comparison_generation_schedules_keep_all_pairs_and_fresh_person_layouts
     np.testing.assert_array_equal(schedule.schedule_person, [0, 0, 0, 1, 1, 1])
     np.testing.assert_array_equal(schedule.schedule_statement_1, [0, 0, 1, 0, 0, 1])
     np.testing.assert_array_equal(schedule.schedule_statement_2, [1, 2, 2, 1, 2, 2])
-    state = _prepare_generation(model.prepared, schedule)
+    state = prepare_generation(model.prepared, schedule)
     assert state.data["constant_data"].sizes["obs"] == 6
     assert len(state.data["constant_data"].attrs["batches"]) == 1
     if isinstance(source.model, fc.GTUM):
@@ -1394,7 +1394,7 @@ def test_comparison_generation_schedules_keep_all_pairs_and_fresh_person_layouts
                 model.prepared.parameter_uses.kind != "person_block_effect", drop=True
             ),
         )
-        relabelled = _prepare_generation(model.prepared, fc.generation_schedule(model, [7]))
+        relabelled = prepare_generation(model.prepared, fc.generation_schedule(model, [7]))
         (original,) = model.prepared.blocks_by_kind["person_block_effect"]
         (reused,) = relabelled.blocks_by_kind["person_block_effect"]
         assert relabelled.constant_data.person.values.tolist() == [7]
@@ -1403,7 +1403,7 @@ def test_comparison_generation_schedules_keep_all_pairs_and_fresh_person_layouts
     reversed_schedule = schedule.copy(deep=True)
     reversed_schedule.schedule_statement_1.values[0] = 1
     reversed_schedule.schedule_statement_2.values[0] = 0
-    reversed_state = _prepare_generation(model.prepared, reversed_schedule)
+    reversed_state = prepare_generation(model.prepared, reversed_schedule)
     rows = reversed_state.data["observed_data"]
     assert rows.response_statement_1.values[0] == 0
     assert rows.response_statement_2.values[0] == 1
@@ -1413,7 +1413,7 @@ def test_comparison_generation_schedules_keep_all_pairs_and_fresh_person_layouts
     broken.schedule_statement_1.values[0] = -1
     broken.schedule_statement_2.values[0] = -1
     with pytest.raises(ValueError, match="require scheduled statement pairs"):
-        _prepare_generation(model.prepared, broken)
+        prepare_generation(model.prepared, broken)
 
 
 @pytest.mark.parametrize(
@@ -1469,7 +1469,7 @@ def test_decoded_pick_does_not_answer_an_explicitly_refused_comparison():
     state = fc.PreparedInputs.from_inputs(source)
     (batch,) = state.batches
     code = batch.events.labels.index((2, None, None))
-    result = _prepare_generated(state, xr.Dataset({batch.response_name: (batch.obs_dim, [code])}))
+    result = prepare_generated(state, xr.Dataset({batch.response_name: (batch.obs_dim, [code])}))
     observed = result.observed_data
     design = result.constant_data
     assert sorted(observed.response_status.values) == ["answered", "refused"]
@@ -1508,7 +1508,7 @@ def test_generated_rows_keep_canonical_values_and_original_pair_direction(contin
     _, rows = generated_rows(state, values)
     assert rows.native_response.tolist() == [direct]
     assert rows.response.tolist() == (raw if direct else ["low"])
-    generated = _prepare_generated(state, values)
+    generated = prepare_generated(state, values)
     assert generated.batches[0].y.tolist() == raw
     assert generated.constant_data.observation_source_response_row_index.values.tolist() == [0]
     decoded = generated_pair_frame(state, values)
@@ -1542,7 +1542,7 @@ def test_generated_item_keeps_native_code_and_recorded_nonresponse():
     _, rows = generated_rows(state, values)
     assert rows.native_response.tolist() == [True, False]
     assert rows.response.tolist() == [2, None]
-    generated = _prepare_generated(state, values)
+    generated = prepare_generated(state, values)
     assert generated.batches[0].events.labels == (1, 2, 3)
     assert generated.batches[0].y.tolist() == [2]
     assert generated.observed_data.response_status.values.tolist() == ["answered", "missing"]
@@ -1565,20 +1565,20 @@ def test_fixed_asymptotes_must_form_an_ordered_probability_interval(lower, upper
     point = xr.Dataset(values)
     if lower >= upper:
         with pytest.raises(ValueError, match="below upper"):
-            _validate_parameters(prepared, point)
+            validate_parameters(prepared, point)
     else:
-        xr.testing.assert_equal(_validate_parameters(prepared, point)[list(point)], point)
+        xr.testing.assert_equal(validate_parameters(prepared, point)[list(point)], point)
     # A genuinely partial point has no linked endpoint to check, but a fixed
     # calibration value is available to the same check as an explicitly supplied endpoint.
     for name in point:
         partial = point[[name]]
-        xr.testing.assert_equal(_validate_parameters(prepared, partial)[[name]], partial)
+        xr.testing.assert_equal(validate_parameters(prepared, partial)[[name]], partial)
         fixed = point.drop_vars(name)
         if lower >= upper:
             with pytest.raises(ValueError, match="below upper"):
-                _validate_parameters(prepared, partial, fixed_parameters=fixed)
+                validate_parameters(prepared, partial, fixed_parameters=fixed)
         else:
-            merged = _validate_parameters(prepared, partial, fixed_parameters=fixed)
+            merged = validate_parameters(prepared, partial, fixed_parameters=fixed)
             xr.testing.assert_equal(merged[list(point)], point)
 
 
@@ -1652,7 +1652,7 @@ def test_partial_comparison_schedule_retains_only_its_actual_edge():
     schedule = fc.generation_schedule(model, ["new"])
     schedule.schedule_statement_1.values[0] = 2
     schedule.schedule_statement_2.values[0] = 0
-    state = _prepare_generation(model.prepared, schedule)
+    state = prepare_generation(model.prepared, schedule)
     batch = state.data["constant_data"].attrs["batches"][0]
     assert len(batch["events"]["labels"]) == 2
     answers = generated_pair_frame(
@@ -1666,7 +1666,7 @@ def test_partial_comparison_schedule_retains_only_its_actual_edge():
     mixed.schedule_statement_1.values[0] = 0
     mixed.schedule_statement_2.values[0] = 2
     with pytest.raises(ValueError, match="cannot mix block events"):
-        _prepare_generation(model.prepared, mixed)
+        prepare_generation(model.prepared, mixed)
 
 
 def test_disjoint_graded_statements_keep_their_own_intercept_prior():
@@ -1798,5 +1798,5 @@ def test_new_people_reject_incompatible_native_person_block_effect_array():
     before = model.idata.copy(deep=True)
     schedule = fc.generation_schedule(model, [1, 2, 3])
     with pytest.raises(ValueError, match="shape|broadcast"):
-        _prepare_generation(model.prepared, schedule)
+        prepare_generation(model.prepared, schedule)
     xr.testing.assert_identical(model.idata, before)

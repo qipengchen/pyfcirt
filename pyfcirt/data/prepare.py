@@ -15,11 +15,12 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import pandas as pd
 import xarray as xr
+from pandas.api.typing import NAType
 
 from pyfcirt.common.validation import align_rows, fixed_values_match, identifiers
 from pyfcirt.covariates.specification import regression_declarations
 from pyfcirt.data.arrays import LayoutBuilder, freeze_arrays
-from pyfcirt.data.constraints import _layout, freeze_layout, freeze_prior_shapes
+from pyfcirt.data.constraints import freeze_layout, freeze_prior_shapes, parameter_block_layout
 from pyfcirt.data.coordinates import (
     PARAMETER_INDEX_FIELDS,
     EventLayout,
@@ -29,12 +30,13 @@ from pyfcirt.data.coordinates import (
     PopulationLayout,
     PreparedBatch,
     PreparedRegression,
+    RegressionFeature,
     RegressionTarget,
     SlotRef,
-    _identity_digest,
-    _parameter_scopes,
-    _person_key,
     finalize_parameters,
+    identity_digest,
+    parameter_scopes,
+    person_key,
     prepare_layout,
 )
 from pyfcirt.data.design import FCInput, ItemInput, ResponseTable
@@ -42,12 +44,12 @@ from pyfcirt.data.encoding import (
     OBSERVED_STATUSES,
     UNIT_COLUMNS,
     NormalizedChannel,
-    _model_declaration,
     encode_batches,
     frozen_statement_order,
     generated_rows,
     has_statement_rows,
     index_response_rows,
+    model_declaration,
     normalize_administration,
     normalize_channel,
     normalize_indexed_administration,
@@ -56,10 +58,10 @@ from pyfcirt.data.encoding import (
     warn_unobserved_statements,
 )
 from pyfcirt.data.grouping import theta_target_indices
-from pyfcirt.data.regressions import _bind_regressions, _resolve_regressions
+from pyfcirt.data.regressions import bind_regressions, resolve_regressions
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.models.priors import PriorPreparation
-from pyfcirt.models.specification import PopulationSpec
+from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -222,7 +224,7 @@ class PreparedInputs:
             constant = layout
             if declarations:
                 constant = layout.build()
-                active, replaced = _resolve_regressions(constant, declarations)
+                active, replaced = resolve_regressions(constant, declarations)
                 theta = next((spec for target, spec, _, _ in active if target == "theta"), None)
                 # Renaming an ID for population grouping preserves source row positions.
                 same_person_table = (
@@ -230,7 +232,7 @@ class PreparedInputs:
                     and theta.data is person_data
                     and theta.id in (person_id, (person_id,))
                 )
-                constant, _ = _bind_regressions(
+                constant, _ = bind_regressions(
                     constant,
                     groups,
                     active,
@@ -242,7 +244,7 @@ class PreparedInputs:
             if fixed_parameters is not None:
                 # Validate external values against the completed parameter catalogue.
                 design = cls(xr.DataTree.from_dict(groups))
-                groups["/fixed_parameters"] = _calibration_values(design, fixed_parameters)
+                groups["/fixed_parameters"] = calibration_values(design, fixed_parameters)
             rows = index_response_rows(constant.person.values, _channel_units(constant), channels)
             prepared = cls._from_rows(groups, rows, purpose=purpose)
             if purpose == "observed" and fixed_parameters is None:
@@ -261,7 +263,7 @@ class PreparedInputs:
         )
         return cls(xr.DataTree.from_dict(groups))
 
-    def _with_parameter_updates(self, groups):
+    def with_parameter_updates(self, groups):
         """Reuse the response projection only when keeping the encoded rows."""
         projection = self.response_metadata if "observed_data" in self.data else None
         return type(self)(
@@ -283,7 +285,7 @@ class PreparedInputs:
         }
 
     @cached_property
-    def constant_data(self):
+    def constant_data(self) -> xr.Dataset:
         return self.data["constant_data"].dataset
 
     @cached_property
@@ -291,7 +293,7 @@ class PreparedInputs:
         return _channel_units(self.constant_data)
 
     @cached_property
-    def observed_data(self):
+    def observed_data(self) -> xr.Dataset:
         return self.data["observed_data"].dataset
 
     @cached_property
@@ -301,7 +303,7 @@ class PreparedInputs:
         return None if node is None else node.dataset
 
     @cached_property
-    def coords(self):
+    def coords(self) -> Mapping[str, np.ndarray]:
         return MappingProxyType(
             {
                 name: self._array(name)
@@ -422,11 +424,11 @@ class PreparedInputs:
     def _blocks_by_scope(self):
         return {
             scope["name"]: self._build_blocks(scope)
-            for scope in _parameter_scopes(self.constant_data)
+            for scope in parameter_scopes(self.constant_data)
         }
 
     @cached_property
-    def blocks(self):
+    def blocks(self) -> tuple[ParameterBlock, ...]:
         return tuple(block for blocks in self._blocks_by_scope.values() for block in blocks)
 
     @cached_property
@@ -437,7 +439,7 @@ class PreparedInputs:
         return MappingProxyType({kind: tuple(blocks) for kind, blocks in groups.items()})
 
     @cached_property
-    def parameter_uses(self):
+    def parameter_uses(self) -> xr.Dataset:
         return xr.Dataset(
             {
                 name.removeprefix("parameter_use_"): value
@@ -482,11 +484,14 @@ class PreparedInputs:
         axes = {dim for variable in result.values() for dim in variable.dims}
         return xr.Dataset(result, coords={dim: self.constant_data.variables[dim] for dim in axes})
 
-    def annotate_coordinates(self, dataset: xr.Dataset, *, require: bool = False) -> xr.Dataset:
-        """Attach prepared identities using explicit dimension labels."""
-        return self._attach_coordinates(dataset, require=require)
-
-    def _attach_coordinates(self, dataset, *, positions=None, require=False):
+    def annotate_coordinates(
+        self,
+        dataset: xr.Dataset,
+        *,
+        positions: Mapping[str, np.ndarray] | None = None,
+        require: bool = False,
+    ) -> xr.Dataset:
+        """Attach prepared identities using labels or already resolved positions."""
         identities = self.output_coords
         names = [name for name in identities if identities.variables[name].dims[0] in dataset.dims]
         if require:
@@ -520,7 +525,7 @@ class PreparedInputs:
     @cached_property
     def person_keys(self) -> tuple[str, ...]:
         """Stable typed identities for the recursive scoring evidence history."""
-        return tuple(_person_key(label) for label in self.coords["person"])
+        return tuple(person_key(label) for label in self.coords["person"])
 
     @cached_property
     def observed_person_keys(self) -> frozenset[str]:
@@ -566,7 +571,7 @@ class PreparedInputs:
             )
             for batch in self.batches
         ]
-        return _identity_digest(
+        return identity_digest(
             (
                 "batch-v2",
                 self.calibration_identity,
@@ -701,7 +706,7 @@ class PreparedInputs:
         uses = self.parameter_uses
         if "kind" in uses:
             uses = uses.isel(parameter_use=uses.kind.isin(list(parameters)))
-        return _identity_digest(
+        return identity_digest(
             (
                 "calibration-v2",
                 catalog,
@@ -779,7 +784,7 @@ class PreparedInputs:
         return design, scalar
 
     @cached_property
-    def result_metadata(self):
+    def result_metadata(self) -> dict[str, xr.Dataset]:
         """Publish the current parameter groups alongside the frozen response design."""
         result = {
             "parameter_uses": self.parameter_uses,
@@ -792,10 +797,10 @@ class PreparedInputs:
             result["fixed_parameters"] = self.annotate_coordinates(self.fixed_parameters)
         for dataset in result.values():
             freeze_arrays(dataset)
-        return self.response_metadata | result
+        return {**self.response_metadata, **result}
 
     @cached_property
-    def response_metadata(self):
+    def response_metadata(self) -> Mapping[str, xr.Dataset]:
         if self._response_projection is not None:
             return self._response_projection
         constant = self.constant_data
@@ -851,7 +856,9 @@ class PreparedInputs:
         return result
 
     @cached_property
-    def person_effect_pools(self):
+    def person_effect_pools(
+        self,
+    ) -> Mapping[str, tuple[tuple[PreparedRegression, np.ndarray, str], ...]]:
         by_kind = defaultdict(list)
         for plan in self.person_effect_regressions:
             lookups = {}
@@ -956,12 +963,16 @@ class PreparedInputs:
         return tuple(map(tuple, by_unit))
 
     @cached_property
-    def measurement_specs(self):
+    def measurement_specs(self) -> tuple[MeasurementSpec, ...]:
         """Declared measurement laws in unit order, including unanswered units."""
         return tuple(scope["specification"] for scope in self.constant_data.attrs["measurements"])
 
     @cached_property
-    def measurement_overview(self):
+    def measurement_overview(
+        self,
+    ) -> tuple[
+        tuple[int, str | None, float | None, int | tuple[int, ...] | NAType, int | NAType], ...
+    ]:
         """Return unit size, declared link and both support counts in unit order."""
         constant = self.constant_data
         rows = []
@@ -983,7 +994,7 @@ class PreparedInputs:
         return tuple(rows)
 
     @cached_property
-    def regressions(self):
+    def regressions(self) -> tuple[PreparedRegression, ...]:
         bindings = {block.binding_id: block for block in self.blocks}
         plans = []
         for scope in self.constant_data.attrs["regression_scopes"]:
@@ -1017,13 +1028,26 @@ class PreparedInputs:
                     )
                 )
             design = self.data[scope["path"]].to_dataset()
+            metadata = design.attrs
             plans.append(
                 PreparedRegression(
                     name=scope["name"],
                     design=design,
+                    formula=metadata["formula"],
+                    feature_records=tuple(
+                        RegressionFeature(
+                            name=record["name"],
+                            kind=record["kind"],
+                            levels=tuple(record["levels"]),
+                            center=record["center"],
+                        )
+                        for record in metadata["feature_records"]
+                    ),
+                    group_columns=metadata.get("group_columns", ()),
+                    group_levels=metadata.get("group_levels", ()),
                     blocks=blocks,
-                    priors=design.attrs["resolved_priors"],
-                    dif_strength=design.attrs.get("dif_strength"),
+                    priors=metadata["resolved_priors"],
+                    dif_strength=metadata.get("dif_strength"),
                     coefficient_positions=positions,
                     coefficient_entries=entries,
                     targets=tuple(targets),
@@ -1037,25 +1061,43 @@ class PreparedInputs:
         return tuple(plans)
 
     @cached_property
-    def person_effect_regressions(self):
+    def person_effect_regressions(self) -> tuple[PreparedRegression, ...]:
         """The regressions whose design rows correspond to current people."""
         return tuple(plan for plan in self.regressions if plan.person_effects)
 
     @cached_property
-    def dif_anchors(self):
+    def dif_anchors(
+        self,
+    ) -> Mapping[tuple[str, str], tuple[str | int | tuple[str | int, ...], ...]]:
         """Report resolved anchor labels by baseline role and respondent formula."""
         by_term = defaultdict(dict)
         for _, role, formula, labels in self.constant_data.attrs.get("dif_anchors", ()):
             by_term[role, formula].update(dict.fromkeys(labels))
-        return {term: tuple(labels) for term, labels in by_term.items()}
+        return MappingProxyType({term: tuple(labels) for term, labels in by_term.items()})
 
     @cached_property
-    def theta_regression(self):
+    def theta_regression(self) -> PreparedRegression | None:
         name = self.constant_data.attrs["population"]["recipe"]["regression"]
         return next((plan for plan in self.regressions if plan.name == name), None)
 
     @cached_property
-    def population(self):
+    def marginal_correlation(self) -> bool:
+        return self.constant_data.attrs["marginal_correlation"]
+
+    @cached_property
+    def has_composite_rank(self) -> bool:
+        """Whether any declared unit encodes a ranking task with pairwise likelihoods."""
+        return any(
+            spec.comparison_based
+            and unit["response_format"] in {"rank", "pick", "mole"}
+            and unit["size"] > 2
+            for unit, spec in zip(
+                self.constant_data.attrs["units"], self.measurement_specs, strict=True
+            )
+        )
+
+    @cached_property
+    def population(self) -> PopulationLayout:
         scope = self.constant_data.attrs["population"]
         regression = self.theta_regression
         return PopulationLayout(
@@ -1072,7 +1114,17 @@ class PreparedInputs:
         )
 
 
-def _align_point_axes(constant, point, shapes, *, sample_dims=(), exact=False):
+def resolve_prepared_inputs(data: Model | PreparedInputs) -> PreparedInputs:
+    """Resolve prepared data from a model or an already prepared input."""
+    from pyfcirt.model import Model
+
+    prepared = data.prepared if isinstance(data, Model) else data
+    if not isinstance(prepared, PreparedInputs):
+        raise TypeError("Supply a Model or PreparedInputs; use native ArviZ for bare traces")
+    return prepared
+
+
+def align_point_axes(constant, point, shapes, *, sample_dims=(), exact=False):
     """Check each shared physical axis once per source, aligning explicit points only."""
     axes, reorder = {}, {}
     for name, dims in shapes.items():
@@ -1095,17 +1147,17 @@ def _align_point_axes(constant, point, shapes, *, sample_dims=(), exact=False):
     return point.isel(reorder) if reorder else point
 
 
-def _align_ability(constant, theta):
+def align_ability(constant, theta):
     if not isinstance(theta, xr.DataArray):
         raise TypeError("theta must be a labelled DataArray")
     dims = ("person", "trait")
-    theta = _align_point_axes(constant, theta.to_dataset(name="theta"), {"theta": dims}).theta
+    theta = align_point_axes(constant, theta.to_dataset(name="theta"), {"theta": dims}).theta
     if theta.dtype.kind not in "iuf" or not np.isfinite(theta.values).all():
         raise ValueError("theta: fixed values must be finite real numbers")
     return theta.transpose(*dims)
 
 
-def _validate_parameters(
+def validate_parameters(
     prepared: PreparedInputs,
     point: xr.Dataset,
     *,
@@ -1140,9 +1192,9 @@ def _validate_parameters(
                 )
             shapes["theta"] = ("person", "trait")
         else:
-            values["theta"] = _align_ability(constant, theta)
+            values["theta"] = align_ability(constant, theta)
     shapes.update({name: layout.dims for name, layout in required.items() if name in point})
-    aligned = _align_point_axes(constant, point, shapes)
+    aligned = align_point_axes(constant, point, shapes)
     for name, dims in shapes.items():
         value = aligned[name].transpose(*dims)
         layout = required.get(name)
@@ -1158,22 +1210,22 @@ def _validate_parameters(
     result = xr.Dataset(values, attrs=dict(point.attrs))
     if prepared.output_coords.keys() & result.coords.keys():
         # Verify supplied identities before discarding auxiliary coordinates.
-        prepared._attach_coordinates(result, positions={})
-    return _constrain_parameter_point(result, required, fixed_parameters)
+        prepared.annotate_coordinates(result, positions={})
+    return constrain_parameter_point(result, required, fixed_parameters)
 
 
-def _constrain_parameter_point(point, layouts, fixed_parameters):
+def constrain_parameter_point(point, layouts, fixed_parameters):
     """Check final values after their parameter axes and fixed entries are verified."""
     result = point.reset_coords(drop=True)
     if fixed_parameters is not None:
         result = xr.merge(
             (result, fixed_parameters), compat="equals", join="exact", combine_attrs="override"
         )
-    _validate_parameter_support(point, layouts, fixed=fixed_parameters)
+    validate_parameter_support(point, layouts, fixed=fixed_parameters)
     return result
 
 
-def _validate_parameter_support(parameters, layouts, *, fixed=None):
+def validate_parameter_support(parameters, layouts, *, fixed=None):
     """Check prepared constraints on aligned final values, per point or sample state."""
     checked = {}
     for name, layout in layouts.items():
@@ -1485,7 +1537,7 @@ def _replace_people(
             for scope_index, index, slot_index, old in person_blocks:
                 scope = attrs["measurements"][scope_index]
                 slot = scope["slots"][slot_index]
-                layout = _layout(
+                layout = parameter_block_layout(
                     arrays,
                     scope["name"],
                     old["key"],
@@ -1509,12 +1561,12 @@ def _replace_people(
     return datasets
 
 
-def _calibration_values(prepared, parameters, *, partial=False, existing=None):
+def calibration_values(prepared, parameters, *, partial=False, existing=None):
     """Validate and detach calibration values, optionally retaining a fixed snapshot."""
     if existing is not None:
         names = {layout.kind for layout in prepared.parameters if layout.fixed_for_scoring}
         existing = existing[list(names & existing.data_vars.keys())]
-    point = _validate_parameters(
+    point = validate_parameters(
         prepared, parameters, scoring=not partial, fixed_parameters=existing
     )
     if partial:
@@ -1526,7 +1578,7 @@ def _calibration_values(prepared, parameters, *, partial=False, existing=None):
     return point.copy(deep=True)
 
 
-def _prepare_scoring(
+def prepare_scoring(
     reference: PreparedInputs,
     new_responses: pd.DataFrame | ResponseTable | Mapping[str, ResponseTable],
     *,
@@ -1545,12 +1597,12 @@ def _prepare_scoring(
     elif format is not None:
         raise TypeError("format applies to a new response DataFrame")
     channels, people, omitted = _new_channels(reference, new_responses, administration)
-    if excluded_people and any(_person_key(label) in excluded_people for label in people):
+    if excluded_people and any(person_key(label) in excluded_people for label in people):
         raise ValueError("Posterior scoring requires respondents absent from prior evidence")
     if fixed_parameters is not None and (
         partial or fixed_parameters is not reference.fixed_parameters
     ):
-        fixed_parameters = _calibration_values(reference, fixed_parameters, partial=partial)
+        fixed_parameters = calibration_values(reference, fixed_parameters, partial=partial)
     groups = _replace_people(
         reference, people, person_data=person_data, administration=administration
     )
@@ -1560,13 +1612,23 @@ def _prepare_scoring(
     return PreparedInputs._from_rows(groups, rows, purpose="observed")
 
 
-def generation_schedule(model: Model, person_ids: Sequence, *, person_data=None) -> xr.Dataset:
+def generation_schedule(
+    model: Model, person_ids: Sequence[str | int], *, person_data: pd.DataFrame | None = None
+) -> xr.Dataset:
     """Return complete unobserved events and frozen population inputs for new people.
 
-    ``schedule_person`` and ``schedule_unit`` index the labelled coordinates.
-    Comparison events additionally carry global statement indices; other events use -1.
-    Status is scheduled throughout, and the dataset contains no answer values.
-    Its mutable coordinates, population inputs and recipe are detached from the model.
+    Args:
+        model: Model whose prepared design and fitted encoders define the schedule.
+        person_ids: Unique respondent IDs in the requested schedule order.
+        person_data: Predictor and group rows keyed by the fitted person ID columns.
+
+    Returns:
+        A detached dataset of scheduled events and population inputs. Comparison
+        events carry global statement indices. Other events use -1.
+
+    Raises:
+        TypeError: Person IDs or predictor inputs have invalid types.
+        ValueError: IDs are empty or duplicated, or required predictors cannot be aligned.
     """
     from pyfcirt.common.validation import identifier
 
@@ -1629,7 +1691,7 @@ def generation_schedule(model: Model, person_ids: Sequence, *, person_data=None)
     )
 
 
-def _prepare_automatic_generation(
+def prepare_automatic_generation(
     specification, *, n_persons, n_traits, n_blocks, block_size, response_format, seed
 ):
     """Generate ordinary FC declarations and prepare their unobserved response rows."""
@@ -1642,7 +1704,7 @@ def _prepare_automatic_generation(
     if not 2 <= block_size <= n_traits <= n_blocks * block_size:
         raise ValueError("Require 2 <= block_size <= n_traits <= n_blocks * block_size")
 
-    spec = _model_declaration("MGPPM" if specification is None else specification, channel="fc")
+    spec = model_declaration("MGPPM" if specification is None else specification, channel="fc")
     rng = np.random.default_rng(seed)
     usage = np.zeros(n_traits, dtype=np.int64)
     members = np.empty((n_blocks, block_size), dtype=np.int64)
@@ -1697,7 +1759,7 @@ def _prepare_automatic_generation(
     return PreparedInputs.from_inputs(inputs, purpose="generate")
 
 
-def _simulation_parameter_point(prepared, parameters):
+def simulation_parameter_point(prepared, parameters):
     """Label positional inputs with the same axes as an explicit simulation point."""
     if isinstance(parameters, xr.Dataset):
         return parameters
@@ -1720,14 +1782,14 @@ def _simulation_parameter_point(prepared, parameters):
     return xr.Dataset(values, coords=coords)
 
 
-def _prepare_generated(template: PreparedInputs, responses: xr.Dataset) -> PreparedInputs:
+def prepare_generated(template: PreparedInputs, responses: xr.Dataset) -> PreparedInputs:
     """Encode the generated answers without fixing a future fit."""
     return PreparedInputs._from_rows(
         template._design_groups(), generated_rows(template, responses), purpose="observed"
     )
 
 
-def _prepare_generation(
+def prepare_generation(
     reference: PreparedInputs,
     administration: xr.Dataset,
     *,

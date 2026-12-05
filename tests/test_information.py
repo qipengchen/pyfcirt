@@ -160,7 +160,7 @@ def test_gtum_information_rejects_utility_cusps_and_projects_repeated_traits():
 
     import pytest
 
-    from pyfcirt.analysis.information import _response_fisher
+    from pyfcirt.analysis.information import response_fisher
     from pyfcirt.models.thurstonian.gtum import GTUMDistribution
 
     response = SimpleNamespace(
@@ -178,8 +178,8 @@ def test_gtum_information_rejects_utility_cusps_and_projects_repeated_traits():
         jnp.ones(1),
     )
     with pytest.raises(ValueError, match="cusp"):
-        _response_fisher(response, jnp.array([[-0.4, 0.2]]), aligned, n_traits=1)
-    matrices, _, _ = _response_fisher(response, jnp.array([[0.2, 0.2]]), aligned, n_traits=1)
+        response_fisher(response, jnp.array([[-0.4, 0.2]]), aligned, n_traits=1)
+    matrices, _, _ = response_fisher(response, jnp.array([[0.2, 0.2]]), aligned, n_traits=1)
 
     def scalar(theta):
         utility = -np.array([1.2, 0.7]) * np.abs(theta - np.array([-0.4, 0.6]))
@@ -208,7 +208,7 @@ def test_beta_information_matches_independent_trigamma_chain_rule():
 def test_component_information_checks_observation_axes_and_probability_laws():
     from types import SimpleNamespace
 
-    from pyfcirt.analysis.information import _response_fisher
+    from pyfcirt.analysis.information import response_fisher
 
     response = SimpleNamespace(
         batch=SimpleNamespace(
@@ -219,22 +219,22 @@ def test_component_information_checks_observation_axes_and_probability_laws():
     )
     theta = jnp.array([[0.2], [0.4]])
     with pytest.raises(ValueError, match="observation axis"):
-        _response_fisher(response, theta, (jnp.ones(3),), n_traits=1)
+        response_fisher(response, theta, (jnp.ones(3),), n_traits=1)
     with pytest.raises(ArithmeticError, match="sum to one"):
-        _response_fisher(response, theta, (1.0,), n_traits=1)
+        response_fisher(response, theta, (1.0,), n_traits=1)
     response.batch.likelihood_kind = "beta"
     response.kernel = lambda x: jnp.array([-1.0, 2.0]) + 0 * x[0]
     with pytest.raises(FloatingPointError, match="shapes"):
-        _response_fisher(response, theta, (), n_traits=1)
+        response_fisher(response, theta, (), n_traits=1)
     response.batch.likelihood_kind = "categorical"
     response.kernel = lambda x: jnp.array([0.0, -jnp.inf]) + jnp.sqrt(x[0]) * 0
     with pytest.raises(FloatingPointError, match="derivatives"):
-        _response_fisher(response, jnp.zeros((2, 1)), (), n_traits=1)
+        response_fisher(response, jnp.zeros((2, 1)), (), n_traits=1)
 
 
 def test_information_point_rejects_conflicting_source_and_malformed_theta(supplied_model):
     import pyfcirt as fc
-    from pyfcirt.analysis.information import _point
+    from pyfcirt.analysis.information import parameter_point_for_information
 
     point = fc.parameter_point(supplied_model)
     for parameters, draw, theta, exception, message in [
@@ -275,9 +275,9 @@ def test_information_point_rejects_conflicting_source_and_malformed_theta(suppli
         ),
     ]:
         with pytest.raises(exception, match=message):
-            _point(supplied_model, parameters, draw, theta)
+            parameter_point_for_information(supplied_model, parameters, draw, theta)
     reordered = point.theta.sel(person=np.array([2, 1], dtype=object)).transpose()
-    actual = _point(supplied_model, point, None, reordered)
+    actual = parameter_point_for_information(supplied_model, point, None, reordered)
     xr.testing.assert_identical(actual.theta, point.theta)
 
 
@@ -372,7 +372,7 @@ def test_rank_information_short_tail_matches_full_batch(monkeypatch):
     options = dict(parameters=point, include_intermediates=True, store=False, progressbar=False)
     chunked = fc.information(model, **options)
     assert sizes == [64, 3, 64, 3]
-    monkeypatch.setattr(module, "_FISHER_BATCH_SIZE", rows)
+    monkeypatch.setattr(module, "FISHER_BATCH_SIZE", rows)
     full = fc.information(model, **options)
     xr.testing.assert_identical(
         xr.Dataset(coords=dict(chunked.coords)), xr.Dataset(coords=dict(full.coords))
@@ -390,7 +390,7 @@ def test_rank_information_refinement_checks_all_three_outputs_and_normalization(
 
     import jax
 
-    from pyfcirt.analysis.information import _response_fisher
+    from pyfcirt.analysis.information import response_fisher
 
     def controlled_quadrature(theta, n_points=4096):
         slope = 100.0 if failure == "information" else 1.0
@@ -406,4 +406,4 @@ def test_rank_information_refinement_checks_all_three_outputs_and_normalization(
         batch=SimpleNamespace(name="quadrature", trait=jnp.array([[0]]), likelihood_kind="rank"),
     )
     with pytest.raises(ArithmeticError, match="refinement failed"):
-        _response_fisher(response, jnp.zeros((1, 1)), (), n_traits=1)
+        response_fisher(response, jnp.zeros((1, 1)), (), n_traits=1)

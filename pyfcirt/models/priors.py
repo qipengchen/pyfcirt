@@ -19,7 +19,7 @@ from pymc.distributions.distribution import SymbolicRandomVariable
 from pymc.distributions.shape_utils import change_dist_size, rv_size_is_none
 from pymc.distributions.transforms import _default_transform
 from pymc.exceptions import NotConstantValueError
-from pymc.logprob.transforms import IntervalTransform, LogOddsTransform, LogTransform
+from pymc.logprob.transforms import IntervalTransform, LogOddsTransform, LogTransform, Transform
 from pymc.printing import str_for_dist
 from pymc.pytensorf import constant_fold, resolve_shapes, rvs_in_graph
 from pytensor import config
@@ -204,10 +204,15 @@ def describe_prior(prior):
     return str_for_dist(prior, include_params=False), zip(names, template.arguments, strict=True)
 
 
+def default_transform(rv: TensorVariable) -> Transform | None:
+    """Return the transform selected by PyMC for a native random variable."""
+    return _default_transform(rv.owner.op, rv)
+
+
 def scalar_prior_bounds(prior):
     """Read interval endpoints from the native scalar value transform."""
     node = prior.owner
-    transform = _default_transform(node.op, prior)
+    transform = default_transform(prior)
     if transform is None:
         return None, None
     if isinstance(transform, LogTransform):
@@ -219,7 +224,7 @@ def scalar_prior_bounds(prior):
     raise ValueError("This native transform cannot express scalar bounds")
 
 
-def prior_support(prior: TensorVariable) -> tuple[object, object]:
+def prior_support(prior: TensorVariable) -> tuple[float | np.ndarray, float | np.ndarray]:
     """Read constant scalar bounds supplied by the native prior."""
     try:
         bounds = scalar_prior_bounds(prior)
@@ -240,7 +245,7 @@ def prior_coordinates(prior, *, noncentered):
     op = prior.owner.op
     if noncentered:
         return "affine", _inspect(prior).arguments
-    transform = _default_transform(op, prior)
+    transform = default_transform(prior)
     if isinstance(transform, IntervalTransform):
         return "interval", prior_support(prior)
     return type(transform).__qualname__, op.ndim_supp

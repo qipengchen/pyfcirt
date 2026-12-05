@@ -14,7 +14,7 @@ from rich.progress import track
 
 from pyfcirt.analysis.output import read_parameter_point
 
-_FISHER_BATCH_SIZE = 64
+FISHER_BATCH_SIZE = 64
 
 
 def categorical_fisher(log_probability, theta):
@@ -63,7 +63,7 @@ def _batch_fisher(theta, parameters, trait_index, *, kernel, fisher, n_traits, n
     )
 
 
-def _response_fisher(
+def response_fisher(
     response, theta, parameters, *, n_traits, intermediates=False, trait_index=None, chunk_size=None
 ):
     """Hold actual final item/nuisance values fixed; differentiate only ability."""
@@ -141,16 +141,16 @@ def _aggregate_information(matrices, person, unit, *, n_persons, n_units):
     return block, jnp.zeros((n_persons, *shape), dtype=matrices.dtype).at[person].add(matrices)
 
 
-def _point(model, parameters, draw, theta, *, posterior=None):
-    from pyfcirt.data.prepare import _constrain_parameter_point, _validate_parameters
+def parameter_point_for_information(model, parameters, draw, theta, *, posterior=None):
+    from pyfcirt.data.prepare import constrain_parameter_point, validate_parameters
 
     if parameters is not None and draw is not None:
         raise ValueError("parameters and draw are mutually exclusive")
     fixed = model._fixed_reference
     if parameters is None:
         point = read_parameter_point(model, posterior=posterior, draw=draw, theta=theta)
-        return _constrain_parameter_point(point, model.prepared.parameter_layouts, fixed)
-    return _validate_parameters(
+        return constrain_parameter_point(point, model.prepared.parameter_layouts, fixed)
+    return validate_parameters(
         model.prepared,
         parameters,
         fixed_parameters=fixed,
@@ -178,7 +178,7 @@ def information(
     """
     if not isinstance(include_intermediates, bool) or not isinstance(store, bool):
         raise TypeError("include_intermediates and store must be boolean")
-    point = _point(model, parameters, draw, theta)
+    point = parameter_point_for_information(model, parameters, draw, theta)
     built = model._bindings
     constant = built.prepared.constant_data
     trait_count = constant.sizes["trait"]
@@ -193,13 +193,13 @@ def information(
     for response, aligned in responses:
         batch = response.batch
         ability = point.theta.values[batch.person[:, None], batch.trait]
-        current, scores, diagnostics = _response_fisher(
+        current, scores, diagnostics = response_fisher(
             response,
             ability,
             aligned,
             n_traits=trait_count,
             intermediates=include_intermediates,
-            chunk_size=_FISHER_BATCH_SIZE if batch.likelihood_kind == "rank" else None,
+            chunk_size=FISHER_BATCH_SIZE if batch.likelihood_kind == "rank" else None,
         )
         matrices = matrices.at[batch.obs_slice].set(current)
         if diagnostics:

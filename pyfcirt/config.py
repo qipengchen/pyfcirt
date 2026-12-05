@@ -16,12 +16,16 @@ def set_platform(
 ) -> None:
     """Choose device and precision before preparing data or building graphs.
 
-    None preserves JAX device selection without initializing backends. Explicit
-    selections validate the requested backend and keep CPU available. Existing
-    arrays and initialized devices follow native JAX behavior; use a fresh
-    session when changing platforms. Failed updates restore the prior settings.
-    Precision applies to JAX and PyTensor.
-    Importing PyFCIRT applies the float64 default once.
+    Existing arrays and initialized devices follow native JAX behavior.
+    Failed updates restore the previous settings.
+
+    Args:
+        platform: JAX backend name. None preserves automatic device selection.
+        precision: Floating-point precision for JAX and PyTensor.
+
+    Raises:
+        ValueError: The requested precision is unsupported.
+        RuntimeError: JAX cannot use the requested backend.
     """
     if precision not in {"float32", "float64"}:
         raise ValueError("precision must be 'float32' or 'float64'")
@@ -46,6 +50,7 @@ def set_platform(
         pytensor.config.floatX = precision
         jax.config.update("jax_enable_x64", precision == "float64")
     except BaseException:
+        # Interrupts during backend initialization also require rollback.
         if pytensor.config.floatX != previous_precision:
             pytensor.config.floatX = previous_precision
         for name, value in previous.items():

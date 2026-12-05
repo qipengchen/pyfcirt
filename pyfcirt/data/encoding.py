@@ -29,7 +29,7 @@ from pyfcirt.data.design import (
     ItemOverride,
     ResponseTable,
     UnitIntervalScale,
-    _fc_membership_table,
+    fc_membership_table,
 )
 
 if TYPE_CHECKING:
@@ -174,7 +174,7 @@ def _mapping_design(value, *, fc):
         if len(members) < 2:
             raise ValueError(f"Block {block!r} needs at least two distinct statements")
         blocks[block] = [identifier(member, "statement_id") for member in members]
-    return _fc_membership_table(
+    return fc_membership_table(
         blocks, {statement: traits[0] for statement, traits in assignments.items()}, keying
     )
 
@@ -267,13 +267,13 @@ def _scale_record(value, *, unit, required=False):
     )
 
 
-def _model_declaration(value, *, channel):
+def model_declaration(value, *, channel):
     """Accept only current declarations; scientific resolution belongs to layout."""
-    from pyfcirt.data.design import _ModelDeclaration
+    from pyfcirt.data.design import ModelDeclaration
     from pyfcirt.models.specification import MEASUREMENT_MODELS
 
     names = tuple(name for name, model in MEASUREMENT_MODELS.items() if model.channel == channel)
-    if isinstance(value, str | _ModelDeclaration):
+    if isinstance(value, str | ModelDeclaration):
         name = value if isinstance(value, str) else value.name
         if name not in names:
             raise ValueError(f"Unknown model {name!r}; expected one of {names!r}")
@@ -286,14 +286,14 @@ def _model_declaration(value, *, channel):
 
 def _measurement_options(values, *, channel, context):
     """Normalize every declaration through the same constructors and response_format vocabulary."""
-    from pyfcirt.data.design import _ModelDeclaration
+    from pyfcirt.data.design import ModelDeclaration
 
     result = dict(values)
-    if isinstance(result.get("model"), _ModelDeclaration):
+    if isinstance(result.get("model"), ModelDeclaration):
         context = f"{context}, line {result['model'].line}"
     try:
         if "model" in result:
-            result["model"] = _model_declaration(result["model"], channel=channel)
+            result["model"] = model_declaration(result["model"], channel=channel)
         if "response_format" in result and (
             result["response_format"] is not None
             and (

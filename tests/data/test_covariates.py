@@ -553,17 +553,17 @@ def test_residual_priors_and_fixed_values_apply_to_all_pools(formulae, residual_
             else residual_sd
         )
         assert same_prior(plan.priors[residual.prior_role], expected)
-        from pyfcirt.data.prepare import _validate_parameters
+        from pyfcirt.data.prepare import validate_parameters
 
         point = xr.Dataset(
             {"regression_sd": (canonical.dims, [0.2, 0.3])},
             coords={dim: prepared.coords[dim] for dim in canonical.dims},
         )
-        assert_allclose(_validate_parameters(prepared, point).regression_sd, [0.2, 0.3])
+        assert_allclose(validate_parameters(prepared, point).regression_sd, [0.2, 0.3])
         for invalid in (0.0, -0.2):
             point.regression_sd.values[0] = invalid
             with pytest.raises(ValueError, match="regression_sd: values must be positive"):
-                _validate_parameters(prepared, point)
+                validate_parameters(prepared, point)
     assert {target.conditional["family"] for target in plan.targets} == (
         {"LogNormal"} if key == "loading_magnitude" else {"Normal"}
     )
@@ -690,11 +690,11 @@ def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae
     add_effect(replace(effect, parameter_residual_sd=0.25))
     assert len(model.prepared.regressions) == 2
 
-    from pyfcirt.data.prepare import _prepare_generation, _prepare_scoring
+    from pyfcirt.data.prepare import prepare_generation, prepare_scoring
 
     new = pd.DataFrame({"person_id": ["new2", "new1"], "site": ["A", "B"]})
     schedule = fc.generation_schedule(model, ["new1", "new2"], person_data=new)
-    generated = _prepare_generation(model.prepared, schedule)
+    generated = prepare_generation(model.prepared, schedule)
     answers = fc.ResponseTable(
         pd.concat(
             [responses.iloc[:4].assign(person_id=person) for person in ("new1", "new2")],
@@ -702,7 +702,7 @@ def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae
         ),
         format="block_long",
     )
-    scored = _prepare_scoring(model.prepared, answers, person_data=new)
+    scored = prepare_scoring(model.prepared, answers, person_data=new)
     assert (
         generated.calibration_identity
         == scored.calibration_identity
@@ -717,17 +717,17 @@ def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae
         "regression_coefficient",
         "regression_sd",
     }
-    changed = _prepare_scoring(model.prepared, answers, person_data=new.assign(site=["B", "A"]))
+    changed = prepare_scoring(model.prepared, answers, person_data=new.assign(site=["B", "A"]))
     assert changed.scoring_batch_identity != scored.scoring_batch_identity
     with pytest.raises(ValueError, match="unknown training categories"):
-        _prepare_scoring(model.prepared, answers, person_data=new.assign(site=["C", "A"]))
+        prepare_scoring(model.prepared, answers, person_data=new.assign(site=["C", "A"]))
 
 
 @pytest.mark.parametrize("cutoff", [None, 0.5])
 def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cutoff):
     from scipy.linalg import helmert
 
-    from pyfcirt.data.prepare import _prepare_generation
+    from pyfcirt.data.prepare import prepare_generation
 
     source, _ = cutpoint_input()
     categories = pd.Categorical(["north", "west", "east"], categories=["east", "north", "west"])
@@ -765,7 +765,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     assert pm.draw(native["regression_coefficient"], random_seed=41).shape == (8,)
     new_people = pd.DataFrame({"person_id": ["pX", "pY"], "site": ["east", "west"]})
     schedule = fc.generation_schedule(model, ["pY", "pX"], person_data=new_people)
-    replay = _prepare_generation(model.prepared, schedule)
+    replay = prepare_generation(model.prepared, schedule)
     assert_allclose(replay.person_effect_regressions[0].design.X.values, offsets[[2, 0]])
     assert replay.calibration_identity == model.prepared.calibration_identity
 
@@ -777,10 +777,10 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         .assign(X=(("row", "term"), basis[[1, 2, 0]]))
         .assign_attrs(group_basis=basis.tolist())
     )
-    old = model.prepared._with_parameter_updates(groups)
+    old = model.prepared.with_parameter_updates(groups)
     old_schedule = fc.generation_schedule(fc.Model(old), ["pY", "pX"], person_data=new_people)
     with pytest.raises(ValueError, match="different frozen design"):
-        _prepare_generation(model.prepared, old_schedule)
+        prepare_generation(model.prepared, old_schedule)
 
     reordered = people.copy()
     reordered["site"] = reordered["site"].cat.reorder_categories(["west", "north", "east"])
@@ -796,7 +796,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         plan.design.term,
     )
     with pytest.raises(ValueError, match="different frozen design"):
-        _prepare_generation(incompatible.prepared, schedule)
+        prepare_generation(incompatible.prepared, schedule)
 
     # A more specific replacement keeps complete events in the original pools.
     tirt = ("fc", "TIRT", "cutpoints")
@@ -1008,9 +1008,8 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
     prepared = model.prepared
     loading, cutpoint = prepared.person_effect_regressions
     expected = {"site": ["A", "B"], "language": ["en", "zh"]}
-    assert {
-        record["name"]: list(record["levels"]) for record in loading.design.attrs["feature_records"]
-    } == expected
+    assert loading.formula == "site * language"
+    assert {record.name: list(record.levels) for record in loading.feature_records} == expected
     assert prepared.dif_anchors["cutpoints", "site * language"] == (("B1", "B1_1", "B1_2"),)
     assert np.isnan(prepared.parameter_layouts["loading"].fixed).all()
     assert np.isnan(prepared.parameter_layouts["cutpoint"].fixed).all()
@@ -2659,7 +2658,7 @@ def test_factory_mapping_retains_population_groups_and_final_fixed_coefficients(
 def test_theta_pool_order_replays_distinct_terms_traits_and_an_omitted_training_group(
     formulae, by_group
 ):
-    from pyfcirt.data.prepare import _prepare_generation
+    from pyfcirt.data.prepare import prepare_generation
 
     source = item_input(pd.DataFrame({"item_id": list("ab"), "trait": ["A", "B"]}))
     source = replace(
@@ -2695,7 +2694,7 @@ def test_theta_pool_order_replays_distinct_terms_traits_and_an_omitted_training_
         }
     )
     schedule = fc.generation_schedule(fc.Model(prepared), ["last", "first"], person_data=new_people)
-    replay = _prepare_generation(prepared, schedule)
+    replay = prepare_generation(prepared, schedule)
     assert replay.calibration_identity == prepared.calibration_identity
     for current, expected_rows, expected_pools, groups, features in (
         (

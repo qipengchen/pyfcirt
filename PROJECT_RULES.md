@@ -37,7 +37,8 @@ changing a boundary. Update this map in the same change when responsibilities mo
 - `pyfcirt/data/prepare.py` owns `PreparedInputs`, its runtime views and preparation
   of initial, scoring and generation data, including final-parameter validation
   and the resolved runtime values for fixed population covariance.
-  It also creates automatic simulation designs and labels fixed simulation arrays.
+  It also exposes typed runtime views, creates automatic simulation designs and labels
+  fixed simulation arrays.
 - `pyfcirt/data/design.py` owns input declarations and parses design notation.
 - `pyfcirt/data/encoding.py` normalizes storage formats and encodes/decodes actual response
   events, category supports, batches and observation provenance. Prepared batches
@@ -45,7 +46,8 @@ changing a boundary. Update this map in the same change when responsibilities mo
 - `pyfcirt/data/constraints.py` applies model-owned identification/domain/prior declarations
   to the concrete design; resolves anchors, connected components and local blocks.
 - `pyfcirt/data/coordinates.py` owns layout records and the production of canonical
-  coordinates, parameter entries and gather/usage relationships.
+  coordinates, parameter entries and gather/usage relationships, including the read-only
+  prepared population and regression views.
 - `pyfcirt/data/regressions.py` resolves ordinary-prior or regression ownership for each
   target, binds design rows/pools to entries, and prepares atomic replacements.
 - `pyfcirt/data/grouping.py` aligns people to frozen population groups and reference labels.
@@ -61,8 +63,9 @@ indices and constraints instead of reprocessing raw tables or reselecting anchor
 - `pyfcirt/models/specification.py` owns model/population declarations, parameter meaning,
   defaults, admissible roles, statistical constraints and reporting policy.
 - `pyfcirt/models/priors.py` owns native template validation, subsetting and direct
-  PyMC binding. Prior descriptions support equality and display. Data code selects
-  concrete targets and validates external final values from the prepared entries.
+  PyMC binding, including access to the native default transform. Prior descriptions
+  support equality and display. Data code selects concrete targets and validates
+  external final values from the prepared entries.
 - `pyfcirt/models/graph.py` owns canonical final parameter construction, likelihood
   gathers and native observation registration. Its categorical and Beta response
   builder binds the same model kernel arguments for inference and information.
@@ -101,12 +104,13 @@ indices and constraints instead of reprocessing raw tables or reselecting anchor
 ### Results and analysis
 
 - `pyfcirt/analysis/output.py` owns validated posterior access, final
-  parameter sources, point extraction and atomic result publication. It attaches
-  prepared identities and replaces posterior-dependent results.
+  parameter sources, labelled draw selection, point extraction and atomic result
+  publication. It attaches prepared identities and replaces posterior-dependent results.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction
   and pooled marginal response log likelihood.
-- `pyfcirt/analysis/summary.py` presents data/model/response summaries and coefficient
+- `pyfcirt/analysis/summary.py` presents data and response summaries and coefficient
   statistics using existing entries, usage relationships and native ArviZ.
+- `pyfcirt/analysis/description.py` renders text descriptions of the prepared model and priors.
 - `pyfcirt/analysis/dif.py` contrasts respondent profiles using the fitted regression encoders
   and posterior measurement parameters.
 - `pyfcirt/analysis/traits.py` summarizes final population/trait moments with current-person
@@ -147,7 +151,7 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
   tests do not run calibration/scoring MCMC.
 - `docs/` owns public API/data contracts, mathematical explanations and executed
   user examples. `scripts/` owns explicit developer/validation workflows.
-- /pyfcirt/ owns the R interface and conversion to R analysis objects. Python
+- `r/pyfcirt/` owns the R interface and conversion to R analysis objects. Python
   remains responsible for preparation, model semantics, inference and persistence.
 - .github/workflows/ owns CI automation; it does not define model semantics.
 

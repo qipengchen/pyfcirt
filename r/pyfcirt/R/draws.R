@@ -1,8 +1,8 @@
-draw_analysis <- function() reticulate::import("pyfcirt.analysis.summary", convert = FALSE)
+draw_analysis <- function() reticulate::import("pyfcirt.analysis.output", convert = FALSE)
 
 axis_labels <- function(value, name) {
   coordinate <- reticulate::py_get_item(value$coords, name)
-  to_r(draw_analysis()$`_draw_labels`(coordinate)$tolist())
+  to_r(draw_analysis()$draw_labels(coordinate)$tolist())
 }
 
 select_labels <- function(value, coords) {
@@ -24,7 +24,7 @@ draw_component <- function(value, name) {
 
   labels <- list()
   coords <- list()
-  draw_labels <- draw_analysis()$`_draw_labels`
+  draw_labels <- draw_analysis()$draw_labels
   for (key in setdiff(python_names(value$coords$keys()), sample_dims)) {
     coordinate <- reticulate::py_get_item(value$coords, key)
     axes <- unlist(to_r(coordinate$dims), use.names = FALSE)
@@ -56,7 +56,7 @@ as_draws <- function(m, variables = NULL, coords = list(), chain = NULL, draw = 
     stop("coords must have unique names. Use chain and draw for sample labels.", call. = FALSE)
   }
   labels <- Filter(Negate(is.null), c(list(chain = chain, draw = draw), coords))
-  selected <- draw_analysis()$`_select_posterior_draws`(
+  selected <- draw_analysis()$select_posterior_draws(
     python_model(m), selection(unique(variables)),
     if (length(labels)) lapply(labels, as.list) else reticulate::dict()
   )

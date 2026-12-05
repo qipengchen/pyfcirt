@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Literal, Self
+from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import uuid4
 
 import numpy as np
@@ -11,7 +11,15 @@ import pymc as pm
 import xarray as xr
 
 from pyfcirt import simulation
-from pyfcirt.analysis import checks, information, prediction, reliability, summary, traits
+from pyfcirt.analysis import (
+    checks,
+    description,
+    information,
+    prediction,
+    reliability,
+    summary,
+    traits,
+)
 from pyfcirt.analysis.output import (
     POSTERIOR_DEPENDENT_GROUPS,
     finalize_samples,
@@ -40,8 +48,10 @@ from pyfcirt.scoring import scoring
 
 if TYPE_CHECKING:
     import pandas as pd
+    from pymc.util import RandomState
     from pytensor.tensor.variable import TensorVariable
 
+    from pyfcirt.analysis.dif import DIFContrasts, DIFProfile
     from pyfcirt.covariates.specification import Regression, RegressionOptions
 
 
@@ -115,9 +125,22 @@ class Model:
         | None = None,
         *,
         marginal_correlation: bool | None = None,
-        **preparation_options,
+        **preparation_options: Any,
     ) -> Self:
-        """Prepare registered tables or explicit inputs and return this model."""
+        """Prepare the model's response design and population.
+
+        Args:
+            inputs: Prepared inputs or response declarations. None uses registered tables.
+            marginal_correlation: Include marginal trait correlation among graph outputs.
+            **preparation_options: Options for PreparedInputs.from_inputs.
+
+        Returns:
+            This model with its prepared data and initial result metadata.
+
+        Raises:
+            TypeError: Preparation options conflict with registered or prepared inputs.
+            ValueError: The model is already prepared or its declarations are invalid.
+        """
         if self._prepared is not None:
             raise ValueError(
                 "This model is already prepared; create a new Model for different data"
@@ -455,7 +478,21 @@ class Model:
         id_columns: Mapping[str, str | tuple[str, ...]] | None = None,
         options: Mapping[str, RegressionOptions] | None = None,
     ) -> None:
-        """Replace selected role formulas atomically before estimation."""
+        """Replace selected role formulas atomically before estimation.
+
+        Args:
+            formulas: Formula text or target-to-Regression mappings.
+            person_data: Respondent predictors for formula text.
+            statement_data: Forced-choice statement predictors for formula text.
+            item_data: Item predictors for formula text.
+            pair_data: Comparison predictors for formula text.
+            id_columns: Identifying columns by predictor table.
+            options: Shared options for the declared regressions.
+
+        Raises:
+            TypeError: Declarations, tables or options have invalid types.
+            ValueError: The model is ineligible for updates or a regression cannot be prepared.
+        """
         from pyfcirt.covariates.specification import regression_declarations
         from pyfcirt.data.regressions import prepare_regressions
 
@@ -488,8 +525,20 @@ class Model:
     ) -> None:
         """Add respondent-level deviations to selected free measurement parameters.
 
-        Provide one row per respondent keyed by `id`. Call after preparation and
-        before fitting or fixing parameters.
+        Args:
+            targets: Parameter selectors or mappings to target-specific configurations.
+            person_data: One row per respondent, keyed by id. Defaults to registered data.
+            reference_levels: Categorical predictor reference values.
+            formula: Right-hand-side formula for respondent predictors.
+            groups: Group columns or tuples of columns for crossed contrasts.
+            id: Respondent ID column.
+            pooling: Use separate pools by unit or share eligible effects.
+            prior: Named DIF prior or native PyMC prior template.
+            prior_options: Settings for the named prior.
+
+        Raises:
+            TypeError: A target, predictor or prior option has an invalid type.
+            ValueError: Data or targets are invalid, or the model is ineligible for updates.
         """
         from pyfcirt.covariates.specification import dif_declarations
         from pyfcirt.data.regressions import prepare_regressions
@@ -515,9 +564,9 @@ class Model:
 
     def dif_summary(
         self,
-        contrasts: Mapping | None = None,
+        contrasts: DIFContrasts | None = None,
         *,
-        at: Mapping | None = None,
+        at: DIFProfile | None = None,
         prob: float = 0.95,
         significant_only: bool = False,
         bayes_factor: bool = False,
@@ -526,8 +575,21 @@ class Model:
     ) -> pd.DataFrame:
         """Summarize posterior differences and optional per-parameter Bayes factors.
 
-        Intervals use the original measurement scale. Bayes factors for two-group
-        TIRT use the fitted DIF coefficient scale and compare a free effect to zero.
+        Args:
+            contrasts: Predictor or crossed-group names mapped to (from, to) values.
+            at: Predictor values held fixed across the profiles.
+            prob: Posterior equal-tailed interval probability.
+            significant_only: Keep contrasts whose interval excludes zero.
+            bayes_factor: Compare the fitted DIF coefficient against zero for eligible TIRT terms.
+            prior_draws: Number of draws for continuous-prior Bayes factors.
+            random_seed: Nonnegative seed for prior draws.
+
+        Returns:
+            Parameter contrasts and intervals on the measurement scale, with optional evidence.
+
+        Raises:
+            TypeError: Contrast, profile or flag inputs have invalid types.
+            ValueError: Required DIF samples are missing or a contrast is unsupported.
         """
         from pyfcirt.analysis.dif import summarize_dif
 
@@ -579,7 +641,7 @@ class Model:
     data_coverage = summary.data_coverage
     response_data = summary.response_data
     coef = summary.coef
-    summary = summary.model_summary
+    summary = description.model_summary
     trait_summary = traits.trait_summary
     parameter_point = parameter_point
     prior_predictive = prediction.prior_predictive
@@ -628,20 +690,32 @@ class Model:
         tune: int = 1000,
         chains: int | None = None,
         target_accept: float = 0.8,
-        nuts_sampler: str | None = "blackjax",
-        random_seed=None,
+        nuts_sampler: Literal["pymc", "nutpie", "numpyro", "blackjax"] | None = "blackjax",
+        random_seed: RandomState = None,
         var_names: Sequence[str] | None = None,
         retain_calibration: bool = False,
         overwrite: bool = False,
-        **sample_kwargs,
+        **sample_kwargs: Any,
     ) -> xr.DataTree:
         """Call native PyMC sampling and replace results only after success.
 
-        BlackJAX is the default sampler; explicit choices and options go to PyMC.
-        Pass nuts_sampler=None for native automatic selection. By default, final
-        parameter nodes are retained. Set retain_calibration=True to keep the
-        shared native draws needed for posterior scoring. Use var_names to
-        retain other native draws. Native free-RV checks default off.
+        Args:
+            draws: Retained draws per chain.
+            tune: Tuning iterations per chain.
+            chains: Chain count. None delegates selection to PyMC.
+            target_accept: Target acceptance probability for NUTS.
+            nuts_sampler: Native sampler name or None for automatic selection.
+            random_seed: Seed, seed sequence or NumPy random state accepted by PyMC.
+            var_names: Additional native outputs to retain alongside final parameters.
+            retain_calibration: Keep shared native draws for posterior scoring.
+            overwrite: Allow the fit to replace an existing posterior.
+            **sample_kwargs: Additional options forwarded to PyMC sampling.
+
+        Returns:
+            Published result tree with the retained posterior and sampler outputs.
+
+        Raises:
+            ValueError: Output options, sampling variables or model state prevent fitting.
         """
         if sample_kwargs.get("return_inferencedata") is False:
             raise ValueError("Model.fit requires native InferenceData output")
@@ -698,7 +772,7 @@ class Model:
             sampled = pm.sample(var_names=selected, idata_kwargs=idata_kwargs, **sample_kwargs)
         if response_logp:
             sampled["log_likelihood"] = xr.DataTree(
-                prediction._response_log_densities(
+                prediction.response_log_densities(
                     bindings,
                     sampled["posterior"].to_dataset(),
                     response_logp,

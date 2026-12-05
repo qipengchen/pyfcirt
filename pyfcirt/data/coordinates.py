@@ -8,7 +8,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
 from numbers import Real
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 import numpy as np
 import pandas as pd
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from pytensor.tensor.variable import TensorVariable
 
     from pyfcirt.data.encoding import NormalizedChannel
+    from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
 
 
 def select_units(design, blocks=None, items=None):
@@ -181,7 +182,7 @@ class PreparedBatch:
     administration_index: np.ndarray
     projected_pairs: xr.Variable | None
     unit_index: int
-    specification: object
+    specification: MeasurementSpec
     statement: np.ndarray
     trait: np.ndarray
     category_order: np.ndarray
@@ -212,7 +213,7 @@ class PreparedBatch:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class PopulationLayout:
-    specification: object
+    specification: PopulationSpec
     person_group: np.ndarray
     predictors: np.ndarray
     blocks: tuple[ParameterBlock, ...]
@@ -222,12 +223,20 @@ class PopulationLayout:
     theta_parameterization: str = "centered"
 
     @property
-    def groups(self):
+    def groups(self) -> tuple[str | int, ...]:
         return tuple(self.recipe["groups"])
 
     @property
-    def reference_group(self):
+    def reference_group(self) -> str | int | None:
         return self.recipe["reference_group"]
+
+    @property
+    def regression_name(self) -> str | None:
+        return self.recipe["regression"]
+
+    @property
+    def regression_by_group(self) -> bool:
+        return self.recipe["regression_by_group"]
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -266,11 +275,25 @@ class DifStrengthSpec:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class RegressionFeature:
+    """A predictor and the fitted reference information used in contrasts."""
+
+    name: str
+    kind: Literal["numeric", "category"]
+    levels: tuple[str | int | bool, ...]
+    center: float
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PreparedRegression:
     """One fitted design with native templates and resolved parameter layout views."""
 
     name: str
     design: xr.Dataset
+    formula: str
+    feature_records: tuple[RegressionFeature, ...]
+    group_columns: tuple[str, ...]
+    group_levels: tuple[tuple[str | int | bool, ...], ...]
     blocks: tuple[ParameterBlock, ...]
     priors: Mapping[str, TensorVariable]
     coefficient_positions: np.ndarray
@@ -305,7 +328,7 @@ def block_constraint(constant, block, *, source=False):
     return _gather_entries(arrays[f"{block['kind']}_{field}"].values, entries, inactive)
 
 
-def _parameter_scopes(constant):
+def parameter_scopes(constant):
     return (
         *constant.attrs["owners"],
         *constant.attrs["measurements"],
@@ -444,7 +467,7 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
     """Publish a fresh layout or replace affected kinds in an existing Dataset."""
     previous = {record["kind"]: record for record in constant.attrs.get("parameters", ())}
     update = changed is not None and bool(previous)
-    scopes = _parameter_scopes(constant)
+    scopes = parameter_scopes(constant)
     grouped = defaultdict(list)
     for scope in scopes:
         for block in scope["blocks"]:
@@ -1026,17 +1049,17 @@ def prepare_layout(
         centered_traits,
         fc_design=designs.get("fc"),
     )
-    for index, scope in enumerate(_parameter_scopes(ds)):
+    for index, scope in enumerate(parameter_scopes(ds)):
         scope["parameter_set_index"] = index
     return ds, alignment
 
 
-def _person_key(label):
+def person_key(label):
     """Encode a normalized respondent ID for the persisted evidence history."""
     return hashlib.sha256(json.dumps(_semantic_identity_value(label)).encode()).hexdigest()
 
 
-def _identity_digest(value):
+def identity_digest(value):
     encoded = json.dumps(_semantic_identity_value(value), separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 

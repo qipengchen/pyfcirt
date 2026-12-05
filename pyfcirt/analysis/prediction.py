@@ -18,10 +18,10 @@ from pyfcirt.common.validation import has_labelled_axes, validate_seed
 if TYPE_CHECKING:
     from pyfcirt.model import Model
 
-_SOURCE_COORDS = ("source_chain", "source_draw")
+SOURCE_COORDS = ("source_chain", "source_draw")
 
 
-def _jax_key(seed):
+def jax_key(seed):
     """Fold every word of a validated seed; no arbitrary integer width limit."""
     key = jax.random.key(0)
     for shift in range(0, max(1, seed.bit_length()), 32):
@@ -37,7 +37,7 @@ def _select_states(posterior: xr.Dataset, draws: int | None, seed) -> xr.Dataset
     chains, per_chain = posterior.sizes["chain"], posterior.sizes["draw"]
     if draws > chains * per_chain:
         raise ValueError("draws exceeds the available posterior states")
-    keys = jax.random.split(_jax_key(randbits(32) if seed is None else seed), chains + 1)
+    keys = jax.random.split(jax_key(randbits(32) if seed is None else seed), chains + 1)
     counts = jnp.full(chains, draws // chains, dtype=int)
     counts = counts.at[jax.random.permutation(keys[0], chains)[: draws % chains]].add(1)
     counts = np.asarray(counts)  # Host indices select xarray labels, not numerical model values.
@@ -50,10 +50,10 @@ def _select_states(posterior: xr.Dataset, draws: int | None, seed) -> xr.Dataset
             ]
         )
     )
-    return _take_states(posterior, chain * per_chain + draw, chains=[0], draws=np.arange(draws))
+    return take_states(posterior, chain * per_chain + draw, chains=[0], draws=np.arange(draws))
 
 
-def _take_states(posterior, positions, *, chains, draws):
+def take_states(posterior, positions, *, chains, draws):
     """Select the stacked sample axis and keep its original labels."""
     selected = posterior.stack(state=("chain", "draw"), create_index=False).isel(state=positions)
     return (
@@ -68,7 +68,7 @@ def _take_states(posterior, positions, *, chains, draws):
     )
 
 
-def _native_forward(
+def native_forward(
     bindings, posterior, names, *, sample_names=(), draws=None, random_seed=None, progressbar=True
 ):
     import pymc as pm
@@ -82,7 +82,7 @@ def _native_forward(
     final = posterior[conditioned].assign_coords(
         {
             axis: posterior[axis]
-            for axis in ("chain", "draw", *_SOURCE_COORDS)
+            for axis in ("chain", "draw", *SOURCE_COORDS)
             if axis in posterior.coords
         }
     )
@@ -108,7 +108,7 @@ def _native_forward(
         idata_kwargs=bindings.idata_kwargs(),
     )["posterior_predictive"].to_dataset()
     return sampled.assign_coords(
-        {name: final[name] for name in _SOURCE_COORDS if name in final.coords}
+        {name: final[name] for name in SOURCE_COORDS if name in final.coords}
     )
 
 
@@ -157,10 +157,10 @@ def _prediction_result(model, groups, *, source, attrs, store, save_responses=Tr
     return xr.DataTree.from_dict(groups, name=f"{source}_prediction")
 
 
-def _sample_responses(model, posterior, batches, outputs, *, draws, seed, progressbar):
+def sample_responses(model, posterior, batches, outputs, *, draws, seed, progressbar):
     """Draw selected response RVs and graph outputs at validated posterior states."""
     response_names = [batch.response_name for batch in batches]
-    evaluated = _native_forward(
+    evaluated = native_forward(
         model._bindings,
         posterior,
         [*response_names, *outputs],
@@ -203,7 +203,7 @@ def posterior_predictive(
                 else "response_probabilities"
             )
             optional.setdefault(group, []).extend(batch.distribution_names)
-    evaluated = _sample_responses(
+    evaluated = sample_responses(
         model,
         posterior,
         batches,
@@ -241,10 +241,10 @@ def prior_predictive(
     )
 
 
-def _response_log_densities(bindings, posterior, batches, *, progressbar):
+def response_log_densities(bindings, posterior, batches, *, progressbar):
     """Evaluate existing marginal expressions with the same final parameter values."""
     nodes = {batch.log_likelihood_name: batch.response_name for batch in batches}
-    return _native_forward(bindings, posterior, nodes, progressbar=progressbar).rename(nodes)
+    return native_forward(bindings, posterior, nodes, progressbar=progressbar).rename(nodes)
 
 
 def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArray:
@@ -275,7 +275,7 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
         batch for batch in batches if positions is None or (positions[batch.obs_slice] < 0).any()
     ]
     values = (
-        _response_log_densities(model._bindings, posterior, missing, progressbar=progressbar)
+        response_log_densities(model._bindings, posterior, missing, progressbar=progressbar)
         if missing
         else {}
     )
@@ -336,7 +336,7 @@ def predictive_view(idata: xr.DataTree, *, block=None, item=None) -> xr.DataTree
         response = dataset[name].rename({dim: "obs"}).sel(obs=observations.obs)
         result = response.reset_coords(drop=True).rename("response").to_dataset()
         return result.assign_coords(
-            {axis: response[axis] for axis in _SOURCE_COORDS if axis in response.coords}
+            {axis: response[axis] for axis in SOURCE_COORDS if axis in response.coords}
         )
 
     kind = support.attrs["likelihood_kind"]

@@ -2,26 +2,33 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial, wraps
+from typing import TYPE_CHECKING
 
+import jax
 import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 from pymc.distributions.dist_math import check_parameters
 from pymc.distributions.shape_utils import implicit_size_from_params, rv_size_is_none
-from pymc.distributions.transforms import _default_transform
 from pymc.logprob.transforms import IntervalTransform, LogTransform
 from pytensor import config, wrap_jax
+from pytensor.tensor.variable import TensorVariable
 
 from pyfcirt.covariates.model import apply_person_effects, bind_dif_coefficient
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.priors import (
     bind_prior,
+    default_transform,
     prior_support,
     prior_with_parameters,
     scalar_prior_bounds,
 )
+
+if TYPE_CHECKING:
+    from pyfcirt.data.coordinates import PreparedBatch
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -32,12 +39,12 @@ class ResponseBinding:
     retains its contrast and membership RVs separately in `augmentation`.
     """
 
-    batch: object
-    parameters: tuple
-    kernel: object
-    distribution: object
-    augmentation: tuple = ()
-    smooth: object | None = None
+    batch: PreparedBatch
+    parameters: tuple[TensorVariable, ...]
+    kernel: Callable[..., jax.Array | tuple[jax.Array, jax.Array]]
+    distribution: TensorVariable
+    augmentation: tuple[TensorVariable, ...] = ()
+    smooth: Callable[..., jax.Array] | None = None
 
 
 class ParameterFactory:
@@ -252,7 +259,7 @@ class ParameterFactory:
         op = prior.owner.op
         parameters = op.dist_params(prior.owner)
         transform = None
-        if _default_transform(op, prior) is not None:
+        if default_transform(prior) is not None:
             lower, upper = scalar_prior_bounds(prior)
 
             def bounds(size, scale, offset, *inputs):
@@ -319,7 +326,7 @@ class ParameterFactory:
 
     @staticmethod
     def _ordered_transform(prior):
-        transform = _default_transform(prior.owner.op, prior)
+        transform = default_transform(prior)
         if transform is None:
             return pm.distributions.transforms.Ordered()
         if isinstance(transform, LogTransform):

@@ -97,8 +97,8 @@ def test_selected_checks_reuse_saved_probabilities_and_store_frozen_subsets(
     def repeated_evaluation(*args, **kwargs):
         pytest.fail("A selected check recomputed already supplied probabilities")
 
-    monkeypatch.setattr("pyfcirt.analysis.checks._native_forward", repeated_evaluation)
-    monkeypatch.setattr("pyfcirt.analysis.checks._take_states", repeated_evaluation)
+    monkeypatch.setattr("pyfcirt.analysis.checks.native_forward", repeated_evaluation)
+    monkeypatch.setattr("pyfcirt.analysis.checks.take_states", repeated_evaluation)
     model = fc.Model(supplied_model.prepared)
     model.attach_samples(supplied_model.idata)
     assert model._built is None
@@ -191,13 +191,13 @@ def test_residuals_match_observed_minus_expected_in_each_native_support(
             supplied_model, draws=1, store=True, random_seed=12, progressbar=False
         )
     evaluations = []
-    native_forward = checks._native_forward
+    native_forward = checks.native_forward
 
     def evaluate(bindings, posterior, names, **kwargs):
         evaluations.append(names)
         return native_forward(bindings, posterior, names, **kwargs)
 
-    monkeypatch.setattr(checks, "_native_forward", evaluate)
+    monkeypatch.setattr(checks, "native_forward", evaluate)
     residuals = fc.residuals(supplied_model, progressbar=False)
     assert len(evaluations) == (0 if cache == "full" else 1)
     if cache == "partial":
@@ -489,7 +489,7 @@ def test_beta_response_prediction_residual_and_information_share_native_shape_la
     def repeated_evaluation(*args, **kwargs):
         pytest.fail("Residuals should reuse the saved full-draw Beta shapes")
 
-    monkeypatch.setattr("pyfcirt.analysis.checks._native_forward", repeated_evaluation)
+    monkeypatch.setattr("pyfcirt.analysis.checks.native_forward", repeated_evaluation)
     actual = fc.residuals(model, progressbar=False)[f"{batch.name}_residual"]
     xr.testing.assert_allclose(actual.transpose(*expected.dims), expected)
     with pytest.raises(NotImplementedError, match="Beta"):
@@ -548,7 +548,7 @@ def test_response_checks_reject_generation_schedules_and_empty_actual_forms(monk
     def no_evaluation(*args, **kwargs):
         pytest.fail("Residuals evaluated a generation schedule")
 
-    monkeypatch.setattr("pyfcirt.analysis.checks._native_forward", no_evaluation)
+    monkeypatch.setattr("pyfcirt.analysis.checks.native_forward", no_evaluation)
     with pytest.raises(ValueError, match="actual observed"):
         fc.residuals(model, progressbar=False)
     missing = tuple(

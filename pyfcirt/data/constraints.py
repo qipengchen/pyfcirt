@@ -26,7 +26,7 @@ from pyfcirt.models.specification import (
 )
 
 
-def _layout(
+def parameter_block_layout(
     ds,
     scope,
     key,
@@ -137,7 +137,7 @@ def _declared_layouts(ds, name, declarations, axes, overrides=None, *, reference
         role = options.pop(
             "role", None if declaration.derived else declaration.role or declaration.key
         )
-        layout = _layout(ds, name, declaration.key, dims, role, **options)
+        layout = parameter_block_layout(ds, name, declaration.key, dims, role, **options)
         if declaration.person_link is not None:
             layout["person_link"] = declaration.person_link
         if declaration.shared:
@@ -551,7 +551,7 @@ def _population(ds):
         freeze_prior_shapes(ds, layout, resolved.priors)
 
 
-def _check_population_directions(ds):
+def check_population_directions(ds):
     """Reject exact axis/pair mean directions invisible to every measurement law."""
     recipe = ds.attrs["population"]["recipe"]
     if recipe["regression"] is None and len(recipe["groups"]) <= 1:
@@ -692,6 +692,6 @@ def freeze_layout(constant_data: LayoutBuilder) -> LayoutBuilder:
     _population(ds)
     for owner in owners:
         del owner["units"]
-    _check_population_directions(ds)
+    check_population_directions(ds)
     ds.attrs["next_regression_id"] = 0
     return ds

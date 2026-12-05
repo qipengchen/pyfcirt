@@ -432,7 +432,7 @@ def test_published_fixed_group_cannot_replace_runtime_calibration(monkeypatch):
     def duplicate_validation(*args, **kwargs):
         pytest.fail("The prepared fixed snapshot has already been validated")
 
-    monkeypatch.setattr(prepare, "_calibration_values", duplicate_validation)
+    monkeypatch.setattr(prepare, "calibration_values", duplicate_validation)
     replayed = fc.score_model(scored, responses)
     xr.testing.assert_identical(replayed.idata["fixed_parameters"].to_dataset(), saved)
 
@@ -660,7 +660,7 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     assert not set(calibration.free_RVs).intersection(target_ancestors)
     for name in parameters:
         assert not set(graph.free_RVs).intersection(ancestors([graph[name]]))
-    unconditioned = fc.Model(prepare._prepare_scoring(reference.prepared, responses)).build()
+    unconditioned = fc.Model(prepare.prepare_scoring(reference.prepared, responses)).build()
     pruned = pm.do(
         unconditioned,
         {name: value.values for name, value in parameters.data_vars.items()},

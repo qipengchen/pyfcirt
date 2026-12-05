@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.summary import _fixed_entries, _summary_options, _summary_samples
+from pyfcirt.analysis.output import fixed_entries
+from pyfcirt.analysis.summary import summary_options, summary_samples
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -84,12 +85,12 @@ def trait_summary(
 
     if not isinstance(data, Model):
         raise TypeError("trait_summary requires the current Model for population layouts")
-    posterior, method = _summary_samples(data, idata)
+    posterior, method = summary_samples(data, idata)
     prepared = data.prepared
     constant = prepared.constant_data
     if not constant.sizes["person"]:
         raise ValueError("Marginal moments require at least one current person")
-    options, statistics = _summary_options(
+    options, statistics = summary_options(
         summary_kwargs, fmt="xarray", ci_prob=ci_prob, ci_kind=ci_kind
     )
     selection = {key: options.pop(key, None) for key in ("var_names", "filter_vars", "coords")}
@@ -125,7 +126,7 @@ def trait_summary(
         )
         required.append("regression_coefficient")
     fixed = data._fixed_reference
-    nodes = {key: _fixed_entries(layouts[key], fixed) for key in required}
+    nodes = {key: fixed_entries(layouts[key], fixed) for key in required}
     if coefficient_entries is not None:
         nodes["regression_coefficient"] = tuple(
             value.ravel()[coefficient_entries] for value in nodes["regression_coefficient"]
@@ -172,12 +173,12 @@ def trait_summary(
     output_positions = {name: value.values.ravel() for name, value in selectors.data_vars.items()}
     moment_index = {name: index for index, name in enumerate(names)}
     known = [_fixed_moments(constant, nodes, selected, regression) for selected in indices]
-    fixed_entries = {
+    fixed_masks = {
         name: np.stack([flags[moment_index[name]] for flags in known]).ravel()[positions]
         for name, positions in output_positions.items()
     }
     fixed_positions, free_positions = {}, {}
-    for name, mask in fixed_entries.items():
+    for name, mask in fixed_masks.items():
         positions = output_positions[name]
         if mask.any():
             fixed_positions[name] = positions[mask]
@@ -281,7 +282,7 @@ def trait_summary(
         ).reindex(summary=columns)
     result = {}
     for name, selector in selectors.data_vars.items():
-        mask = fixed_entries[name]
+        mask = fixed_masks[name]
         table = np.full((selector.size, len(columns)), np.nan)
         if name in output:
             table[~mask] = native[name].transpose(f"{name}_entry", "summary").values

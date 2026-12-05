@@ -102,7 +102,7 @@ class RegressionOptions(TypedDict, total=False):
     deviation_noncentered: bool | None
 
 
-def _formula_columns(formula):
+def formula_columns(formula):
     """Screen syntax and collect names; Formulae alone parses and expands terms."""
     tokens = re.findall(r"[^\W\d]\w*|\d+|\S", formula)
     names = []
@@ -140,7 +140,7 @@ def validate_formula(formula: str) -> tuple[str, ...]:
             raise
         raise ImportError("Regression formulas require pyfcirt[covariates]") from error
 
-    features = _formula_columns(formula)
+    features = formula_columns(formula)
     try:
         parser = Parser(Scanner(formula).scan())
         parser.parse()
@@ -151,7 +151,7 @@ def validate_formula(formula: str) -> tuple[str, ...]:
     return features
 
 
-def _measurement_level(channel, parameter):
+def measurement_level(channel, parameter):
     if parameter == "cutpoints":
         return "pair"
     return "statement" if channel == "fc" else "item"
@@ -206,7 +206,7 @@ def regression_declarations(
             target, entity = label, "person"
         elif len(parts) == 2 and parts[0] in {"fc", "items"} and parts[1]:
             target = tuple(parts)
-            entity = _measurement_level(*target)
+            entity = measurement_level(*target)
         else:
             raise ValueError(
                 f"Line {number}: target must be theta, fc.parameter or items.parameter"

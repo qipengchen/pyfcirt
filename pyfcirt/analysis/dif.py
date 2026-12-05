@@ -1,9 +1,12 @@
 """Posterior contrasts from frozen respondent designs and final measurement nodes."""
 
+from __future__ import annotations
+
 from collections.abc import Mapping
 from functools import cache
 from itertools import combinations
 from numbers import Integral, Real
+from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -15,6 +18,15 @@ from pyfcirt.analysis.output import final_parameter_sources, posterior_samples
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design
 from pyfcirt.covariates.model import effective_coefficients, offset_parameter
+from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
+
+if TYPE_CHECKING:
+    from pyfcirt.model import Model
+
+type PredictorValue = str | int | float | bool
+type ContrastEndpoint = PredictorValue | tuple[PredictorValue, ...]
+type DIFContrasts = Mapping[str, tuple[ContrastEndpoint, ContrastEndpoint]]
+type DIFProfile = Mapping[str, PredictorValue]
 
 _ENTRY_COLUMNS = ("parameter_id", "units", "statement", "pair", "trait", "position")
 _BF_SCALES = {("loading", "log"): "log_loading", ("cutpoint", "identity"): "cutpoint"}
@@ -24,15 +36,13 @@ def _profiles(plans, at, contrasts):
     features, specs = set(), {}
     by_name = {plan.name: plan for plan in plans}
     for plan in plans:
-        attrs = plan.design.attrs
-        records = attrs["feature_records"]
-        features.update(record["name"] for record in records)
-        if columns := attrs.get("group_columns"):
-            local = [(":".join(columns), columns, attrs["group_levels"], None)]
+        records = plan.feature_records
+        features.update(record.name for record in records)
+        if columns := plan.group_columns:
+            local = [(":".join(columns), columns, plan.group_levels, None)]
         else:
             local = [
-                (record["name"], (record["name"],), tuple(record["levels"]), record["center"])
-                for record in records
+                (record.name, (record.name,), record.levels, record.center) for record in records
             ]
         for spec in local:
             specs.setdefault(spec, set()).add(plan.name)
@@ -68,15 +78,13 @@ def _profiles(plans, at, contrasts):
 
     @cache
     def encode(name, comparison):
-        attrs = by_name[name].design.attrs
+        plan = by_name[name]
         center = {
-            record["name"]: (
-                record["levels"][0] if record["kind"] == "category" else record["center"]
-            )
-            for record in attrs["feature_records"]
+            record.name: record.levels[0] if record.kind == "category" else record.center
+            for record in plan.feature_records
         }
-        if group_columns := attrs.get("group_columns"):
-            center.update(zip(group_columns, attrs["group_levels"][0], strict=True))
+        if plan.group_columns:
+            center.update(zip(plan.group_columns, plan.group_levels[0], strict=True))
         center.update(at)
         _, columns, low, high = comparison
         rows = pd.DataFrame(
@@ -88,7 +96,7 @@ def _profiles(plans, at, contrasts):
                 for value in (low, high)
             ]
         )
-        return apply_design(by_name[name].design, rows, np.arange(2), rows.index).values
+        return apply_design(plan.design, rows, np.arange(2), rows.index).values
 
     return pairs, encode
 
@@ -131,7 +139,7 @@ def _coefficients(plan, read):
 
 
 def _entry_labels(prepared, kind, positions):
-    from pyfcirt.analysis.summary import _entity_labels, _measurement_pair_labels
+    from pyfcirt.analysis.output import entity_labels, measurement_pair_labels
 
     constant = prepared.constant_data
     layout = prepared.parameter_layouts[kind]
@@ -145,13 +153,13 @@ def _entry_labels(prepared, kind, positions):
         entry: tuple(constant.unit_id.values[indices.unique()]) for entry, indices in units
     }
     parameter["units"] = [unit_labels.get(entry, ()) for entry in positions]
-    parameter["statement"] = _entity_labels(
+    parameter["statement"] = entity_labels(
         parameter.statement_index, constant.statement_label.values
     )
-    parameter["pair"] = _measurement_pair_labels(
+    parameter["pair"] = measurement_pair_labels(
         constant, parameter.pair_index.to_numpy(dtype=int), parameter.unit_index.to_numpy(dtype=int)
     )
-    parameter["trait"] = _entity_labels(parameter.trait_index, constant.trait.values)
+    parameter["trait"] = entity_labels(parameter.trait_index, constant.trait.values)
     parameter["position"] = parameter.cutpoint_position.where(parameter.cutpoint_position >= 0) + 1
     return parameter[list(_ENTRY_COLUMNS)]
 
@@ -165,7 +173,6 @@ def _check_bf_plan(prepared, plan, matrix, *, group_count):
     import pymc as pm
 
     from pyfcirt.covariates.pairwise import PairwiseL1RV
-    from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
     from pyfcirt.models.priors import describe_prior
 
     models = prepared.constant_data.unit_model.values
@@ -259,17 +266,35 @@ def _bf_prior_reader(model, pairs, *, draws, random_seed):
 
 
 def summarize_dif(
-    model,
+    model: Model,
     *,
-    contrasts=None,
-    at=None,
-    prob=0.95,
-    significant_only=False,
-    bayes_factor=False,
-    prior_draws=4000,
-    random_seed=None,
-):
-    """Summarize the to-minus-from draws on each measurement parameter's scale."""
+    contrasts: DIFContrasts | None = None,
+    at: DIFProfile | None = None,
+    prob: float = 0.95,
+    significant_only: bool = False,
+    bayes_factor: bool = False,
+    prior_draws: int = 4000,
+    random_seed: int | None = None,
+) -> pd.DataFrame:
+    """Summarize the to-minus-from draws on each measurement parameter's scale.
+
+    Args:
+        model: Prepared model with respondent DIF terms and posterior draws.
+        contrasts: Predictor or crossed-group names mapped to (from, to) values.
+        at: Values held fixed when constructing the two profiles.
+        prob: Posterior equal-tailed interval probability.
+        significant_only: Keep rows whose interval excludes zero.
+        bayes_factor: Report per-parameter evidence for supported two-group TIRT contrasts.
+        prior_draws: Number of draws for continuous-prior Bayes factors.
+        random_seed: Nonnegative seed for the prior draws.
+
+    Returns:
+        A DataFrame of parameter contrasts, intervals and any requested Bayes factors.
+
+    Raises:
+        TypeError: Contrast, profile or flag inputs have invalid types.
+        ValueError: Required DIF samples are missing or a contrast is unsupported.
+    """
     if isinstance(prob, bool) or not isinstance(prob, Real) or not 0 < prob < 1:
         raise ValueError("prob must be between zero and one")
     if not isinstance(significant_only, bool):
@@ -375,7 +400,14 @@ def summarize_dif(
             "detected",
         ]
         if bayes_factor:
-            columns.extend(("BF10", "BF01", "bf_scale"))
+            columns.extend(("BF10", "BF01"))
+            if any(
+                isinstance(prior.owner.op, SpikeAndSlabRV)
+                for plan in plans
+                for prior in plan.priors.values()
+            ):
+                columns.extend(("bf_status", "inclusion_probability"))
+            columns.append("bf_scale")
         return pd.DataFrame(columns=columns)
     summary = pd.concat(results, ignore_index=True)
     return summary.loc[summary.detected].reset_index(drop=True) if significant_only else summary

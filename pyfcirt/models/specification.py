@@ -157,7 +157,7 @@ _BETA_COMPARISON = (
 
 
 @dataclass(frozen=True, kw_only=True)
-class _MeasurementSpec:
+class MeasurementSpec:
     """Share immutable declarations, without a model construction protocol."""
 
     priors: Mapping[str, TensorVariable] | None = None
@@ -184,6 +184,9 @@ class _MeasurementSpec:
         return self  # Frozen declarations retain native prior templates by identity.
 
     def __post_init__(self):
+        references = getattr(self, "reference_statements", ())
+        if isinstance(references, (set, frozenset)):
+            object.__setattr__(self, "reference_statements", tuple(sorted(references, key=repr)))
         object.__setattr__(
             self,
             "priors",
@@ -192,12 +195,12 @@ class _MeasurementSpec:
 
 
 @dataclass(frozen=True, kw_only=True)
-class MGPPM(_MeasurementSpec):
+class MGPPM(MeasurementSpec):
     """Dominance rankings normalized over complete ranking patterns."""
 
     distribution: ClassVar = MGPPMDistribution
 
-    reference_statements: tuple = ()
+    reference_statements: tuple[str | int, ...] | set[str | int] | frozenset[str | int] = ()
     loading_identification: ClassVar = "linear"
     graded_events: ClassVar = True
     _parameters: ClassVar = (
@@ -212,12 +215,12 @@ class MGPPM(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TwoPLRank(_MeasurementSpec):
+class TwoPLRank(MeasurementSpec):
     """Dominance statements with a successive-choice ranking law."""
 
     distribution: ClassVar = TwoPLRankDistribution
 
-    reference_statements: tuple = ()
+    reference_statements: tuple[str | int, ...] | set[str | int] | frozenset[str | int] = ()
     loading_identification: ClassVar = "linear"
     _parameters: ClassVar = (_STATEMENT_LOADING, _RANKING_INTERCEPT)
     defaults: ClassVar = {
@@ -227,12 +230,12 @@ class TwoPLRank(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class GGUMRank(_MeasurementSpec):
+class GGUMRank(MeasurementSpec):
     """Ideal-point endorsement with a successive-choice ranking law."""
 
     distribution: ClassVar = GGUMRankDistribution
 
-    reference_statements: tuple = ()
+    reference_statements: tuple[str | int, ...] | set[str | int] | frozenset[str | int] = ()
     _parameters: ClassVar = (
         _STATEMENT_LOADING,
         _Parameter(
@@ -248,7 +251,7 @@ class GGUMRank(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TIRT(_MeasurementSpec):
+class TIRT(MeasurementSpec):
     """Linear Thurstonian utilities for binary, graded or Beta pair comparisons."""
 
     distribution: ClassVar = TIRTDistribution
@@ -296,7 +299,7 @@ class TIRT(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class GTUM(_MeasurementSpec):
+class GTUM(MeasurementSpec):
     """Ideal-point distance utilities for logistic or Beta pair comparisons."""
 
     distribution: ClassVar = GTUMDistribution
@@ -344,13 +347,13 @@ class GTUM(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class TIRTRank(_MeasurementSpec):
+class TIRTRank(MeasurementSpec):
     """Joint Gaussian ranking events with an augmented fitting likelihood."""
 
     distribution: ClassVar = TIRTRankDistribution
 
     loading_anchors: Mapping | None = None
-    reference_statements: tuple = ()
+    reference_statements: tuple[str | int, ...] | set[str | int] | frozenset[str | int] = ()
     loading_identification: ClassVar = "required"
     augmented_ranking: ClassVar[bool] = True
     _parameters: ClassVar = (_STATEMENT_LOADING, _RANKING_INTERCEPT, _RESIDUAL_VARIANCE)
@@ -368,7 +371,7 @@ class TIRTRank(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class DichotomousIRT(_MeasurementSpec):
+class DichotomousIRT(MeasurementSpec):
     """Binary 1PL--4PL response laws with a shared estimated loading in 1PL."""
 
     distribution: ClassVar = DichotomousIRTDistribution
@@ -414,7 +417,7 @@ class DichotomousIRT(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class GPCM(_MeasurementSpec):
+class GPCM(MeasurementSpec):
     """Generalized partial credit with unordered category intercepts."""
 
     distribution: ClassVar = GPCMDistribution
@@ -429,7 +432,7 @@ class GPCM(_MeasurementSpec):
 
 
 @dataclass(frozen=True, kw_only=True)
-class GGUM(_MeasurementSpec):
+class GGUM(MeasurementSpec):
     """Distance unfolding with signed locations and freely estimated category steps."""
 
     distribution: ClassVar = GGUMDistribution
@@ -456,14 +459,16 @@ def _correlation_default(*, n=None):
     return pm.LKJCorr.dist(n=n, eta=1)
 
 
-MEASUREMENT_MODELS = {
-    model.__name__: model
-    for model in (MGPPM, TwoPLRank, GGUMRank, TIRT, GTUM, TIRTRank, DichotomousIRT, GPCM, GGUM)
-}
+MEASUREMENT_MODELS: Mapping[str, type[MeasurementSpec]] = MappingProxyType(
+    {
+        model.__name__: model
+        for model in (MGPPM, TwoPLRank, GGUMRank, TIRT, GTUM, TIRTRank, DichotomousIRT, GPCM, GGUM)
+    }
+)
 
 
 @dataclass(frozen=True, kw_only=True)
-class PopulationSpec(_MeasurementSpec):
+class PopulationSpec(MeasurementSpec):
     """Trait population priors, grouping and residual-scale identification."""
 
     group: str | None = None

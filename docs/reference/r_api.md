@@ -141,6 +141,8 @@ as_draws(m, variables = NULL, coords = list(), chain = NULL, draw = NULL)
   `component = "regression"` for regression coefficients or
   `ci_kind = "eti"` for equal-tailed intervals. `digits` controls printing.
   `trait_summary()` returns a named list of population trait summaries.
+- `as_draws()` selects samples through Python's `analysis.output.select_posterior_draws`
+  and transfers coordinate labels through `analysis.output.draw_labels`.
 - `as_draws()` returns a `posterior::draws_array` with dimensions
   iteration × chain × variable. `coords` accepts dimension labels and
   `block`, `statement`, `pair`, `item`, or `trait` labels. Use the pair

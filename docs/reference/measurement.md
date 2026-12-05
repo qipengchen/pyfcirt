@@ -2,6 +2,10 @@
 
 Declare a response law by its canonical name or a configuration object. [Native distribution classes](distributions.md) use the same laws in caller-owned PyMC graphs.
 
+For models that expose `reference_statements`, provide a tuple, set or frozenset
+of statement IDs. The model declaration stores sets and frozensets as tuples in
+a stable order for calibration reuse.
+
 ## Choose a response law
 
 Three choices describe an FC model: how it represents a block, the response

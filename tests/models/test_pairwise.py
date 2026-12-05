@@ -10,7 +10,7 @@ from scipy.integrate import quad
 from scipy.linalg import helmert
 from scipy.stats import norm
 
-from pyfcirt.covariates.pairwise import PairwiseL1, _conditional_log_mass
+from pyfcirt.covariates.pairwise import PairwiseL1, _conditional_log_mass, truncated_normalizer
 
 
 @pytest.mark.parametrize("cutoff", [None, 0.5])
@@ -60,6 +60,10 @@ def test_ordinary_pairwise_spacing_rates():
 
 
 def test_conditional_truncated_mass_matches_independent_two_group_quadrature():
+    coefficients, _ = truncated_normalizer(2, 6.0, 0.5, 0.55)
+    assert not coefficients.flags.writeable
+    with pytest.raises(ValueError, match="read-only"):
+        coefficients[0, 0] = 0
     strength = pt.scalar("strength")
     log_mass = _conditional_log_mass(2, strength, 6.0, 0.5, 0.55)
     evaluate = pytensor.function([strength], [log_mass, pt.grad(log_mass, strength)], mode="JAX")

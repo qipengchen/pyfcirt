@@ -32,6 +32,8 @@ for counts, proportions, and plots.
 | [`model.prior_predictive()`](reference/generated/pyfcirt.prior_predictive.md) | Check which response patterns the priors imply before fitting. |
 | [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Fit the model and save posterior draws for the selected outputs. |
 
+Ranking models with a `reference_statements` option accept tuples, sets and frozensets. See the [measurement model reference](reference/measurement.md).
+
 ## Check sampling and model fit
 
 | API | Purpose |
@@ -70,6 +72,8 @@ likelihood is reused only for the posterior run that produced it.
 | [`model.reliability()`](reference/generated/pyfcirt.reliability.md) | Estimate score reliability from posterior trait scores and their uncertainty. |
 
 Analysis uses the prepared fixed values or the result tree's `fixed_parameters` group.
+Empty spike-and-slab DIF summaries retain their Bayes factor status and posterior inclusion probability columns.
+
 The [R DIF interface](reference/r_api.md) supports the same Bayes factor options.
 
 ## Score new respondents or simulate data
@@ -79,6 +83,8 @@ The [R DIF interface](reference/r_api.md) supports the same Bayes factor options
 | [`model.score()`](reference/generated/pyfcirt.score.md) | Estimate trait scores for new respondents using an existing calibration. |
 | [`model.score_model()`](reference/generated/pyfcirt.score_model.md) | Build a new-respondent scoring model for inspection or a chosen estimator. |
 | [`model.simulate()`](reference/generated/pyfcirt.simulate.md) | Generate responses using the current design and specified parameter source. |
+
+Posterior scoring retains reporting variables such as inferred DIF strengths. See [calibration uncertainty](reference/scoring.md#retain-calibration-uncertainty).
 
 ## Save and reuse results
 

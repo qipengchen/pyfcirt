@@ -12,7 +12,6 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 import xarray as xr
-from pymc.distributions.transforms import _default_transform
 from pymc.logprob.utils import replace_rvs_by_values
 from pymc.model.fgraph import clone_model
 from pytensor.graph.replace import graph_replace, vectorize_graph
@@ -21,6 +20,7 @@ from scipy.special import ndtr
 
 from pyfcirt.analysis.output import posterior_samples
 from pyfcirt.common.validation import validate_seed
+from pyfcirt.models.priors import default_transform
 
 
 def _paired_draws(model, posterior, names, inputs_only, shapes):
@@ -354,7 +354,7 @@ class PosteriorApproximation:
             rv = free[name]
             native = model.rvs_to_transforms[rv]
             if native is None and overrides.get(name) is None:
-                native = _default_transform(rv.owner.op, rv)
+                native = default_transform(rv)
             transform = resolved[name] = overrides.get(name, native)
             if transform is None and native is not None:
                 raise ValueError(f"{name}: a constrained native RV cannot disable its transform")

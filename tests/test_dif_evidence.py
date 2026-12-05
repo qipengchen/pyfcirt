@@ -120,6 +120,39 @@ def test_dif_shared_strength_and_fixed_override(law):
     assert np.all((np.array(vals) >= 1) & (np.array(vals) <= 3))
 
 
+def test_posterior_scoring_retains_reported_squared_dif_strength():
+    reference = _tirt("laplace")
+    native = reference.build()
+    raw_names = [rv.name for rv in native.free_RVs if rv.name.startswith("dif_strength_")]
+    names = set(reference._bindings.sampling_names()) | {rv.name for rv in native.free_RVs}
+    draws = pm.sample_prior_predictive(
+        model=native, var_names=sorted(names), draws=20, random_seed=31
+    )["prior"].to_dataset()
+    posterior = reference.prepared.annotate_coordinates(draws)
+    reference.attach_samples(
+        xr.DataTree.from_dict({"posterior": posterior}), assume_same_batch=True
+    )
+    approximation = reference.posterior_approximation(var_names=raw_names, method="mvn")
+    new = pd.DataFrame({"person_id": ["new"], "block_id": ["B3"], "response": [1]})
+    scored = reference.score_model(
+        new,
+        format="block_long",
+        person_data=pd.DataFrame({"person_id": ["new"], "site": ["B"]}),
+        calibration="posterior",
+        approximation=approximation,
+    )
+    graph = scored.build()
+    names = [raw.removesuffix("_squared_raw") for raw in raw_names]
+    assert len(names) == 2
+    assert set(names) <= set(scored._bindings.sampling_names())
+    values = pm.draw(
+        [graph[name] for name in (*raw_names, *names)],
+        draws=4,
+        random_seed=32,
+    )
+    assert_allclose(np.square(values[len(names) :]), values[: len(names)])
+
+
 def test_dif_evidence_validates_seed_and_scale_and_preserves_empty_columns(monkeypatch):
     model = _tirt("laplace")
     model.attach_samples(_prior_as_samples(model, draws=80))
@@ -193,7 +226,7 @@ def test_continuous_bayes_factor_matches_normal_marginal_likelihood():
         assert result[kind][1] == float(value)
 
 
-def test_spike_and_slab_native_prior_and_posterior_odds():
+def test_spike_and_slab_native_prior_and_posterior_odds(monkeypatch):
     model = _tirt("spike_and_slab", prior_options={"inclusion_prob": 0.25, "slab_sd": 0.4})
     native = model.build()
     assert sum(rv.name.endswith("_included") for rv in native.free_RVs) == 2
@@ -208,6 +241,11 @@ def test_spike_and_slab_native_prior_and_posterior_odds():
     assert_allclose(result.inclusion_probability, probability)
     assert_allclose(result.BF10, (probability / (1 - probability)) * 3)
     assert_allclose(result.BF10 * result.BF01, 1)
+
+    monkeypatch.setitem(model.prepared.__dict__, "person_effect_pools", {})
+    empty = model.dif_summary({"site": ("A", "B")}, bayes_factor=True)
+    assert empty.empty
+    assert empty.columns.equals(result.columns)
 
     edge = _spike_evidence(np.column_stack([np.zeros(80), np.r_[1, np.zeros(79)]]), 0.25)
     assert edge["bf_status"].tolist() == ["indicator_state_unobserved", "few_indicator_draws"]

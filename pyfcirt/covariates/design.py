@@ -12,7 +12,7 @@ import xarray as xr
 
 from pyfcirt.common.validation import align_rows, require_frame
 from pyfcirt.covariates.pairwise import group_basis
-from pyfcirt.covariates.specification import Regression, _formula_columns
+from pyfcirt.covariates.specification import Regression, formula_columns
 
 
 def _feature_rows(data, features, positions, identities, context):
@@ -233,7 +233,7 @@ def fit_design(
         raise TypeError("include_intercept must be a bool")
     formula = spec.formula.strip()
     columns = (spec.id,) if isinstance(spec.id, str) else spec.id
-    features = _formula_columns(formula) if feature_columns is None else feature_columns
+    features = formula_columns(formula) if feature_columns is None else feature_columns
     if set(features).intersection(columns):
         raise ValueError("Regression formula cannot include its ID columns")
     context = f"Regression {formula!r}"

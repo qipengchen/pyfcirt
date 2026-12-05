@@ -53,14 +53,14 @@ def test_prediction_coordinates_are_checked_before_store_or_return(
 ):
     from pyfcirt.analysis import prediction
 
-    native = prediction._native_forward
+    native = prediction.native_forward
     dim = supplied_model.prepared.batches[0].obs_dim
 
     def invalid_labels(*args, **kwargs):
         output = native(*args, **kwargs)
         return output.assign_coords({dim: [f"wrong-{index}" for index in range(output.sizes[dim])]})
 
-    monkeypatch.setattr(prediction, "_native_forward", invalid_labels)
+    monkeypatch.setattr(prediction, "native_forward", invalid_labels)
     with pytest.raises(ValueError, match=f"output coordinate '{dim}'"):
         fc.posterior_predictive(supplied_model, store=store, random_seed=47, progressbar=False)
     assert "posterior_predictive" not in supplied_model.idata
@@ -333,13 +333,13 @@ def test_native_partial_likelihood_retains_true_obs_labels_and_reuses_cached_bat
     np.testing.assert_array_equal(partial.obs_item_index, [0])
     from pyfcirt.analysis import prediction
 
-    evaluate = prediction._response_log_densities
+    evaluate = prediction.response_log_densities
 
     def rank_only(bindings, posterior, batches, *, progressbar):
         assert len(batches) == 1 and batches[0] is rank.batch
         return evaluate(bindings, posterior, batches, progressbar=progressbar)
 
-    monkeypatch.setattr(prediction, "_response_log_densities", rank_only)
+    monkeypatch.setattr(prediction, "response_log_densities", rank_only)
     full = fc.log_likelihood(model, store=False, progressbar=False)
     assert full.attrs["complete_observations"]
     assert rank.batch.log_likelihood_name in model._bindings.evaluation().model
@@ -419,9 +419,9 @@ def test_long_posterior_mean_keeps_structural_anchors_exact_for_new_person_scori
 
 
 def test_native_forward_final_theta_preserves_typed_person_coordinates(supplied_model):
-    from pyfcirt.analysis.prediction import _native_forward
+    from pyfcirt.analysis.prediction import native_forward
 
-    result = _native_forward(
+    result = native_forward(
         supplied_model._bindings,
         supplied_model.idata["posterior"].to_dataset(),
         ["theta"],
@@ -491,7 +491,7 @@ def test_balanced_selection_uses_unique_joint_labels_and_all_seed_words(backend)
 
 
 def test_final_point_validation_and_joint_draw_selection(supplied_model):
-    from pyfcirt.analysis.prediction import _native_forward
+    from pyfcirt.analysis.prediction import native_forward
 
     for draw in [3, ("supplied",), ("missing", 3)]:
         with pytest.raises((ValueError, KeyError), match="draw|chain|index|not all"):
@@ -511,12 +511,12 @@ def test_final_point_validation_and_joint_draw_selection(supplied_model):
         with pytest.raises(ValueError, match="final|Missing"):
             fc.parameter_point(supplied_model)
     supplied_model.idata["posterior"] = original
-    empty = _native_forward(supplied_model._bindings, original, [])
+    empty = native_forward(supplied_model._bindings, original, [])
     assert not empty.data_vars and empty.sizes == {"chain": 1, "draw": 2}
     with pytest.raises(ValueError, match="without sample"):
         supplied_model._bindings.evaluate_at([], original)
     with pytest.raises(ValueError, match="Missing required"):
-        _native_forward(
+        native_forward(
             supplied_model._bindings,
             original.drop_vars("theta"),
             ["theta"],
@@ -633,7 +633,7 @@ def test_parameter_point_reads_fixed_global_parameters_without_reconstructing_dr
 
 
 def test_fixed_graph_roots_cannot_be_overridden_by_extra_posterior_values(supplied_model):
-    from pyfcirt.analysis.prediction import _native_forward
+    from pyfcirt.analysis.prediction import native_forward
     from tests.helpers import mixed_inputs, supplied_posterior
 
     point = fc.parameter_point(supplied_model)
@@ -641,7 +641,7 @@ def test_fixed_graph_roots_cannot_be_overridden_by_extra_posterior_values(suppli
     supplied_posterior(fixed, point[["theta"]], inference_method="mcmc")
     expected = fc.posterior_predictive(fixed, random_seed=14, store=False, progressbar=False)
     posterior = fixed.idata["posterior"].to_dataset()
-    loading = _native_forward(
+    loading = native_forward(
         fixed._bindings,
         posterior.drop_vars("theta"),
         ["loading"],
@@ -724,14 +724,14 @@ def test_log_likelihood_reuses_shuffled_complete_batches(
     model.idata["log_likelihood"] = partial.to_dataset().assign_attrs(
         posterior_run_id=model.idata.attrs["posterior_run_id"]
     )
-    evaluate = prediction._response_log_densities
+    evaluate = prediction.response_log_densities
     requested = []
 
     def record(bindings, posterior, batches, *, progressbar):
         requested.extend(batches)
         return evaluate(bindings, posterior, batches, progressbar=progressbar)
 
-    monkeypatch.setattr(prediction, "_response_log_densities", record)
+    monkeypatch.setattr(prediction, "response_log_densities", record)
     result = fc.log_likelihood(model, store=False, progressbar=False)
     xr.testing.assert_identical(result, expected)
     assert len(requested) == (0 if complete_cache else 1)

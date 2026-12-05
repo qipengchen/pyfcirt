@@ -598,9 +598,9 @@ def test_shared_statement_statistics_are_computed_once_then_associated_with_bloc
     assert len(shared) == 2
     loading = next(layout for layout in layouts if layout.kind == "loading")
     position = np.flatnonzero(loading.entry_data.statement_index.values == 0)
-    from pyfcirt.analysis.summary import _select_posterior_draws
+    from pyfcirt.analysis.output import select_posterior_draws
 
-    selected = _select_posterior_draws(
+    selected = select_posterior_draws(
         model, ["loading"], {"block": ["7", "pair"], "statement": ["a"]}
     )
     xr.testing.assert_identical(
@@ -1963,7 +1963,7 @@ def test_regression_coef_canonical_kinds_follow_component_metadata(kind):
 def test_r_posterior_label_export_roundtrips_large_integers_and_literal_strings():
     from types import SimpleNamespace
 
-    from pyfcirt.analysis.summary import _draw_labels, _select_posterior_draws
+    from pyfcirt.analysis.output import draw_labels, select_posterior_draws
 
     prepared = mixed_model().prepared
     wide = 2**53 + 1
@@ -1975,10 +1975,10 @@ def test_r_posterior_label_export_roundtrips_large_integers_and_literal_strings(
         model = SimpleNamespace(
             prepared=prepared, idata=xr.DataTree.from_dict({"posterior": samples})
         )
-        selected = _select_posterior_draws(
+        selected = select_posterior_draws(
             model,
             ["theta"],
-            {"draw": [_draw_labels(samples.draw)[1]], "person": [_draw_labels(samples.person)[1]]},
+            {"draw": [draw_labels(samples.draw)[1]], "person": [draw_labels(samples.person)[1]]},
         )
         assert selected.theta.item() == 4
         assert selected.person.item() == people[1]

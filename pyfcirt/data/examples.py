@@ -21,7 +21,7 @@ from pyfcirt.data.design import (
     ResponseTable,
     UnitIntervalScale,
 )
-from pyfcirt.data.encoding import _model_declaration
+from pyfcirt.data.encoding import model_declaration
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -158,7 +158,7 @@ def _example_models(records, model):
     else:
         raise TypeError("Mixed-channel examples require a model mapping for 'fc' and 'items'")
     return {
-        channel: _model_declaration(value, channel=channel)
+        channel: model_declaration(value, channel=channel)
         for channel, value in declarations.items()
     }
 

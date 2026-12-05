@@ -142,6 +142,9 @@ measurement scales, and `significant_only` still filters by the interval rule.
 
 `prior_draws=4000` controls draws from the fitted coefficient priors and must
 be at least 40.
+An empty spike-and-slab summary requested with `bayes_factor=True` retains
+`bf_status` and `inclusion_probability` alongside the other Bayes factor columns.
+
 Supply a nonnegative integer `random_seed` to reproduce prior sampling. Both the prior and posterior
 draws use the same fitted encoder and contrast.
 When attaching posterior draws, rebuild the model with the DIF coefficient
