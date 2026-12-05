@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -70,6 +70,47 @@ def _prior_text(prior, *, details=False, multiplier=None):
     return f"{multiplier} * {text}" if multiplier and family != "Normal" else text
 
 
+class _LawKey(NamedTuple):
+    model: str
+    label: str
+    law: str
+    identity: object
+    is_fixed: bool
+
+
+class _LawPart(NamedTuple):
+    count: int
+    units: set[int]
+    shared: bool
+
+
+def _add_law(
+    laws,
+    block,
+    model,
+    selected,
+    law,
+    unit_membership,
+    unit_models,
+    *,
+    role=None,
+    is_fixed=False,
+    identity=None,
+):
+    kind = block.kind
+    if not len(selected) or (kind == "trait_correlation" and is_fixed):
+        return
+    memberships = [unit_membership.get((kind, entry), ()) for entry in selected]
+    units = {unit for members in memberships for unit in members}
+    applicable = model or ", ".join(dict.fromkeys(unit_models[unit] for unit in sorted(units)))
+    label = "R" if kind == "trait_correlation" else kind
+    if role is not None and block.orientation is not None:
+        label += f" ({role})"
+    shared = any(len(members) > 1 for members in memberships)
+    key = _LawKey(applicable, label, law, identity, is_fixed)
+    laws.setdefault(key, []).append(_LawPart(len(selected), units, shared))
+
+
 def _model_laws(prepared, fixed, active, *, details):
     """Describe declared laws for the canonical entries supplied by each binding."""
     population_ids = {block.binding_id for block in prepared.population.blocks}
@@ -128,41 +169,37 @@ def _model_laws(prepared, fixed, active, *, details):
                 known_population[kind] = values
             if (
                 kind == "covariance"
-                or supplied_covariance
-                and not block.fixed_for_scoring
-                or kind != "regression_coefficient"
-                and fully_fixed
-                and not details
+                or (supplied_covariance and not block.fixed_for_scoring)
+                or (kind != "regression_coefficient" and fully_fixed and not details)
             ):
                 continue
         model = "Population" if population else "Regression" if component == "regression" else None
 
-        def add(
-            selected, law, *, role=None, is_fixed=False, identity=None, block=block, model=model
-        ):
-            kind = block.kind
-            if not len(selected) or kind == "trait_correlation" and is_fixed:
-                return
-            memberships = [unit_membership.get((kind, entry), ()) for entry in selected]
-            units = {unit for members in memberships for unit in members}
-            applicable = model or ", ".join(
-                dict.fromkeys(unit_models[unit] for unit in sorted(units))
-            )
-            label = "R" if kind == "trait_correlation" else kind
-            if role is not None and block.orientation is not None:
-                label += f" ({role})"
-            shared = any(len(members) > 1 for members in memberships)
-            laws.setdefault((applicable, label, law, identity, is_fixed), []).append(
-                (len(selected), units, shared)
-            )
-
         known = entries[fixed_mask]
         if supplied and not details:
-            add(known, "supplied parameter values", is_fixed=True)
+            _add_law(
+                laws,
+                block,
+                model,
+                known,
+                "supplied parameter values",
+                unit_membership,
+                unit_models,
+                is_fixed=True,
+            )
         else:
             known_values = values.ravel()[known]
             for value in np.unique(known_values):
-                add(known[known_values == value], "fixed=" + _value_text(value), is_fixed=True)
+                _add_law(
+                    laws,
+                    block,
+                    model,
+                    known[known_values == value],
+                    "fixed=" + _value_text(value),
+                    unit_membership,
+                    unit_models,
+                    is_fixed=True,
+                )
         roles = prepared.parameter_layouts[kind].entry_data.prior_role.values[entries]
         for role in dict.fromkeys(roles[~fixed_mask]):
             if not role:
@@ -194,9 +231,14 @@ def _model_laws(prepared, fixed, active, *, details):
                 if block.bounds is not None:
                     lower_kind, _, upper = block.bounds
                     law = f"Truncated({law}, lower={lower_kind}, upper={upper})"
-            add(
+            _add_law(
+                laws,
+                block,
+                model,
                 entries[(roles == role) & ~fixed_mask],
                 law + ("; ordered" if block.ordered else ""),
+                unit_membership,
+                unit_models,
                 role=role,
                 identity=identity,
             )
@@ -229,7 +271,18 @@ def _population_text(population, known, regression, *, details):
 
 
 def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str:
-    """Render saved assumptions directly, without coefficient tables or posterior statistics."""
+    """Render the prepared model's measurement, population, and parameter laws.
+
+    Args:
+        data: Model or prepared inputs to describe.
+        details: Include measurement IDs, prior details, and parameter scopes.
+
+    Returns:
+        A multiline model description.
+
+    Raises:
+        TypeError: If data is neither a Model nor PreparedInputs.
+    """
 
     from pyfcirt.model import Model
 
@@ -255,6 +308,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
             f"{fc_statements:,} {'FC statements' if constant.sizes['item'] else 'statements'}"
         )
     lines = [("Models: " if mixed else "Model: ") + ", ".join(models), ", ".join(counts)]
+
     item_rows = arrays["obs_channel"].values == "items"
     pair_rows = (arrays["obs_pair"].values >= 0) & ~item_rows
     event_counts = [
@@ -265,6 +319,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
     lines.append(
         "Observations: " + ("; ".join(f"{n:,} {label}" for n, label in event_counts if n) or "0")
     )
+
     lines.append("Measurements:")
     groups = measurement_table(prepared).groupby(list(MEASUREMENT_GROUP), sort=False, dropna=False)
     for (channel, response_format, link, size, categories), group in groups:
@@ -276,7 +331,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         description += f", link={link}" if pd.notna(link) else ""
         description += (
             f", categories={categories}"
-            if isinstance(categories, tuple) or pd.notna(categories) and categories > 2
+            if isinstance(categories, tuple) or (pd.notna(categories) and categories > 2)
             else ""
         )
         multiplier = group.link_multiplier.iloc[0]
@@ -284,6 +339,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         lines.append("  " + (str(label) + ": " if label else "") + description)
         if details:
             lines.append("    IDs: " + repr(tuple(group.unit)))
+
     fixed = fixed_reference(prepared, data.idata if isinstance(data, Model) else None) or {}
     posterior_calibrated = isinstance(data, Model) and data._posterior_calibrated
     if posterior_calibrated:
@@ -299,19 +355,20 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
     population = prepared.population
     with PriorPreparation():
         laws, regressions, known = _model_laws(prepared, fixed, active, details=details)
+
     lines += _population_text(population, known, theta, details=details)
     if population.groups:
         groups = population.groups if details else len(population.groups)
         lines.append(f"  Groups: {groups!r}; reference={population.reference_group!r}")
     if theta is not None:
         lines.append(f"  theta ~ {theta.formula}")
-    for (model, label, law, _, is_fixed), parts in laws.items():
-        if model == "Population" and not is_fixed:
-            count = sum(count for count, _, _ in parts)
-            if label == "R":
+    for key, parts in laws.items():
+        if key.model == "Population" and not key.is_fixed:
+            count = sum(part.count for part in parts)
+            if key.label == "R":
                 shape = prepared.parameter_layouts["trait_correlation"].shape
                 count = " x ".join(map(str, shape))
-            lines.append(f"  {label} [{count}] ~ {law}")
+            lines.append(f"  {key.label} [{count}] ~ {key.law}")
     if details:
         lines.append(
             f"  parameterization={population.theta_parameterization}; "
@@ -326,6 +383,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
                     for key in ("center_predictors", "standardize", "coefficient_noncentered")
                 )
             )
+
     for plan, target, applicable, count, scale in regressions:
         heading = "DIF" if plan.person_effects else "Regression"
         lines.append(f"{heading}: {target} ~ {plan.formula}")
@@ -345,28 +403,30 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
                 lines.append(f"  Reference levels: {reference}")
     for (role, formula), anchors in prepared.dif_anchors.items():
         lines.append(f"DIF anchors ({role} ~ {formula}): {anchors!r}")
+
     sections = {}
-    law_counts = Counter((model, label, fixed) for model, label, _, _, fixed in laws)
-    for (model, label, law, _, is_fixed), parts in laws.items():
-        if model == "Population" and not is_fixed:
+    law_counts = Counter((key.model, key.label, key.is_fixed) for key in laws)
+    for key, parts in laws.items():
+        if key.model == "Population" and not key.is_fixed:
             continue
-        heading = "Constraints:" if is_fixed else "Priors:"
-        scopes = sorted(set().union(*(ids for _, ids, _ in parts)))
+        label, law = key.label, key.law
+        heading = "Constraints:" if key.is_fixed else "Priors:"
+        scopes = sorted(set().union(*(part.units for part in parts)))
         ids = tuple(np.asarray(unit_ids[i]).item() for i in scopes)
-        if ids and law_counts[model, label, is_fixed] > 1:
+        if ids and law_counts[key.model, label, key.is_fixed] > 1:
             law += f"; scope={ids!r}" if len(ids) <= 3 else f"; {len(ids)} blocks/items"
-        count = sum(count for count, _, _ in parts)
-        if is_fixed:
+        count = sum(part.count for part in parts)
+        if key.is_fixed:
             law += f" [{count} fixed]"
         else:
             label += f" [{count}]"
-        output = [f"    {label}{': ' if is_fixed else ' ~ '}{law}"]
+        output = [f"    {label}{': ' if key.is_fixed else ' ~ '}{law}"]
         if details:
             if ids:
                 output.append(f"      Blocks/items: {ids!r}")
-            if any(shared for _, _, shared in parts):
+            if any(part.shared for part in parts):
                 output.append("      Parameters shared across blocks/items")
-        sections.setdefault(heading, {}).setdefault(model, []).extend(output)
+        sections.setdefault(heading, {}).setdefault(key.model, []).extend(output)
     for heading in ("Priors:", "Constraints:"):
         if heading in sections:
             lines.append(

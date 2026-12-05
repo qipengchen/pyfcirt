@@ -465,8 +465,8 @@ def _regression_entry_metadata(constant, regression_plans):
 
 def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -> xr.Dataset:
     """Publish a fresh layout or replace affected kinds in an existing Dataset."""
-    previous = {record["kind"]: record for record in constant.attrs.get("parameters", ())}
-    update = changed is not None and bool(previous)
+    previous_records = {record["kind"]: record for record in constant.attrs.get("parameters", ())}
+    update = changed is not None and bool(previous_records)
     scopes = parameter_scopes(constant)
     grouped = defaultdict(list)
     for scope in scopes:
@@ -481,11 +481,11 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
         for scope, block in members
     }
     # Keep the previous catalogue for one block-at-a-time projection during rebuild.
-    prior = constant
+    previous = constant
     previous_ids, next_ids = _existing_parameter_ids(constant, (block for _, block in blocks))
     drop_dims = {
         dim
-        for kind, record in previous.items()
+        for kind, record in previous_records.items()
         if not update or kind in changed
         for dim in record["dims"]
         if dim.endswith("_id")
@@ -507,7 +507,7 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
         arrays = LayoutBuilder(coords={}, attrs=constant.attrs)
         arrays.update(constant.drop_dims(drop_dims) if drop_dims else constant)
         constant = arrays
-    records = dict(previous) if update else {}
+    records = dict(previous_records) if update else {}
     measurement_scopes = {
         scope["name"] for key in ("owners", "measurements") for scope in constant.attrs[key]
     }
@@ -526,16 +526,16 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
         chunks, ids, offset, ordered_start = [], [], 0, 0
         for scope, block in members:
             binding = block["binding_id"]
-            name = scope["name"]
-            block["point_parameter"] = name in measurement_scopes or (
-                (name == population_scope or scope.get("person_effects", False))
+            scope_name = scope["name"]
+            block["point_parameter"] = scope_name in measurement_scopes or (
+                (scope_name == population_scope or scope.get("person_effects", False))
                 and block["fixed_for_scoring"]
             )
-            values = block_constraint(prior, block).ravel()
+            values = block_constraint(previous, block).ravel()
             shape, axes = tuple(block["shape"]), tuple(block["dims"])
             local_source = np.full(len(values), "", dtype="U32")
             local_source[constant[block["fixed_flat"]].values] = block_constraint(
-                prior, block, source=True
+                previous, block, source=True
             )
             active = local_source != "inactive"
             positions = np.flatnonzero(active)
@@ -564,8 +564,8 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
                 "shared": shared,
                 "prior_role": roles[positions].astype(str),
                 **{
-                    name: block[name]
-                    for name in (
+                    field: block[field]
+                    for field in (
                         "component",
                         "fixed_for_scoring",
                         "summary_default",
@@ -612,12 +612,12 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
             if block["key"] == "population_mean":
                 chunk.update(term="Intercept", target_kind="theta", scale="trait")
             if regression := regression_entries.get(binding):
-                reg_index, order, terms, labels = regression
+                reg_index, order, terms, pool_labels = regression
                 residual = kind == "regression_sd"
                 pool, term = (
                     (positions, -1) if residual else np.divmod(order[positions], len(terms))
                 )
-                target, scale, traits = (labels_by_pool[pool] for labels_by_pool in labels)
+                target, scale, traits = (labels[pool] for labels in pool_labels)
                 chunk.update(
                     regression_index=reg_index,
                     pool_index=pool,
@@ -649,12 +649,14 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
             chunks.append({key: np.broadcast_to(value, (count,)) for key, value in chunk.items()})
             if not native:
                 old = previous_ids.get(binding)
-                labels = old[positions] if old is not None else np.full(count, -1, dtype=np.int64)
-                missing = labels < 0
+                entry_ids = (
+                    old[positions] if old is not None else np.full(count, -1, dtype=np.int64)
+                )
+                missing = entry_ids < 0
                 start = next_ids.get(kind, 0)
                 next_ids[kind] = stop = start + int(missing.sum())
-                labels[missing] = np.arange(start, stop, dtype=np.int64)
-                ids.append(labels)
+                entry_ids[missing] = np.arange(start, stop, dtype=np.int64)
+                ids.append(entry_ids)
             local_map = np.full(len(values), -1, dtype=np.int64)
             local_map[positions] = np.arange(offset, offset + count)
             offset += count
@@ -695,7 +697,7 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
     if measurement_uses:
         uses.extend(_measurement_parameter_uses(constant, bindings, rebuilt))
     uses.extend(_regression_parameter_uses(constant, regression_plans))
-    _publish_parameter_uses(constant, prior, uses, retained, measurement_uses=measurement_uses)
+    _publish_parameter_uses(constant, previous, uses, retained, measurement_uses=measurement_uses)
     constant.attrs["parameters"] = [records[kind] for kind in grouped]
     return constant.build()
 

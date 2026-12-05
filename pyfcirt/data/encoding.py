@@ -934,6 +934,7 @@ def _response_values(rows, unit, *, label, reverse):
         positions = np.flatnonzero(pd.notna(raw))
         values = raw[positions]
         if continuous:
+            # Reuse normalize's format errors for invalid values in the vectorized path.
             if values.dtype.kind in "OU" and any(isinstance(value, str) for value in values):
                 bad = next(i for i in positions if isinstance(raw[i], str))
                 normalize(raw[bad], bad)
@@ -1847,7 +1848,7 @@ def observed_response_view(prepared, unit, representation, encoding):
         rows = pd.DataFrame({"person": constant.person.values[batch.person], "code": batch.y})
         events, pairs = batch.events, batch.projected_pairs
         support = events.labels
-        if events.orders is None or representation == "categories" and pairs is None:
+        if events.orders is None or (representation == "categories" and pairs is None):
             rows["category"] = rows.code.map(dict(enumerate(support)))
             rows["pair"] = None
             if (

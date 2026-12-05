@@ -104,6 +104,7 @@ def _aggregate_pearson(log_terms, group_index, n_groups):
     count = jnp.bincount(group_index, length=n_groups)
     indicator = replicated >= observed
     high, low = jnp.maximum(replicated, observed), jnp.minimum(replicated, observed)
+    # Use exp(a) - exp(b) = exp(a) * -expm1(b - a) to avoid cancellation for nearby logs.
     difference = jnp.sign(replicated - observed) * jnp.exp(high + jnp.log(-jnp.expm1(low - high)))
     difference = jnp.where(observed == replicated, 0.0, difference)
     raw_observed, raw_replicated = jnp.exp(observed), jnp.exp(replicated)
@@ -199,8 +200,28 @@ def chi_ppp(
 ) -> xr.Dataset:
     """Compute a Pearson posterior predictive p-value at matched MCMC states.
 
-    Observed and replicated discrepancies use the same categorical probability
-    vector. This is a Bayesian model check, not a classical chi-square test.
+    This Bayesian model check uses the same categorical probability vector for
+    the observed and replicated discrepancies at each state.
+
+    Args:
+        model: Model with observed responses and MCMC posterior draws.
+        predictions: Optional DataTree of matched posterior predictive responses.
+        blocks: Forced-choice block IDs to check.
+        items: Item IDs to check.
+        groupby: Aggregate overall or by person, block, item, measurement, or pair.
+        draws: Number of posterior states to select when sampling fresh responses.
+        random_seed: Seed for state selection and fresh response sampling.
+        save_discrepancy: Store event-level log discrepancies when store is true.
+        store: Attach the check to the model results.
+        progressbar: Show progress during native response evaluation.
+
+    Returns:
+        A dataset of predictive p-values, discrepancies, and observation counts.
+
+    Raises:
+        TypeError: If predictions or storage flags have invalid types.
+        ValueError: If observations, grouping, or matched posterior states are invalid.
+        NotImplementedError: If selected responses are Beta or posterior draws are not MCMC.
     """
     from pyfcirt.data.coordinates import select_units
 
@@ -382,7 +403,20 @@ def _cached_residual_inputs(model, posterior, expected):
 
 
 def residuals(model, *, progressbar=True) -> xr.Dataset:
-    """Return observed-minus-expected response residuals at actual posterior states."""
+    """Compute observed-minus-expected response residuals at posterior states.
+
+    Args:
+        model: Model with observed responses and MCMC posterior draws.
+        progressbar: Show progress during native response evaluation.
+
+    Returns:
+        A dataset of per-batch residuals over chains, draws, and observations, with
+        category-wise indicator residuals for unordered support.
+
+    Raises:
+        ValueError: If observed responses or usable posterior samples are missing.
+        NotImplementedError: If the posterior was obtained by a method other than MCMC.
+    """
     posterior = posterior_samples(model.idata, mcmc=True)
     prepared = model.prepared
     if any(batch.y is None for batch in prepared.batches):

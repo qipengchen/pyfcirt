@@ -149,11 +149,27 @@ def information_reliability(
 ) -> xr.Dataset:
     """Approximate fixed-calibration reliability from full Fisher matrices.
 
-    This experimental coefficient is not exact posterior reliability. All
-    respondents must share an answered form and a zero-mean normal population;
-    individual nuisance effects and composite rank comparisons are unsupported.
-    Population integration reuses the measurement kernels, not a scoring solver.
-    ``chunk_size`` bounds Fisher batches and the population integration grid batches.
+    This experimental calculation uses one answered form and a zero-mean normal
+    population shared by all respondents. Integration reuses the measurement kernels.
+
+    Args:
+        model: Model with MCMC posterior draws.
+        draw: Optional (chain label, draw label) pair. Defaults to the posterior mean.
+        points: Initial number of Sobol points per scramble, a power of two.
+        refine_points: Larger power-of-two point count for refinement.
+        scrambles: Number of independent Sobol scrambles, at least two.
+        random_seed: Nonnegative integer seed for the scrambles.
+        chunk_size: Maximum batch size for Fisher evaluation and population integration.
+
+    Returns:
+        A dataset with empirical and marginal reliability by trait and integration diagnostics.
+
+    Raises:
+        TypeError: If scrambles or chunk_size is not an integer.
+        ValueError: If settings, posterior samples, or answered forms are invalid.
+        NotImplementedError: If the posterior or model structure is unsupported, including
+            covariate populations, multiple groups, individual effects, and composite ranks.
+        ArithmeticError: If the computed information covariance has invalid variances.
     """
     from jax.scipy.special import ndtri
     from scipy.stats import qmc

@@ -299,7 +299,26 @@ class PosteriorApproximation:
         random_seed=None,
         transforms=None,
     ):
-        """Fit selected native RVs. A mapping groups joint coordinates by parameter kind."""
+        """Fit densities to selected native RVs in unconstrained coordinates.
+
+        Args:
+            idata: DataTree containing posterior draws with chain and draw labels.
+            model: Native PyMC model that defines the selected free RVs.
+            var_names: Free RV names, or a mapping from parameter kinds to sequences
+                of names to fit jointly.
+            method: Density method, one of "mvn", "gmm", "auto", or "mean_field".
+            components: Candidate Gaussian mixture component counts.
+            random_seed: Optional seed for fitting and model selection.
+            transforms: Optional mapping from selected RV names to transform overrides.
+
+        Returns:
+            A fitted posterior approximation with per-kind density diagnostics.
+
+        Raises:
+            TypeError: If idata, grouped names, or component counts have invalid types.
+            ValueError: If options, selected RVs, transforms, or posterior draws are unsuitable.
+            ImportError: If the posterior density fitting dependencies are unavailable.
+        """
         return cls._from_native(
             posterior_samples(idata),
             model=model,

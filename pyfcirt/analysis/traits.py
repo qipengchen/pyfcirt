@@ -70,6 +70,21 @@ def trait_summary(
     The reference distribution is the current person's frozen group and covariate
     distribution. Posterior transformations precede native ArviZ statistics.
     Sample coordinates select original posterior labels before transformation.
+
+    Args:
+        data: Model supplying the current people and prepared population.
+        idata: Optional sample DataTree compatible with the model.
+        by_group: Compute separate marginal moments for each prepared population group.
+        ci_prob: Credible interval probability.
+        ci_kind: Interval type, either highest density ("hdi") or equal-tailed ("eti").
+        **summary_kwargs: ArviZ options such as variable and coordinate selection.
+
+    Returns:
+        A labelled dataset of trait means, standard deviations, and correlations.
+
+    Raises:
+        TypeError: If data is not a Model, by_group is not boolean, or options have invalid types.
+        ValueError: If a requested population is empty or samples or summary settings are invalid.
     """
     import jax
     import jax.numpy as jnp

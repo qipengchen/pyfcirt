@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import replace
 from math import isfinite, sqrt
 from numbers import Real
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 import pandas as pd
@@ -47,7 +47,53 @@ from pyfcirt.models.specification import (
 )
 
 if TYPE_CHECKING:
+    from pytensor.tensor.variable import TensorVariable
+    from xarray import Dataset
+
     from pyfcirt.data.prepare import PreparedInputs
+    from pyfcirt.models.specification import MeasurementSpec
+
+
+class _SelectedRole(NamedTuple):
+    scope: dict | None
+    owner: dict | None
+    layout: dict | None
+    role: str
+
+
+class _RegressionTarget(NamedTuple):
+    layout: dict
+    role: str
+    positions: np.ndarray | None
+    rows: np.ndarray
+    pools: np.ndarray
+    conditional: dict
+
+
+class _ItemTargets(NamedTuple):
+    entities: list[tuple]
+    defaults: list[tuple[MeasurementSpec, str]]
+    targets: list[_RegressionTarget]
+    pool_rows: list[set[int]]
+    labels: list[tuple[str, str, int]]
+    anchors: tuple[tuple[int, str, tuple], ...]
+
+
+class _MeasurementRegressionDesign(NamedTuple):
+    spec: Regression
+    design: Dataset
+    defaults: list[tuple[MeasurementSpec, str]]
+    targets: list[_RegressionTarget]
+    labels: list[tuple[str, str, int]]
+
+
+class _PersonEffectDesign(NamedTuple):
+    design: Dataset
+    defaults: list[tuple[MeasurementSpec, str]]
+    targets: list[_RegressionTarget]
+    labels: list[tuple[str, str, int]]
+    joint_prior: TensorVariable | None
+    anchors: tuple[tuple[int, str, tuple], ...]
 
 
 def _measurement_scopes(constant):
@@ -132,7 +178,7 @@ def _active_updates(constant, declarations, *, regression=False, person_effects=
         for scope, owner in _measurement_scopes(constant):
             scopes[owner["channel"]].append((scope, owner))
 
-    resolved = {"theta": [(None, None, None, "theta")]} if regression else {}
+    resolved = {"theta": [_SelectedRole(None, None, None, "theta")]} if regression else {}
     for target, _ in declarations:
         if target == "theta":
             if not regression:
@@ -166,7 +212,7 @@ def _active_updates(constant, declarations, *, regression=False, person_effects=
                     )
                 ):
                     raise problem
-                entries.extend((scope, owner, layout, str(role)) for role in roles)
+                entries.extend(_SelectedRole(scope, owner, layout, str(role)) for role in roles)
         if not entries:
             raise ValueError(f"Parameter target {target!r} has no applicable free parameters")
         resolved[target] = entries
@@ -175,9 +221,8 @@ def _active_updates(constant, declarations, *, regression=False, person_effects=
     for target, declaration in reversed(declarations):
         selected = []
         for entry in resolved[target]:
-            layout, role = entry[2:]
-            binding_id = -1 if layout is None else layout["binding_id"]
-            binding_role = (binding_id, role)
+            binding_id = -1 if entry.layout is None else entry.layout["binding_id"]
+            binding_role = (binding_id, entry.role)
             if person_effects:
                 binding_role += (declaration.formula.strip(),)
             if binding_role not in claimed:
@@ -297,12 +342,14 @@ def _item_targets(constant, selected, key, *, person_effects=False, shared=False
             pool = pools[signature]
             rows[index], indices[index] = row, pool
             pool_rows[pool].add(row)
-        targets.append((layout, role, positions, rows, indices, conditional))
+        targets.append(_RegressionTarget(layout, role, positions, rows, indices, conditional))
     if missing := [value for key, value in requested.items() if key not in anchored]:
         raise ValueError(f"DIF anchors do not match free targets: {missing!r}")
     if not targets:
         raise ValueError("DIF anchors leave no free targets for the declared parameter")
-    return list(entities), defaults, targets, pool_rows, labels, tuple(anchors_by_target)
+    return _ItemTargets(
+        list(entities), defaults, targets, pool_rows, labels, tuple(anchors_by_target)
+    )
 
 
 def _rank_check(matrix, label):
@@ -660,7 +707,7 @@ def _theta_design(constant, spec, feature_columns, *, aligned_rows=None):
     )
     target = dict(binding_id=-1, kind="theta", dims=["person", "trait"], ordered=False)
     defaults = [(population["specification"], "population_mean")] * pool_count
-    return design, defaults, [(target, "theta", None, rows, pools, conditional)]
+    return design, defaults, [_RegressionTarget(target, "theta", None, rows, pools, conditional)]
 
 
 def _copy_parameter_groups(state):
@@ -804,7 +851,8 @@ def _prune_regressions(result, constant, replaced):
 
 def _remove_ordinary(selected):
     changed = set()
-    for scope, _, layout, role in selected:
+    for entry in selected:
+        scope, layout, role = entry.scope, entry.layout, entry.role
         if scope is not None:
             scope["specification"] = replace(
                 scope["specification"],
@@ -825,23 +873,23 @@ def _remove_ordinary(selected):
 
 def _measurement_regression_design(constant, target, spec, selected, feature_columns):
     """Align target entities and fit one common design before constructing prior pools."""
-    key = selected[0][2]["key"]
-    entities, defaults, targets, pool_rows, labels, _ = _item_targets(constant, selected, key)
+    key = selected[0].layout["key"]
+    items = _item_targets(constant, selected, key)
     columns = (spec.id,) if isinstance(spec.id, str) else spec.id
     if key == "cutpoints":
-        spec = _canonical_pairs(spec, entities)
+        spec = _canonical_pairs(spec, items.entities)
     elif len(columns) != 1:
         raise ValueError("Statement/item regression requires one ID column")
     frame = pd.DataFrame(
         {
-            column: pd.Series([entity[j] for entity in entities], dtype=object)
+            column: pd.Series([entity[j] for entity in items.entities], dtype=object)
             for j, column in enumerate(columns)
         }
     )
     design = fit_design(spec, frame, feature_columns=feature_columns)
-    for pool, rows in enumerate(pool_rows):
+    for pool, rows in enumerate(items.pool_rows):
         _rank_check(design.X.values[sorted(rows)], f"{target!r}, pool {pool}")
-    return spec, design, defaults, targets, labels
+    return _MeasurementRegressionDesign(spec, design, items.defaults, items.targets, items.labels)
 
 
 def prepare_regressions(
@@ -939,7 +987,7 @@ def _check_person_effect_designs(constant, groups, changed):
 
 def _person_effect_design(constant, spec, selected, features, aligned_rows, options, overrides):
     """Prepare one respondent encoder and the coefficient law for its target pools."""
-    target = selected[0][2]["key"]
+    target = selected[0].layout["key"]
     population = constant.attrs["population"]["recipe"]
     design = _person_design(
         spec,
@@ -971,7 +1019,7 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
         settings = {key: value for key, value in pairwise.items() if key != "strength_prior"}
         settings.setdefault("strength", reference)
         joint_prior = PairwiseL1.dist(group_count, **settings)
-    _, defaults, targets, _, labels, anchors = _item_targets(
+    items = _item_targets(
         constant,
         selected,
         target,
@@ -979,7 +1027,7 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
         shared=options.get("shared", False),
         anchors=options.get("anchors", ()),
     )
-    if defaults and options.get("learn_strength"):
+    if items.defaults and options.get("learn_strength"):
         prior = options["strength_prior"]
         squared = prior is None
         upper = None
@@ -1003,7 +1051,9 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
         if upper is not None:
             truncated_normalizer(group_count, upper, pairwise["cutoff"], pairwise["base_sd"])
         design.attrs["dif_strength"] = DifStrengthSpec(prior=prior, squared=squared, upper=upper)
-    return design, defaults, targets, labels, joint_prior, anchors
+    return _PersonEffectDesign(
+        design, items.defaults, items.targets, items.labels, joint_prior, items.anchors
+    )
 
 
 def bind_regressions(
@@ -1053,7 +1103,7 @@ def bind_regressions(
             constant = constant.drop_dims("theta_predictor")
             constant.attrs["population"]["recipe"]["regression"] = name
         elif person_effects:
-            design, defaults, targets, labels, joint_prior, anchors = _person_effect_design(
+            effect = _person_effect_design(
                 constant,
                 spec,
                 selected,
@@ -1062,9 +1112,17 @@ def bind_regressions(
                 options,
                 overrides,
             )
+            design, defaults, targets = effect.design, effect.defaults, effect.targets
+            labels, joint_prior, anchors = effect.labels, effect.joint_prior, effect.anchors
         else:
-            spec, design, defaults, targets, labels = _measurement_regression_design(
+            measurement = _measurement_regression_design(
                 constant, target, spec, selected, feature_columns
+            )
+            spec, design = measurement.spec, measurement.design
+            defaults, targets, labels = (
+                measurement.defaults,
+                measurement.targets,
+                measurement.labels,
             )
             changed_kinds.update(_remove_ordinary(selected))
         layouts, positions = _coefficient_layout(
@@ -1133,7 +1191,8 @@ def prepare_priors(prepared: PreparedInputs, priors):
     changed_kinds = set(REGRESSION_KINDS) if pruned else set()
     pending = {}
     for _, prior, selected in active:
-        for scope, _, layout, role in selected:
+        for selection in selected:
+            scope, layout, role = selection.scope, selection.layout, selection.role
             entry = pending.setdefault(scope["name"], dict(scope=scope, blocks={}, priors={}))
             entry["priors"][role] = prior
             item = entry["blocks"].setdefault(layout["binding_id"], (layout, set()))

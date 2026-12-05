@@ -205,6 +205,7 @@ class TIRTRankDistribution(pm.Distribution):
         size = orders.shape[-1]
         positions = np.arange(size - 1)
         eye = np.eye(size)[orders]
+        # Transitivity makes adjacent comparisons sufficient to establish a total order.
         if masks[:, positions + 1, positions].all():
             return eye[:, 1:] - eye[:, :-1], None
         return eye[:, 1:] - eye[:, :1], masks
@@ -360,6 +361,7 @@ class _PartialOrderDifferences(Transform):
 
     def forward(self, value, *inputs):
         slack = self._slack(pt.specify_shape(value, self.shape), self.mask)
+        # Use 1 on unconstrained coordinates so autodiff never sees an invalid log there.
         return pt.where(self.constrained, pt.log(pt.where(self.constrained, slack, 1)), value)
 
     def log_jac_det(self, value, *inputs):

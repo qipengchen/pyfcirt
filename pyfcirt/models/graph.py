@@ -143,41 +143,41 @@ class ParameterFactory:
             shape=shape,
         )
 
-    def _free_draws(self, layout, regressions):
+    def _free_draws(self, block, regressions):
         """Yield native free draws in each prepared prior group."""
-        multiple = layout.prior_role_index is not None
+        multiple = block.prior_role_index is not None
         strength, upper = None, None
-        if (spec := self._dif_strengths.get(layout.binding_id)) is not None:
+        if (spec := self._dif_strengths.get(block.binding_id)) is not None:
             upper = spec.upper
-            name = f"dif_strength_{layout.binding_id}"
+            name = f"dif_strength_{block.binding_id}"
             strength = bind_prior(
                 spec.prior, name=f"{name}_squared_raw" if spec.squared else name, shape=()
             )
             if spec.squared:
                 strength = pm.Deterministic(name, pt.sqrt(strength))
             self.reported.add(name)
-        for role, positions in layout.prior_groups:
-            binding = None if regressions is None else regressions.get((layout.binding_id, role))
+        for role, positions in block.prior_groups:
+            binding = None if regressions is None else regressions.get((block.binding_id, role))
             if binding is not None:
                 yield (
                     positions,
-                    self.regression(layout, role=role, size=len(positions), binding=binding),
+                    self.regression(block, role=role, size=len(positions), binding=binding),
                 )
                 continue
-            name = f"_parameter_{layout.binding_id}{'_' + role if multiple else ''}"
-            declaration = layout.priors[role]
-            shape = layout.prior_shapes[role]
+            name = f"_parameter_{block.binding_id}{'_' + role if multiple else ''}"
+            declaration = block.priors[role]
+            shape = block.prior_shapes[role]
             if strength is not None:
                 draw = bind_dif_coefficient(
                     declaration, name=f"{name}_raw", shape=shape, strength=strength, upper=upper
                 )
-            elif layout.ordered:
+            elif block.ordered:
                 draw = self.ordered(
-                    f"{name}_raw", declaration, rows=shape[0], count=layout.shape[-1]
+                    f"{name}_raw", declaration, rows=shape[0], count=block.shape[-1]
                 )
             else:
-                noncentered = layout.noncentered and role not in layout.centered_roles
-                if layout.noncentered:
+                noncentered = block.noncentered and role not in block.centered_roles
+                if block.noncentered:
                     mode = "noncentered" if noncentered else "centered"
                     name = f"{name}_{mode}"
                 name = f"{name}_raw"
@@ -197,12 +197,12 @@ class ParameterFactory:
             yield positions, draw
 
     @classmethod
-    def regression(cls, layout, *, role, size, binding):
+    def regression(cls, block, *, role, size, binding):
         """Bind the prepared conditional inputs to their native distribution."""
-        name = f"_parameter_{layout.binding_id}_{role}_raw"
+        name = f"_parameter_{block.binding_id}_{role}_raw"
         mean, scale = binding.mean, binding.scale
-        if layout.ordered:
-            count = layout.shape[-1]
+        if block.ordered:
+            count = block.shape[-1]
             return cls.ordered(
                 name, pm.Normal.dist(mu=mean, sigma=scale), rows=size // count, count=count
             )
@@ -407,7 +407,7 @@ def response_rv(
         return distribution
     return ResponseBinding(
         batch=batch,
-        parameters=arguments[1:],
+        parameters=arguments[1:],  # Information supplies ability (theta), the first kernel input.
         kernel=partial(response_kernel, **options),
         distribution=register_response(batch, distribution),
         smooth=smooth,
