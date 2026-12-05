@@ -41,10 +41,14 @@ save_results(m, path)
 \item{component}{Measurement or regression coefficients.}
 \item{ci_prob,ci_kind}{Credible interval probability and interval type.}
 \item{var_names,variables}{Names of canonical parameters.}
-\item{coords}{For \code{as_draws()}, a named list of dimension or entity labels.
-Use block, statement, pair, item or trait labels. Pair labels match
-\code{coef()} display, for example \code{"S1 > S2"}. Fields combine by
-intersection and variables without matches are omitted.}
+\item{coords}{A named list of coordinate labels. For \code{coef()}, select
+dimension labels or auxiliary coordinate values. Use \code{blocks} and
+\code{items} to select original design IDs. For \code{plot_ppp()}, select
+labels from the grouping coordinate in the saved check. For \code{as_draws()},
+select dimension or entity labels such as block, statement, pair, item or trait.
+Pair labels match \code{coef()} display, for example \code{"S1 > S2"}.
+Fields in the draw selector combine by intersection and variables without
+matches are omitted.}
 \item{kind}{Type of coefficient summary.}
 \item{digits}{Digits shown by the print method.}
 \item{...}{Additional summary options passed to Python.}
@@ -80,6 +84,12 @@ a character vector of targets or a named list of target options.
 \code{m$available_covariate_targets()} and \code{m$dif_summary()} return
 data frames with target or contrast labels.
 
+For one eligible two-group TIRT contrast, set \code{bayes_factor = TRUE}
+in \code{m$dif_summary()} to request per-parameter Bayes factors for the
+zero-effect hypothesis. For continuous priors, \code{prior_draws} sets the
+number of prior samples (default \code{4000L}) and \code{random_seed} sets
+an optional nonnegative integer seed (default \code{NULL}).
+
 Obtain predictive draws with \code{m$prior_predictive()} and
 \code{m$posterior_predictive()}. The fitted model also provides
 \code{m$chi_ppp()}, \code{m$residuals()}, \code{m$information()},
@@ -93,4 +103,16 @@ vector for mixed tests, with channels \code{fc} and \code{items}.
 \code{m$simulate()} returns a separate unfitted model with simulated responses.
 Rebuild the matching prepared model before using \code{m$attach_samples()}
 to restore saved draws.
+}
+\examples{
+\dontrun{
+example <- load_example("tirt_study", model = "TIRT")
+m <- model()
+m$add_fc(example$design, example$responses, format = example$format,
+         model = "TIRT", response_format = example$response_format)
+m$prepare()
+m$fit(random_seed = 42L)
+coef(m, blocks = "B1", kind = "stats")
+plot_ppp(m$chi_ppp(blocks = "B1", random_seed = 43L))
+}
 }

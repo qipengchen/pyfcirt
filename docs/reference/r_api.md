@@ -141,8 +141,6 @@ as_draws(m, variables = NULL, coords = list(), chain = NULL, draw = NULL)
   `component = "regression"` for regression coefficients or
   `ci_kind = "eti"` for equal-tailed intervals. `digits` controls printing.
   `trait_summary()` returns a named list of population trait summaries.
-- `as_draws()` selects samples through Python's `analysis.output.select_posterior_draws`
-  and transfers coordinate labels through `analysis.output.draw_labels`.
 - `as_draws()` returns a `posterior::draws_array` with dimensions
   iteration × chain × variable. `coords` accepts dimension labels and
   `block`, `statement`, `pair`, `item`, or `trait` labels. Use the pair
@@ -157,7 +155,7 @@ as_draws(m, variables = NULL, coords = list(), chain = NULL, draw = NULL)
   numeric range are stored as `integer:` labels in coordinate metadata. Reuse
   those labels in selectors for the original integer coordinate.
 
-For the 90-person calibration in the R Quick start:
+For the 90-person calibration in the [TIRT in R tutorial](../tutorials/tirt_r.ipynb):
 
 ```r
 m$data_coverage()$n_persons

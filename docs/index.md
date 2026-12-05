@@ -38,7 +38,8 @@ Look up function signatures, arguments and returned objects.
 
 ::::
 
-Browse the [datasets](datasets.md) for study data and simulated responses.
+Browse [Models](models/index.md) for measurement laws and
+[Datasets](datasets.md) for study data and simulated responses.
 
 ```{toctree}
 :maxdepth: 2
@@ -47,4 +48,6 @@ Browse the [datasets](datasets.md) for study data and simulated responses.
 guide/getting_started
 examples
 api
+Models <models/index>
+Datasets <datasets>
 ```

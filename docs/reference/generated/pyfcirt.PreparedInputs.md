@@ -1,33 +1,22 @@
 # PreparedInputs
 
 ```{eval-rst}
-.. autoclass:: pyfcirt.PreparedInputs
+.. autoclass:: pyfcirt.PreparedInputs(data)
 ```
 
 Read the prepared identities and arrays shared by construction and analysis.
 
-## Parameters
+Use [PreparedInputs.from_inputs()](pyfcirt.PreparedInputs.from_inputs.md) to
+prepare design and response declarations, or access `model.prepared` after
+preparing a model. The `data` argument is an already prepared `xarray.DataTree`.
 
+## Accessors
 
-`data` : xarray.DataTree
-: Validated prepared input tree. Use `PreparedInputs.from_inputs()` to create
-  it from design and response declarations.
-
-`_response_projection` : mapping or None
-: Internal cache input. The public preparation method supplies it when needed.
-
-
-## Returns
-
-PreparedInputs
-: Read-only runtime inputs consumed by `Model`. Key accessors are:
-
-  - `coords`: dimension names and labels such as `person`, `item` and `trait`.
-  - `constant_data`: design, parameter identities and observation catalogue.
-  - `observed_data`: recorded answers and administration state.
-  - `parameter_layouts`: final parameter-entry layouts by parameter kind.
-  - `output_coords`: extra identity coordinates for parameter and observation axes.
-
+- `coords` gives dimension names and labels such as `person`, `item` and `trait`.
+- `constant_data` gives the design, parameter identities and observation catalogue.
+- `observed_data` gives recorded answers and administration state.
+- `parameter_layouts` gives read-only access to final parameter-entry layouts by kind.
+- `output_coords` gives auxiliary identity coordinates for parameter and observation axes.
 
 ## Notes
 

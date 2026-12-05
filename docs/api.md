@@ -13,6 +13,7 @@ For R, see the [R API reference](reference/r_api.md).
 | [`model.add_fc()`](reference/generated/pyfcirt.Model.md#add-a-forced-choice-response-table) | Register a forced-choice design and its responses. |
 | [`model.add_items()`](reference/generated/pyfcirt.Model.md#add-an-individual-item-response-table) | Register a design and responses for binary or rating items. |
 | [`model.prepare()`](reference/generated/pyfcirt.Model.md#prepare-data) | Validate the design and responses and prepare the model for fitting. |
+| [`model.prepared`](reference/generated/pyfcirt.PreparedInputs.md) | Access the read-only prepared inputs, including parameter layouts and observation coordinates. |
 | [`model.data_coverage()`](reference/generated/pyfcirt.data_coverage.md) | Check numbers of respondents, administered units, answers, and missing responses. |
 | [`model.response_data()`](reference/generated/pyfcirt.response_data.md) | Inspect observed response records. |
 
@@ -67,9 +68,11 @@ likelihood is reused only for the posterior run that produced it.
 | [`model.dif_summary()`](reference/dif.md#summarize-dif) | Summarize posterior DIF contrasts between respondent profiles and optionally report per-parameter Bayes factors for a two-group TIRT contrast (experimental). |
 | [`model.trait_summary()`](reference/generated/pyfcirt.trait_summary.md) | Summarize population trait means, standard deviations, and correlations. |
 | [`model.idata.posterior["theta"]`](reference/results.md#inspect-or-export-results) | Access the posterior draws for each respondent's trait scores. |
+| [`model.parameter_point()`](reference/generated/pyfcirt.parameter_point.md) | Extract posterior means or one joint draw as labelled final parameter values. |
 | [`fc.plot_ridge()`](reference/generated/pyfcirt.plot_ridge.md) | Plot the posterior distributions of selected trait scores. |
 | [`model.information()`](reference/generated/pyfcirt.information.md) | Evaluate how much measurement information the responses provide at a trait level. |
 | [`model.reliability()`](reference/generated/pyfcirt.reliability.md) | Estimate score reliability from posterior trait scores and their uncertainty. |
+| [`model.information_reliability()`](reference/generated/pyfcirt.information_reliability.md) | Approximate score reliability from Fisher information and the population covariance. |
 
 Analysis uses the prepared fixed values or the result tree's `fixed_parameters` group.
 Empty spike-and-slab DIF summaries retain their Bayes factor status and posterior inclusion probability columns.
@@ -82,6 +85,8 @@ The [R DIF interface](reference/r_api.md) supports the same Bayes factor options
 | --- | --- |
 | [`model.score()`](reference/generated/pyfcirt.score.md) | Estimate trait scores for new respondents using an existing calibration. |
 | [`model.score_model()`](reference/generated/pyfcirt.score_model.md) | Build a new-respondent scoring model for inspection or a chosen estimator. |
+| [`model.posterior_approximation()`](reference/generated/pyfcirt.Model.posterior_approximation.md) | Fit a runtime calibration prior for experimental posterior scoring. |
+| [`model.generation_schedule()`](reference/generated/pyfcirt.generation_schedule.md) | Prepare administration and population inputs for simulating new respondents. |
 | [`model.simulate()`](reference/generated/pyfcirt.simulate.md) | Generate responses using the current design and specified parameter source. |
 
 Posterior scoring retains reporting variables such as inferred DIF strengths. See [calibration uncertainty](reference/scoring.md#retain-calibration-uncertainty).

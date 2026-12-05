@@ -31,8 +31,13 @@ conditioning, including inferred `dif_strength_*` values.
 See [the recursive scoring example](../tutorials/recursive_scoring.ipynb)
 for how one update supplies the prior for the next batch.
 
-```{toctree}
-:hidden:
-generated/pyfcirt.score
-generated/pyfcirt.score_model
+## API entries
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   ~pyfcirt.score
+   ~pyfcirt.score_model
 ```

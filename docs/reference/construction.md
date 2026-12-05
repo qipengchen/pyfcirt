@@ -18,9 +18,9 @@ Use `attach_samples()` to restore samples into a compatible fresh model.
 
 ## Native and experimental estimation
 
-Use `build()` to access the native PyMC graph. Posterior approximation supports
-experimental recursive scoring. `sample_gtum()` provides specialized GTUM
-estimation.
+Use `build()` to access the native PyMC graph. See
+[posterior approximation](posterior_approximation.md) for experimental recursive
+scoring. `sample_gtum()` provides specialized GTUM estimation.
 
 ```{eval-rst}
 .. autosummary::
@@ -28,7 +28,6 @@ estimation.
    :nosignatures:
 
    ~pyfcirt.Model.build
-   ~pyfcirt.Model.posterior_approximation
    ~pyfcirt.sample_gtum
 ```
 

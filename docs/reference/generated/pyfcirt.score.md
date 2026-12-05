@@ -47,9 +47,10 @@ Prepare and estimate a new-respondent scoring model.
 : Native output variables to retain through `Model.fit()`. This controls
   the fitted outputs. The approximation controls which parameters update.
 
-`sample_kwargs`
-: Native [Model.fit() options](pyfcirt.Model.fit.md), including
-  `draws`, `tune`, `chains` and `nuts_sampler`.
+`**sample_kwargs`
+: Keyword arguments forwarded to [Model.fit()](pyfcirt.Model.fit.md) on the
+  new scoring model, including `draws`, `tune`, `chains`, `random_seed` and
+  `nuts_sampler`.
 
 ## Returns
 

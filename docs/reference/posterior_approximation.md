@@ -50,7 +50,13 @@ Rebuilding a previous scoring graph for estimation or prior prediction
 requires that round's original incoming approximation. For an example
 with five successive batches, see [recursive scoring](../tutorials/recursive_scoring.ipynb).
 
-```{toctree}
-:hidden:
-generated/pyfcirt.PosteriorApproximation
+## API entries
+
+```{eval-rst}
+.. autosummary::
+   :toctree: generated
+   :nosignatures:
+
+   ~pyfcirt.Model.posterior_approximation
+   ~pyfcirt.PosteriorApproximation
 ```

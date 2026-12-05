@@ -14,9 +14,11 @@ Plot observed category proportions or counts.
 `statistic` : {"proportion", "count"}
 : Bar height. Default: `"proportion"`.
 
-`kwargs`
-: Seaborn `catplot()` options such as `height` and `col_wrap`.
-  An optional `hue` names a grouping column. Category axes are local.
+`**kwargs`
+: Keyword arguments for Seaborn's `catplot()`, such as `height`, `palette`
+  and `col_wrap` (default `3`). Use `hue` to name a grouping column. The
+  function sets the bar geometry and facet layout, disables error bars and
+  uses local category axes.
 
 ## Returns
 

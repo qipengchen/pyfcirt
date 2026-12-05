@@ -81,8 +81,4 @@ notes give the likelihoods and assumptions.
    ~pyfcirt.IdentificationWarning
 ```
 
-```{toctree}
-:hidden:
-
-../models/index
-```
+See [Models](../models/index.md) for the mathematical notes by measurement family.

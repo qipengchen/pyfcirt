@@ -1,10 +1,15 @@
 # PyFCIRT for R
 
 The R interface uses the Python PyFCIRT backend through reticulate.
+Install `reticulate` (1.41 or later) to connect to Python, `posterior` to
+work with draws and `ggplot2` to plot model checks.
 Use Python 3.12 or later and install the matching checkout with
 `python -m pip install ".[io,covariates,numpyro]"`. Set `RETICULATE_PYTHON` to that
 environment's Python executable before starting R. This development R package expects the Python API
 with `data_coverage()` and `response_counts()`.
+
+See the online [R API reference](https://qipengchen.github.io/pyfcirt/reference/r_api.html)
+and [TIRT in R tutorial](https://qipengchen.github.io/pyfcirt/tutorials/tirt_r.html).
 
 ## TIRT with triplets
 

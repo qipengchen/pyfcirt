@@ -66,6 +66,9 @@ posterior draws or supplying final parameter points. Auxiliary projection uses
 the same identities as preparation. It rejects an existing conflicting
 coordinate.
 
+Treat prepared arrays and borrowed metadata as read-only. To edit a dataset
+for a separate analysis, first take an independent `dataset.copy(deep=True)`.
+
 ### Observation units
 
 `log_likelihood.response(chain, draw, obs)` has one entry per likelihood
@@ -99,8 +102,10 @@ with zero relative tolerance. Fixed integer values must match exactly.
 
 Different prior laws use the prepared entries assigned to each measurement
 role. Use a model-qualified selector such as
-`fc.TIRT.loading_magnitude` to select one family. Existing joint priors and
-ordered threshold distributions retain their joint law. A regression target uses
+`fc.TIRT.loading_magnitude` to select one family. Use `fc.thresholds` for
+categorical TIRT and GTUM threshold prior overrides and regression targets.
+Existing joint priors and ordered threshold distributions retain their joint law.
+A regression target uses
 its fitted predictor rows, coefficient pool and prepared target entries.
 Known predictor encodings carry over to new respondents. Measurement parameters
 normally remain shared across population groups; group-specific trait
@@ -141,6 +146,10 @@ sample axes, parameter identities, constraints and observation batch.
 For recursive scoring, preserve `calibration_evidence` along with the
 posterior. It records the respondents and batches covered by the incoming
 approximation. Scoring checks new respondents against the verified history.
+Reusable native calibration draws also carry a coordinate identity for the
+shared parameterization and native bounds. When attaching untagged draws with
+`assume_same_batch=True`, verify that their native calibration coordinates match
+before using them in a new approximation.
 Reconstructing the round for fitting or prior prediction also requires its
 original runtime approximation.
 

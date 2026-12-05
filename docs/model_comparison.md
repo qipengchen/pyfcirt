@@ -4,5 +4,6 @@ orphan: true
 
 # Model comparison
 
-Use the [likelihood and comparison guide](comparison.md) for current calls,
-observation units and conditional predictive targets.
+See [Compare models](api.md#compare-models) for WAIC and DIC, and
+[`log_likelihood()`](reference/generated/pyfcirt.log_likelihood.md) for
+observation units and the conditional predictive target.

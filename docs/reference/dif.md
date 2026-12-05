@@ -9,11 +9,8 @@ in forced-choice TIRT models, see Lee et al. (2021).
 
 ## Add DIF terms
 
-```text
-model.add_dif_terms(
-    targets, *, formula=None, person_data=None, reference_levels=None,
-    prior="laplace", prior_options=None, pooling="unit", id="person_id", groups=(),
-)
+```{eval-rst}
+.. automethod:: pyfcirt.Model.add_dif_terms
 ```
 
 Call this method after preparing the model and before fitting or fixing its
@@ -98,11 +95,8 @@ identification under sparse DIF when anchor items are unknown.
 
 ## Summarize DIF
 
-```text
-model.dif_summary(
-    contrasts=None, *, at=None, prob=0.95, significant_only=False,
-    bayes_factor=False, prior_draws=4000, random_seed=None,
-)
+```{eval-rst}
+.. automethod:: pyfcirt.Model.dif_summary
 ```
 
 Return a pandas table of posterior differences on the measurement parameter's

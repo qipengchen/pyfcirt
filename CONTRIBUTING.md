@@ -1,12 +1,15 @@
-# Development
+# Contributing to PyFCIRT
 
-Use Python 3.12 or newer in an isolated environment. Keep the interpreter and
-environment on a local disk. Data, results, package downloads and compilation
-caches can live on a NAS; keep compiled caches separate for each machine,
-operating system and dependency environment.
+1. Search [GitHub Issues](https://github.com/qipengchen/pyfcirt/issues) for existing
+   reports. For a bug, include a minimal example and the package versions you used.
+2. Fork and clone the repository, then create a branch for your change.
+3. Run the checks relevant to your change and open a pull request that explains
+   why the change is needed, what it does and how you verified it.
 
-From an activated environment, install the project and the required development
-tools:
+## Development setup
+
+Create and activate an isolated environment with Python 3.12 or later. Install
+the project and its development tools from the repository root:
 
 ```shell
 python -m pip install -e ".[test,lint,release,io,plots,covariates]"
@@ -15,30 +18,6 @@ python -m pip install -e ".[test,lint,release,io,plots,covariates]"
 `pytest` is the only test framework dependency. Plotting, documentation, IO and
 NumPyro have separate extras; BlackJAX is a core dependency. R2jags and ArviZ 0.22.0 belong to isolated reference
 environments and are not dependencies of the package.
-
-Configure storage for each command with the environment's interpreter. For example:
-
-```powershell
-python scripts/dev.py --storage-root 'Z:\PyFCIRT' -- python -m pytest -m 'not slow and not reference and not recovery'
-```
-
-This configures only the child process. The public package does not read these
-paths during import. Re-run the setup after changing Python or environment
-versions; the launcher separates compiled caches by host, interpreter and relevant
-dependency versions. Do not share a Windows environment or compiled cache with Linux.
-
-The launcher also routes pytest, IPython and Jupyter caches and runtime files to
-that external cache directory. Pytest configuration is passed to the child
-process through `PYTEST_ADDOPTS`; explicit pytest command-line options retain
-their normal precedence.
-
-For Windows with UNC storage, the launcher disables PyTensor's optional legacy
-C compiler unless `cxx` was explicitly set by the caller. This avoids a UNC
-library-path failure during PyMC's internal initial-point construction. PyMC's
-default Numba execution remains available. The setting affects only commands
-started through the developer launcher; the package does not change global
-PyTensor configuration. PyTensor cache paths use forward slashes to preserve
-UNC paths through its configuration parser.
 
 Run checks according to the change:
 
@@ -126,3 +105,22 @@ Choose one execution route; do not repeat MCMC merely to render documentation.
 Render the resulting executed notebook with execution disabled when reusing that
 run. Keep executed notebooks, temporary files and build output in the configured
 external storage directory. A nonexecuting build alone is not workflow acceptance.
+
+## Optional storage on Windows networks
+
+Keep the Python environment on a local disk. To put caches and runtime files
+on a NAS, run the command through the developer launcher with the path to
+your share. For example, if you mapped it to `Z:`:
+
+```powershell
+python scripts/dev.py --storage-root 'Z:\PyFCIRT' -- python -m pytest -m 'not slow and not reference and not recovery'
+```
+
+The launcher configures the child process and separates compiled caches by
+host, interpreter and dependency versions. It also redirects pytest, IPython
+and Jupyter caches. Explicit pytest arguments take precedence over defaults
+from `PYTEST_ADDOPTS`.
+
+For UNC storage, the launcher disables PyTensor's optional legacy C compiler
+unless you set `cxx` explicitly. This avoids a UNC library-path failure during
+PyMC initial-point construction. Numba execution remains available.

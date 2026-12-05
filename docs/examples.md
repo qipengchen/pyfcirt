@@ -288,5 +288,4 @@ Score and update the calibration <tutorials/recursive_scoring>
 TIRT in R <tutorials/tirt_r>
 TIRT DIF in R <tutorials/tirt_dif_r>
 Mixed response types in R <tutorials/joint_r>
-Datasets <datasets>
 ```

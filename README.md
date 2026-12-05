@@ -75,7 +75,21 @@ NVIDIA GPU (CUDA 13):
 docker run --rm -it --gpus all ghcr.io/qipengchen/pyfcirt:0.1.0b2-cuda13
 ```
 
-See [GPU setup](https://qipengchen.github.io/pyfcirt/examples/gpu.html) for compatibility and verification.
+See [GPU setup](docs/examples/gpu.md) for compatibility and verification.
+
+### Optional dependencies
+
+Add pip extras for the features you use, for example `python -m pip install --pre "pyfcirt[io,plots]"`.
+
+| Extra | Use |
+| --- | --- |
+| `io` | Read and write NetCDF results with the `h5netcdf` engine. |
+| `covariates` | Encode formulas for covariate regressions and DIF. |
+| `plots` | Plot observed responses, model checks and posterior draws. |
+| `posterior` | Fit posterior approximations for experimental scoring with calibration uncertainty. |
+| `numpyro` | Use the optional NumPyro NUTS sampler. |
+| `cuda12` | Run JAX sampling on NVIDIA GPUs with CUDA 12 on Linux or WSL 2. |
+| `cuda13` | Run JAX sampling on NVIDIA GPUs with CUDA 13 on Linux or WSL 2. |
 
 ## Your first analysis
 
@@ -126,11 +140,11 @@ judgment. Response `1` prefers the first statement;
 `model.coef()` reports posterior means, standard deviations and uncertainty
 intervals for the statements and pairs in B1.
 
-Follow the [examples](https://qipengchen.github.io/pyfcirt/examples.html) for
+Follow the [examples](docs/examples.md) for
 prior prediction, diagnostics and model checks, and use the
-[API reference](https://qipengchen.github.io/pyfcirt/api.html) for individual calls.
-Use [Prepare your data](https://qipengchen.github.io/pyfcirt/reference/generated/pyfcirt.ResponseTable.html) to define
-your own design and read CSV or spreadsheet responses.
+[API reference](docs/api.md) for individual calls. See the
+[`ResponseTable` reference](docs/reference/generated/pyfcirt.ResponseTable.md)
+for supported response layouts and file formats.
 
 ## Quick start in R
 
@@ -161,8 +175,8 @@ m$fit(random_seed = 42L)
 coef(m, blocks = "B1", kind = "stats", digits = 2L)
 ```
 
-See the [R examples](https://qipengchen.github.io/pyfcirt/examples.html#r-examples)
-and [R API reference](https://qipengchen.github.io/pyfcirt/reference/r_api.html).
+See the [R examples](docs/examples.md#r-examples) and
+[R API reference](docs/reference/r_api.md).
 
 <!-- quick-start-end -->
 
@@ -179,7 +193,13 @@ Questions, bug reports, and feature suggestions are welcome through
 [GitHub Issues](https://github.com/qipengchen/pyfcirt/issues).
 
 For bug reports, include a small reproducible example and the package versions
-used. Contributions can be submitted through pull requests.
+used. See [Contributing to PyFCIRT](CONTRIBUTING.md) for the pull request workflow.
+
+## How to cite
+
+Cite [PyFCIRT](https://github.com/qipengchen/pyfcirt) as software and include the
+version you used. For a source checkout, include the commit hash. For a packaged
+version, link to its tag in the [release history](https://github.com/qipengchen/pyfcirt/tags).
 
 ## License
 

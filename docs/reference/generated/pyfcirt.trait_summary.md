@@ -23,10 +23,11 @@ Summarize the population's trait means, SDs and correlations.
 `ci_kind` : {"hdi", "eti"}
 : Highest density (default) or equal-tailed interval.
 
-`summary_kwargs`
-: ArviZ summary options such as `coords`, `var_names`, `kind` and
-  `round_to`. If selecting sample states, use the original `chain` and
-  `draw` labels.
+`**summary_kwargs`
+: Additional keyword arguments for `arviz_stats.summary()`. Use `var_names`
+  to select moment variables, `coords` to select labels, `kind` to select
+  statistics, and `round_to` to set precision. To subset posterior samples,
+  pass the original `chain` and `draw` labels in `coords`.
 
 ## Returns
 

@@ -1,7 +1,7 @@
 # Developer guide
 
 This section covers the package architecture, testing, validation and model
-extensions. For an analysis, use the [user guide](tutorials/tirt_workflow.ipynb).
+extensions. For an analysis, follow the [TIRT tutorial](tutorials/tirt_workflow.ipynb).
 Supported environments are described under [installation](installation.md);
 model assumptions and response formats are in the [model reference](models/index.md).
 
@@ -17,14 +17,12 @@ roadmap
 models/extensions
 models/statistical_audit
 models/thurstonian_roadmap
-models/tirt_rank
 ```
-
 
 ## Documentation website
 
-To run the complete tutorial notebooks, including their `%watermark -iv`
-version stamps, install the notebook dependencies from a local checkout:
+To run the Python tutorial notebooks, install the notebook dependencies from
+a local checkout:
 
 ```console
 python -m pip install ".[docs,plots,io,covariates]"

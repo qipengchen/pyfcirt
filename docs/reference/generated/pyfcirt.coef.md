@@ -40,8 +40,11 @@ Summarize measurement or regression parameters from posterior samples.
 : ArviZ summary mode. Default `"all"` includes diagnostics. Use `"stats"`
   for just estimates and intervals.
 
-`summary_kwargs`
-: Additional ArviZ options such as `round_to` and `filter_vars`.
+`**summary_kwargs`
+: Additional keyword arguments for `arviz_stats.summary()`. Use `round_to`
+  to set display precision and `filter_vars` to match `var_names` by substring
+  or regular expression. For sample selection in `coords`, use the original
+  `chain` and `draw` labels.
 
 ## Returns
 
