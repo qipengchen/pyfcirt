@@ -61,6 +61,45 @@ def prepare_output(prepared, dataset, name, *, attached=False):
     return prepared._attach_coordinates(dataset, positions=positions, require=attached)
 
 
+def fixed_reference(prepared, idata=None):
+    """Read the prepared fixed point, then the result tree's fixed group."""
+    if (fixed := prepared.fixed_parameters) is not None:
+        return fixed
+    if idata is not None and (group := idata.get("fixed_parameters")) is not None:
+        return group.dataset
+    return None
+
+
+def final_parameter_sources(prepared, layouts, fixed, posterior, sample_dims):
+    """Yield final node sources in precedence order, retaining lazy labelled arrays."""
+    pending = dict(layouts)
+    for source, dimensions in ((fixed, ()), (posterior, sample_dims)):
+        if source is None:
+            continue
+        selected = {name: pending.pop(name) for name in tuple(pending) if name in source}
+        if selected:
+            yield source, selected, dimensions
+    if unresolved := sorted(
+        name for name, layout in pending.items() if layout is None or len(layout.free_flat)
+    ):
+        raise ValueError(f"Missing required final posterior nodes: {unresolved}")
+    if pending:
+        yield (
+            xr.Dataset(
+                {
+                    name: xr.DataArray(
+                        layout.fixed,
+                        dims=layout.dims,
+                        coords={dim: prepared.coords[dim] for dim in layout.dims},
+                    )
+                    for name, layout in pending.items()
+                }
+            ),
+            pending,
+            (),
+        )
+
+
 def posterior_samples(idata, *, mcmc=False):
     """Read the posterior with its original, unique chain and draw labels."""
     if not isinstance(idata, xr.DataTree):
@@ -110,15 +149,19 @@ def read_parameter_point(
         name: layout.dims if layout else ("person", "trait") for name, layout in layouts.items()
     }
     result = {}
-    sources = ((model._fixed_reference, ()), (posterior, ("chain", "draw") if draw is None else ()))
-    for source, sample_dims in sources:
-        if source is None:
-            continue
-        selected = {
-            name: dims for name, dims in shapes.items() if name in source and name not in result
-        }
+    for source, selected, sample_dims in final_parameter_sources(
+        prepared,
+        layouts,
+        model._fixed_reference,
+        posterior,
+        ("chain", "draw") if draw is None else (),
+    ):
         _align_point_axes(
-            prepared.constant_data, source, selected, sample_dims=sample_dims, exact=True
+            prepared.constant_data,
+            source,
+            {name: shapes[name] for name in selected},
+            sample_dims=sample_dims,
+            exact=True,
         )
         for name in selected:
             value, layout = source[name], layouts[name]
@@ -137,16 +180,6 @@ def read_parameter_point(
                 raise ValueError(f"{name}: final values must be finite real numbers")
             result[name] = value
 
-    missing = layouts.keys() - result.keys()
-    if unresolved := sorted(
-        name for name in missing if layouts[name] is None or len(layouts[name].free_flat)
-    ):
-        raise ValueError(f"Missing required final posterior nodes: {unresolved}")
-    for name in missing:
-        dims = shapes[name]
-        result[name] = xr.DataArray(
-            layouts[name].fixed, dims=dims, coords={dim: prepared.coords[dim] for dim in dims}
-        )
     result = {name: result[name] for name in layouts}
     if theta is not None:
         result["theta"] = _align_ability(prepared.constant_data, theta)
@@ -309,6 +342,8 @@ def finalize_samples(
     }
     # Saved predictions use this identity to reject draws from a replaced posterior.
     attrs.update(inference_method="mcmc", posterior_run_id=uuid4().hex, **sampling_attrs)
+    if "log_likelihood" in outputs:
+        outputs["log_likelihood"].attrs["posterior_run_id"] = attrs["posterior_run_id"]
     return prepare_outputs(
         prepared,
         idata,

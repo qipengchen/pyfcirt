@@ -51,6 +51,7 @@ class ParameterFactory:
         self.layouts = prepared.parameter_layouts
         self.blocks = prepared.blocks_by_kind
         self.bindings = {}
+        self.reported = set()
         self._dif_strengths = {
             plan.blocks[0].binding_id: plan.dif_strength
             for plan in prepared.regressions
@@ -140,11 +141,14 @@ class ParameterFactory:
         multiple = layout.prior_role_index is not None
         strength, upper = None, None
         if (spec := self._dif_strengths.get(layout.binding_id)) is not None:
-            prior, squared, upper = spec
+            upper = spec.upper
             name = f"dif_strength_{layout.binding_id}"
-            strength = bind_prior(prior, name=f"{name}_squared_raw" if squared else name, shape=())
-            if squared:
+            strength = bind_prior(
+                spec.prior, name=f"{name}_squared_raw" if spec.squared else name, shape=()
+            )
+            if spec.squared:
                 strength = pm.Deterministic(name, pt.sqrt(strength))
+            self.reported.add(name)
         for role, positions in layout.prior_groups:
             binding = None if regressions is None else regressions.get((layout.binding_id, role))
             if binding is not None:
@@ -243,7 +247,7 @@ class ParameterFactory:
     def scaled(cls, name, prior, scale, *, shape, noncentered, offset=0.0):
         """Use a native affine density or a direct expression of a standardized RV."""
         if noncentered:
-            raw = bind_prior(prior, name=f"{name}_raw", shape=shape)
+            raw = bind_prior(prior, name=name, shape=shape)
             return offset + scale * raw
         op = prior.owner.op
         parameters = op.dist_params(prior.owner)

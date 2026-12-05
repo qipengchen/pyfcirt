@@ -15,10 +15,9 @@ from pyfcirt.analysis.prediction import (
     _SOURCE_COORDS,
     _native_forward,
     _sample_responses,
-    _seed,
     _take_states,
 )
-from pyfcirt.common.validation import has_labelled_axes
+from pyfcirt.common.validation import has_labelled_axes, validate_seed
 
 
 def _prediction_states(model, predictions):
@@ -239,7 +238,7 @@ def chi_ppp(
     fresh = predictions is None
     positions = None
     if fresh:
-        seed = _seed(random_seed)
+        seed = validate_seed(random_seed)
         posterior = posterior_samples(model.idata, mcmc=True)
         replicas = _sample_responses(
             model,

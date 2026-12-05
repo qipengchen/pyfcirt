@@ -16,6 +16,8 @@ def test_native_prediction_same_cached_graph_and_stored_probabilities(supplied_m
     predictions = fc.posterior_predictive(model, random_seed=31, progressbar=False)
     assert model.build() is original
     forward = model._bindings.evaluation()
+    assert forward.evaluation() is forward
+    assert forward._evaluation is None
     assert set(predictions["response_probabilities"].data_vars) <= forward.model.named_vars.keys()
     assert "response_probabilities" in model.idata
     for response in model._bindings.responses:
@@ -719,7 +721,9 @@ def test_log_likelihood_reuses_shuffled_complete_batches(
         # A row from an incomplete batch must be replaced together with that batch.
         partial.loc[{"obs": expected.obs.values[incomplete.obs_slice.start]}] = -100
     partial.attrs["complete_observations"] = 0
-    model.idata["log_likelihood"] = partial.to_dataset()
+    model.idata["log_likelihood"] = partial.to_dataset().assign_attrs(
+        posterior_run_id=model.idata.attrs["posterior_run_id"]
+    )
     evaluate = prediction._response_log_densities
     requested = []
 
@@ -734,6 +738,29 @@ def test_log_likelihood_reuses_shuffled_complete_batches(
     if requested:
         assert requested[0] is incomplete
     xr.testing.assert_identical(model.idata["log_likelihood"].response, partial)
+
+
+@pytest.mark.parametrize("run", [None, "stale", "current"])
+def test_log_likelihood_requires_matching_posterior_run(supplied_model, run):
+    model = supplied_model
+    expected = fc.log_likelihood(model, progressbar=False)
+    assert (
+        model.idata["log_likelihood"].attrs["posterior_run_id"]
+        == model.idata.attrs["posterior_run_id"]
+    )
+    cached = model.idata["log_likelihood"].to_dataset().copy(deep=True)
+    cached.response.values[...] = -100
+    if run is None:
+        del cached.attrs["posterior_run_id"]
+    elif run == "stale":
+        cached.attrs["posterior_run_id"] = run
+    model.idata["log_likelihood"] = cached
+
+    actual = fc.log_likelihood(model, store=False, progressbar=False)
+    if run == "current":
+        np.testing.assert_array_equal(actual.values, -100)
+    else:
+        xr.testing.assert_identical(actual, expected)
 
 
 @pytest.mark.parametrize("include_raw", [False, True])

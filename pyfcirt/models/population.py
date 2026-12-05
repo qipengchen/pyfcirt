@@ -115,7 +115,7 @@ class PopulationFactory:
     @classmethod
     def fixed_covariance_values(cls, covariance, *, shared_correlation, sd_shape):
         """Resolve fixed population values using the declared correlation and scale axes."""
-        correlation, sd = map(np.asarray, cls._from_covariance(covariance))
+        correlation, sd = cls._from_covariance(covariance, xp=np)
         if shared_correlation and correlation.ndim > 2:
             correlation = cls.restrict_shared_correlation(correlation)
         return dict(
@@ -135,7 +135,7 @@ class PopulationFactory:
 
     @classmethod
     def validate_shared_covariance(cls, covariance):
-        correlation, _ = cls._from_covariance(covariance)
+        correlation, _ = cls._from_covariance(covariance, xp=np)
         cls.restrict_shared_correlation(correlation)
 
     @staticmethod
@@ -203,9 +203,9 @@ class PopulationFactory:
         )
 
     @staticmethod
-    def _from_covariance(covariance):
-        covariance = jnp.asarray(covariance)
-        sd = jnp.sqrt(jnp.diagonal(covariance, axis1=-2, axis2=-1))
+    def _from_covariance(covariance, *, xp=jnp):
+        covariance = xp.asarray(covariance)
+        sd = xp.sqrt(xp.diagonal(covariance, axis1=-2, axis2=-1))
         return covariance / (sd[..., :, None] * sd[..., None, :]), sd
 
     @staticmethod

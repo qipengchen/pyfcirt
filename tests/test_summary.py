@@ -274,6 +274,17 @@ def test_generation_summary_retains_unknown_answers_and_absent_channel():
     assert fc.data_coverage(state, by="block", details=True).empty
 
 
+def test_coef_uses_fixed_reference_from_result_tree():
+    model = coefficient_model()
+    fixed = model.idata["posterior"].dataset[["item_intercept"]].mean(("chain", "draw"))
+    fixed["item_intercept"] = xr.full_like(fixed.item_intercept, 1.25)
+    model.idata["fixed_parameters"] = fixed
+
+    table = fc.coef(model, var_names=["item_intercept"], kind="stats")
+    np.testing.assert_array_equal(table["mean"], [1.25])
+    assert table["sd"].isna().all()
+
+
 def test_coef_native_statistics_fixed_rows_and_colliding_ids(monkeypatch):
     model = coefficient_model()
     before = model.idata.copy(deep=True)

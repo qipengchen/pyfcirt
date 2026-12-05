@@ -2761,14 +2761,19 @@ def test_factory_person_id_forms_retain_group_and_formula_alignment(
 
     calls = []
     align = grouping.align_rows
+    match = regressions.match_rows
 
     def count_alignment(data, keys, columns, context):
         calls.append(columns)
         return align(data, keys, columns, context)
 
+    def count_match(source, wanted, columns, context):
+        calls.append(columns)
+        return match(source, wanted, columns, context)
+
     monkeypatch.setattr(grouping, "align_rows", count_alignment)
     monkeypatch.setattr(covariate_design, "align_rows", count_alignment)
-    monkeypatch.setattr(regressions, "align_rows", count_alignment)
+    monkeypatch.setattr(regressions, "match_rows", count_match)
     source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
     source = replace(
         source,

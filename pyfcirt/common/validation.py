@@ -9,6 +9,16 @@ import numpy as np
 import pandas as pd
 
 
+def validate_seed(value, *, allow_none=True) -> int | None:
+    """Normalize an integer seed while rejecting booleans and negative values."""
+    if value is None and allow_none:
+        return None
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 0:
+        expected = "None or a nonnegative integer" if allow_none else "a nonnegative integer"
+        raise ValueError(f"random_seed must be {expected}")
+    return int(value)
+
+
 def identifier(value, context: str) -> str | int:
     if isinstance(value, (bool, np.bool_)) or not isinstance(value, (str, Integral)):
         raise ValueError(f"{context} must be a nonempty string or integer; got {value!r}")
@@ -35,7 +45,8 @@ def require_frame(frame: pd.DataFrame, columns: Sequence[str], context: str) -> 
         raise ValueError(f"{context} is missing columns: {sorted(missing)!r}")
 
 
-def _identity_index(frame, columns, context):
+def identity_index(frame, columns, context):
+    """Build a unique index of typed entity identifiers."""
     require_frame(frame, columns, context)
     if not frame.columns.is_unique:
         raise ValueError(f"{context} has duplicate column names")
@@ -53,10 +64,16 @@ def _identity_index(frame, columns, context):
 
 def align_rows(data, keys, columns, context):
     """Match typed entity keys once and return source positions in requested order."""
-    wanted = _identity_index(keys, columns, f"{context} keys")
+    wanted = identity_index(keys, columns, f"{context} keys")
+    source = identity_index(data, columns, f"{context} data")
+    return match_rows(source, wanted, columns, context)
+
+
+def match_rows(source, wanted, columns, context):
+    """Match validated typed indices in the requested order."""
     if not len(wanted):
         raise ValueError(f"{context} keys must contain at least one entity")
-    positions = _identity_index(data, columns, f"{context} data").get_indexer(wanted)
+    positions = source.get_indexer(wanted)
     if (missing := positions < 0).any():
         raise ValueError(
             f"{context} is missing required IDs in {columns!r}: {wanted[missing][:10].tolist()!r}"

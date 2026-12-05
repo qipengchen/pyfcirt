@@ -120,7 +120,7 @@ when declaring the factor. Predictors outside a contrast stay at their trained
 center or reference level unless overridden with `at`. Crossed profiles
 must be combinations observed in the training data. Set
 `significant_only=True` to keep detected rows. The interval rule is for
-individual comparisons.
+individual comparisons. An empty summary retains its column names.
 
 ### Per-parameter Bayes factors
 
@@ -142,7 +142,7 @@ measurement scales, and `significant_only` still filters by the interval rule.
 
 `prior_draws=4000` controls draws from the fitted coefficient priors and must
 be at least 40.
-`random_seed` makes prior sampling reproducible. Both the prior and posterior
+Supply a nonnegative integer `random_seed` to reproduce prior sampling. Both the prior and posterior
 draws use the same fitted encoder and contrast.
 When attaching posterior draws, rebuild the model with the DIF coefficient
 priors and bindings used to fit those draws. When restoring a fit from before

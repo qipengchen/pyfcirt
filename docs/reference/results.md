@@ -1,5 +1,12 @@
 # Saving and reusing results
 
+Default posterior storage includes stochastic final parameters and reported
+graph diagnostics. Request native auxiliary nodes explicitly to retain their
+draws. Graph naming changes can affect explicit native variable selections.
+
+Analysis uses fixed parameters from the prepared model when available.
+Otherwise, it uses the `fixed_parameters` group on the result tree.
+
 Save `model.idata` as NetCDF with xarray. It contains the fitted draws and
 any explicitly stored outputs. Keep the original input data and
 model-building code, including priors and covariates, to recreate the

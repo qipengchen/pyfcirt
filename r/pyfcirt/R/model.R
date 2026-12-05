@@ -66,7 +66,8 @@ wrap_model <- function(py) {
       do.call(py$add_dif_terms, c(list(targets = dif_targets(targets), formula = formula), options))
       invisible(m)
     },
-    dif_summary = function(contrasts = NULL, at = NULL, prob = 0.95, significant_only = FALSE) {
+    dif_summary = function(contrasts = NULL, at = NULL, prob = 0.95, significant_only = FALSE,
+                           bayes_factor = FALSE, prior_draws = 4000L, random_seed = NULL) {
       if (!is.null(contrasts)) {
         contrasts <- lapply(contrasts, function(endpoints) {
           endpoints <- lapply(endpoints, function(profile) {
@@ -76,7 +77,8 @@ wrap_model <- function(py) {
         })
       }
       as_table(py$dif_summary(contrasts = contrasts, at = at, prob = prob,
-                             significant_only = significant_only))
+                             significant_only = significant_only, bayes_factor = bayes_factor,
+                             prior_draws = prior_draws, random_seed = random_seed))
     },
     fit = function(..., var_names = NULL) {
       py$fit(..., var_names = selection(var_names))

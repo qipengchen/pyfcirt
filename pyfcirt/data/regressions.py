@@ -10,13 +10,11 @@ from math import isfinite, sqrt
 from numbers import Real
 from typing import TYPE_CHECKING
 
-import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import pymc as pm
-from jax import enable_x64
 
-from pyfcirt.common.validation import align_rows, identifier
+from pyfcirt.common.validation import identifier, identity_index, match_rows
 from pyfcirt.covariates.design import fit_design, pairwise_design
 from pyfcirt.covariates.pairwise import PairwiseL1, truncated_normalizer
 from pyfcirt.covariates.specification import Regression, _measurement_level, validate_formula
@@ -27,7 +25,12 @@ from pyfcirt.data.constraints import (
     check_asymptote_priors,
     freeze_prior_shapes,
 )
-from pyfcirt.data.coordinates import REGRESSION_KINDS, REGRESSION_POOL_FIELDS, finalize_parameters
+from pyfcirt.data.coordinates import (
+    REGRESSION_KINDS,
+    REGRESSION_POOL_FIELDS,
+    DifStrengthSpec,
+    finalize_parameters,
+)
 from pyfcirt.data.grouping import theta_target_indices
 from pyfcirt.models.priors import (
     PriorPreparation,
@@ -304,10 +307,8 @@ def _item_targets(constant, selected, key, *, person_effects=False, shared=False
 
 def _rank_check(matrix, label):
     """Check the final training columns, after Formulae coding and pooling."""
-    with enable_x64():
-        values = jnp.asarray(matrix, dtype=jnp.float64)
-        rank = int(jnp.linalg.matrix_rank(values))
-    if rank != values.shape[1]:
+    rank = np.linalg.matrix_rank(np.asarray(matrix, dtype=np.float64))
+    if rank != matrix.shape[1]:
         raise ValueError(f"{label}: regression design columns are linearly dependent")
 
 
@@ -580,12 +581,18 @@ def _store_targets(constant, arrays, name, targets, spec, slots_by_binding):
     return records
 
 
-def _align_people(constant, spec):
+def _align_people(constant, spec, *, cache):
     columns = (spec.id,) if isinstance(spec.id, str) else spec.id
     if len(columns) != 1:
         raise ValueError("Person-level regression requires a single person ID column")
-    keys = pd.DataFrame({columns[0]: pd.Series(constant.person.values, dtype=object)})
-    return align_rows(spec.data, keys, columns, f"Regression {spec.formula.strip()!r}")
+    context = f"Regression {spec.formula.strip()!r}"
+    source = identity_index(spec.data, columns, f"{context} data")
+    key = columns, tuple(source)
+    if key not in cache:
+        keys = pd.DataFrame({columns[0]: pd.Series(constant.person.values, dtype=object)})
+        wanted = identity_index(keys, columns, f"{context} keys")
+        cache[key] = match_rows(source, wanted, columns, context)
+    return cache[key]
 
 
 def _person_design(
@@ -626,7 +633,9 @@ def _theta_design(constant, spec, feature_columns, *, aligned_rows=None):
         spec,
         feature_columns,
         reference_rows=reference,
-        aligned_rows=_align_people(constant, spec) if aligned_rows is None else aligned_rows,
+        aligned_rows=_align_people(constant, spec, cache={})
+        if aligned_rows is None
+        else aligned_rows,
     )
     if recipe["group"] in {record["name"] for record in design.attrs["feature_records"]}:
         raise ValueError("Theta formula cannot repeat the population group column")
@@ -993,7 +1002,7 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
                 upper = float(limit)
         if upper is not None:
             truncated_normalizer(group_count, upper, pairwise["cutoff"], pairwise["base_sd"])
-        design.attrs["dif_strength"] = (prior, squared, upper)
+        design.attrs["dif_strength"] = DifStrengthSpec(prior=prior, squared=squared, upper=upper)
     return design, defaults, targets, labels, joint_prior, anchors
 
 
@@ -1044,11 +1053,14 @@ def _bind_regressions(
             constant = constant.drop_dims("theta_predictor")
             constant.attrs["population"]["recipe"]["regression"] = name
         elif person_effects:
-            key = id(spec.data), spec.id
-            if key not in person_rows:
-                person_rows[key] = _align_people(constant, spec)
             design, defaults, targets, labels, joint_prior, anchors = _person_effect_design(
-                constant, spec, selected, feature_columns, person_rows[key], options, overrides
+                constant,
+                spec,
+                selected,
+                feature_columns,
+                _align_people(constant, spec, cache=person_rows),
+                options,
+                overrides,
             )
         else:
             spec, design, defaults, targets, labels = _measurement_regression_design(

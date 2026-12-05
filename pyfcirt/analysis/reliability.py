@@ -11,7 +11,7 @@ import xarray as xr
 
 from pyfcirt.analysis.information import _FISHER_BATCH_SIZE, _point, _response_fisher
 from pyfcirt.analysis.output import posterior_samples
-from pyfcirt.common.validation import has_labelled_axes
+from pyfcirt.common.validation import has_labelled_axes, validate_seed
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -169,8 +169,7 @@ def information_reliability(
         raise TypeError("scrambles and chunk_size must be integers")
     if scrambles < 2 or chunk_size < 1:
         raise ValueError("Use at least two scrambles and a positive chunk_size")
-    if isinstance(random_seed, bool) or not isinstance(random_seed, int) or random_seed < 0:
-        raise ValueError("random_seed must be a nonnegative integer")
+    random_seed = validate_seed(random_seed, allow_none=False)
     point = _point(model, None, draw, None, posterior=posterior)
     bindings = model._bindings
     constant = bindings.prepared.constant_data

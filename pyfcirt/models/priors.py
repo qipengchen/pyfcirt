@@ -27,8 +27,13 @@ from pytensor.graph.basic import Constant
 from pytensor.tensor.random.op import RandomVariable
 from pytensor.tensor.variable import TensorVariable
 
-from pyfcirt.covariates.pairwise import PairwiseL1RV
-from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
+_custom_prior_ops = {}
+
+
+def register_prior_op(op_type, *, bind=None):
+    """Opt a custom native RV operator into templates, with optional graph binding."""
+    _custom_prior_ops[op_type] = bind
+
 
 _preparation = ContextVar("prior_preparation", default=None)
 
@@ -101,8 +106,7 @@ def _native(prior):
         raise ValueError("A prior template must be unnamed and unobserved; use pm.*.dist")
     op = prior.owner.op
     if not (
-        type(op).__module__.startswith(("pytensor.", "pymc."))
-        or isinstance(op, (PairwiseL1RV, SpikeAndSlabRV))
+        type(op).__module__.startswith(("pytensor.", "pymc.")) or type(op) in _custom_prior_ops
     ) or not (
         isinstance(op, RandomVariable)
         or isinstance(op, SymbolicRandomVariable)
@@ -327,8 +331,8 @@ def bind_prior(
 ) -> TensorVariable:
     """Give one independent owner a native draw, preserving event axes/transforms."""
     op = prior.owner.op
-    if isinstance(op, SpikeAndSlabRV):
-        return op.bind(prior, name=name, shape=shape, dims=dims)
+    if (bind := _custom_prior_ops.get(type(op))) is not None:
+        return bind(prior, name=name, shape=shape, dims=dims)
     event_ndim = op.ndim_supp
     batch_shape = shape[:-event_ndim] if event_ndim else shape
     # Native symbolic resizing rebuilds the law, so preserve its dtype here too.

@@ -24,13 +24,13 @@ for counts, proportions, and plots.
 | API | Purpose |
 | --- | --- |
 | [`model.summary()`](reference/generated/pyfcirt.Model.summary.md) | Review the prepared model, its data, and its parameter settings. |
-| [`model.set_priors()`](reference/generated/pyfcirt.Model.set_priors.md) | Override selected default priors. |
+| [`model.set_priors()`](reference/generated/pyfcirt.Model.set_priors.md) | Override selected default priors within each parameter's support. |
 | [`model.available_covariate_targets()`](reference/generated/pyfcirt.Model.available_covariate_targets.md) | Find the parameters that can use covariates and the tables they need. |
 | [`model.add_regressions()`](reference/generated/pyfcirt.Model.add_regressions.md) | Add covariates to trait scores or measurement parameters. |
 | [`model.set_population()`](reference/population.md#register-a-grouped-population) | Register the person table and group-specific trait distributions. |
 | [`model.add_dif_terms()`](reference/dif.md#add-dif-terms) | Add respondent predictors to selected measurement parameters, with hierarchical or fixed-strength shrinkage, or a point-zero spike-and-slab prior (experimental). |
 | [`model.prior_predictive()`](reference/generated/pyfcirt.prior_predictive.md) | Check which response patterns the priors imply before fitting. |
-| [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Fit the model and obtain posterior draws. |
+| [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Fit the model and save posterior draws for the selected outputs. |
 
 ## Check sampling and model fit
 
@@ -54,7 +54,8 @@ with `model.idata`.
 | [`fc.waic()`](reference/generated/pyfcirt.waic.md) | Estimate expected predictive accuracy from pointwise log likelihoods. |
 | [`fc.dic()`](reference/generated/pyfcirt.dic.md) | Compute the deviance information criterion from pointwise log likelihoods. |
 
-Use the same observations and likelihood units when comparing models.
+Use the same observations and likelihood units when comparing models. Saved log
+likelihood is reused only for the posterior run that produced it.
 
 ## Interpret and report results
 
@@ -67,6 +68,9 @@ Use the same observations and likelihood units when comparing models.
 | [`fc.plot_ridge()`](reference/generated/pyfcirt.plot_ridge.md) | Plot the posterior distributions of selected trait scores. |
 | [`model.information()`](reference/generated/pyfcirt.information.md) | Evaluate how much measurement information the responses provide at a trait level. |
 | [`model.reliability()`](reference/generated/pyfcirt.reliability.md) | Estimate score reliability from posterior trait scores and their uncertainty. |
+
+Analysis uses the prepared fixed values or the result tree's `fixed_parameters` group.
+The [R DIF interface](reference/r_api.md) supports the same Bayes factor options.
 
 ## Score new respondents or simulate data
 

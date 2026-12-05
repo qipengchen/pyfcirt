@@ -12,7 +12,6 @@ from numbers import Integral
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
 
-import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -431,11 +430,11 @@ class PreparedInputs:
         return tuple(block for blocks in self._blocks_by_scope.values() for block in blocks)
 
     @cached_property
-    def blocks_by_kind(self):
+    def blocks_by_kind(self) -> MappingProxyType[str, tuple[ParameterBlock, ...]]:
         groups = defaultdict(list)
         for block in self.blocks:
             groups[block.kind].append(block)
-        return groups
+        return MappingProxyType({kind: tuple(blocks) for kind, blocks in groups.items()})
 
     @cached_property
     def parameter_uses(self):
@@ -1213,9 +1212,10 @@ def _validate_parameter_support(parameters, layouts, *, fixed=None):
                 eps = 8 * np.finfo(values.dtype).eps if values.dtype.kind == "f" else 0
                 if not np.allclose(covariance, covariance.swapaxes(-1, -2), rtol=eps, atol=eps):
                     raise ValueError("covariance: covariance must be symmetric")
-                chol = jnp.linalg.cholesky(covariance, symmetrize_input=False)
-                if not bool(jnp.isfinite(chol).all()):
-                    raise ValueError("covariance: covariance must be positive definite")
+                try:
+                    np.linalg.cholesky(covariance)
+                except np.linalg.LinAlgError as error:
+                    raise ValueError("covariance: covariance must be positive definite") from error
                 correlation = layouts.get("trait_correlation")
                 if (
                     len(layout.shape) == 3

@@ -45,7 +45,8 @@ def simulate(
     Truth is stored under parameters/generation, never as a posterior or as the
     fixed conditions of the returned model. No posterior MCMC is performed.
     """
-    from pyfcirt.analysis.prediction import _jax_key, _native_forward, _seed
+    from pyfcirt.analysis.prediction import _jax_key, _native_forward
+    from pyfcirt.common.validation import validate_seed
     from pyfcirt.data.prepare import (
         _calibration_values,
         _prepare_automatic_generation,
@@ -71,7 +72,7 @@ def simulate(
         raise ValueError(
             "Automatic design options require a model name or declaration, or no model"
         )
-    seed = _seed(random_seed)
+    seed = validate_seed(random_seed)
     entropy = randbits(128) if seed is None else seed
     selection, forward = jax.random.split(_jax_key(entropy))
     forward_seed = int(jax.random.bits(forward, dtype=jnp.uint32))

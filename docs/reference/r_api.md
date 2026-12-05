@@ -59,7 +59,10 @@ at zero and one. The focal groups' means and covariance are free by default.
 ```r
 m$available_covariate_targets(level = NULL, kind = NULL)
 m$add_dif_terms(targets, formula = NULL, ...)
-m$dif_summary(contrasts = NULL, at = NULL, prob = 0.95, significant_only = FALSE)
+m$dif_summary(
+  contrasts = NULL, at = NULL, prob = 0.95, significant_only = FALSE,
+  bayes_factor = FALSE, prior_draws = 4000L, random_seed = NULL
+)
 ```
 
 - `targets` accepts a character vector or a named list of target settings.
@@ -85,6 +88,9 @@ m$dif_summary(contrasts = NULL, at = NULL, prob = 0.95, significant_only = FALSE
   Use a two-element list of profile vectors for a joint-group comparison.
   `prob` sets the equal-tailed interval probability, and
   `significant_only = TRUE` keeps rows whose intervals exclude zero.
+  Set `bayes_factor = TRUE` for one eligible two-group TIRT contrast.
+  `prior_draws` and `random_seed` control prior sampling. Pass integer
+  values such as `4000L` and `42L`.
 
 On a fresh prepared model, give different priors to loadings and cutpoints
 with one declaration:

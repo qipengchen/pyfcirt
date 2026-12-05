@@ -10,6 +10,7 @@ import jax.numpy as jnp
 import numpy as np
 import pandas as pd
 
+from pyfcirt.common.validation import validate_seed
 from pyfcirt.inference.task import run_chain, warmup
 
 
@@ -61,12 +62,7 @@ def sample_task(
         or initial_step_size <= 0
     ):
         raise ValueError("initial_step_size must be finite and positive")
-    if random_seed is not None and (
-        isinstance(random_seed, (bool, np.bool_))
-        or not isinstance(random_seed, Integral)
-        or random_seed < 0
-    ):
-        raise ValueError("random_seed must be None or a nonnegative integer")
+    random_seed = validate_seed(random_seed)
     if isinstance(var_names, str):
         raise TypeError("var_names must be a sequence of native output names")
     available = set(graph.output_names).intersection(graph.model.named_vars)
@@ -79,7 +75,7 @@ def sample_task(
         raise ValueError("Storage selection must contain distinct available native output names")
     draws, tune, chains, max_treedepth = map(int, (draws, tune, chains, max_treedepth))
     target_accept, initial_step_size = float(target_accept), float(initial_step_size)
-    seeds = np.random.SeedSequence(randbits(128) if random_seed is None else int(random_seed))
+    seeds = np.random.SeedSequence(randbits(128) if random_seed is None else random_seed)
     key = jax.random.wrap_key_data(jnp.asarray(seeds.generate_state(2, dtype=np.uint32)))
     warm_key, draw_key = jax.random.split(key)
     start = perf_counter()

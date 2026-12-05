@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 from itertools import combinations, repeat
 from warnings import warn
 
@@ -12,6 +12,7 @@ from scipy.cluster.hierarchy import DisjointSet
 from pyfcirt.data.arrays import LayoutBuilder
 from pyfcirt.data.coordinates import block_constraint, freeze_prior_groups
 from pyfcirt.models.priors import (
+    PriorPreparation,
     prior_shape,
     prior_support,
     require_proper,
@@ -607,7 +608,7 @@ def _resolve_measurement_priors(ds, owners, measurements):
     """Resolve priors from active roles, then check sharing and each concrete shape."""
     scopes = (*owners, *measurements)
     active_roles = {scope["name"]: _roles(ds, scope["blocks"]) for scope in scopes}
-    requests, owner_roles = {}, {}
+    requests, owner_roles, declaration_keys = {}, {}, {}
     for owner in owners:
         overlap_roles = owner.pop("_overlap_roles", ())
         shared_roles = active_roles[owner["name"]] | frozenset(overlap_roles)
@@ -615,18 +616,20 @@ def _resolve_measurement_priors(ds, owners, measurements):
         for index in owner["units"]:
             measurement = measurements[index]
             spec = measurement["specification"]
-            if id(spec) not in requests:
-                requests[id(spec)] = spec, set()
-            requests[id(spec)][1].update(shared_roles | active_roles[measurement["name"]])
+            key = (
+                type(spec),
+                PriorPreparation.key(tuple(getattr(spec, f.name) for f in fields(spec))),
+            )
+            declaration_keys[index] = key
+            _, roles = requests.setdefault(key, (spec, set()))
+            roles.update(shared_roles | active_roles[measurement["name"]])
     resolved_specs = {
         key: resolve_spec(spec, active_roles=frozenset(roles))
         for key, (spec, roles) in requests.items()
     }
     for owner in owners:
         overlap_roles, shared_roles = owner_roles[owner["name"]]
-        resolved = [
-            resolved_specs[id(measurements[index]["specification"])] for index in owner["units"]
-        ]
+        resolved = [resolved_specs[declaration_keys[index]] for index in owner["units"]]
         for index, spec in zip(owner["units"], resolved, strict=True):
             measurements[index]["specification"] = spec
         for role in shared_roles:

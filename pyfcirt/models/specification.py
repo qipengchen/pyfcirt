@@ -97,7 +97,7 @@ class _Parameter:
     graded_role: str | None = None
     reference: Literal["first", "diagonal", "group", "group_diagonal"] | None = None
     derived: bool = False
-    domain: Literal["real", "positive", "unit"] = "real"
+    domain: Literal["real", "positive", "unit", "correlation"] = "real"
     bounds: tuple[str, float] | None = None
     ordered: bool = False
     shared: bool = False

@@ -257,6 +257,15 @@ class RegressionTarget:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class DifStrengthSpec:
+    """Prepared prior and transform for a shared DIF shrinkage strength."""
+
+    prior: TensorVariable
+    squared: bool
+    upper: float | None = None
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class PreparedRegression:
     """One fitted design with native templates and resolved parameter layout views."""
 
@@ -268,7 +277,7 @@ class PreparedRegression:
     coefficient_entries: np.ndarray
     targets: tuple[RegressionTarget, ...]
     standardized_coefficients: np.ndarray | None = None
-    dif_strength: tuple[TensorVariable, bool, float | None] | None = None
+    dif_strength: DifStrengthSpec | None = None
 
     @property
     def person_effects(self) -> bool:

@@ -34,6 +34,8 @@ class ModelGraph:
     prepared: object
     parameters: dict
     responses: tuple[ResponseBinding, ...] = ()
+    sampling_outputs: frozenset[str] = frozenset()
+    _forward: bool = field(default=False, repr=False)
     _calibration_graph: tuple[pm.Model, dict] | None = field(default=None, repr=False)
     _evaluation: ModelGraph | None = field(default=None, repr=False)
     _stochastic_finals: dict | None = field(default=None, init=False, repr=False)
@@ -75,10 +77,14 @@ class ModelGraph:
                     )[2],
                     dims=("trait", "trait_aux"),
                 )
+            outputs = factory.bindings.keys() | factory.reported
+            if MARGINAL_CORRELATION in model.named_vars:
+                outputs.add(MARGINAL_CORRELATION)
             graph = cls(
                 model=model,
                 prepared=prepared,
                 parameters=factory.bindings,
+                sampling_outputs=frozenset(outputs),
             )
             graph.responses = tuple(
                 batch.specification.distribution.bind(
@@ -92,6 +98,15 @@ class ModelGraph:
         if prepared.fixed_parameters is None and approximation is None:
             return graph
         return graph._condition_calibration(approximation)
+
+    def sampling_names(self):
+        """Select registered outputs that depend on current free variables."""
+        free = set(self.model.free_RVs)
+        return [
+            node.name
+            for node in self.model.unobserved_RVs
+            if node.name in self.sampling_outputs and not free.isdisjoint(ancestors([node]))
+        ]
 
     def _condition_calibration(self, approximation):
         """Apply the calibration values and retain the nodes scoring will consume."""
@@ -290,9 +305,12 @@ class ModelGraph:
 
     def evaluation(self, *, var_names=()):
         """Reuse one native clone and attach requested existing output expressions."""
-        if self._evaluation is None:
-            self._evaluation = self._clone()
-        view = self._evaluation
+        if self._forward:
+            view = self
+        else:
+            if self._evaluation is None:
+                self._evaluation = self._clone()
+            view = self._evaluation
         # Register optional outputs on the evaluation view only. In particular,
         # ranking-region integration must not enter the calibration NUTS target.
         pending = set(var_names) - view.model.named_vars.keys()
@@ -387,12 +405,14 @@ class ModelGraph:
                         augmentation=augmentation,
                     )
                 )
-        view = type(self)(
-            model=model, prepared=self.prepared, parameters=retained, responses=tuple(responses)
+        return type(self)(
+            model=model,
+            prepared=self.prepared,
+            parameters=retained,
+            responses=tuple(responses),
+            sampling_outputs=self.sampling_outputs,
+            _forward=forward,
         )
-        if forward:
-            view._evaluation = view
-        return view
 
 
 def _retain_outputs(model, names):

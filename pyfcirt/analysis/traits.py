@@ -124,7 +124,8 @@ def trait_summary(
             local_positions.reshape(positions.shape),
         )
         required.append("regression_coefficient")
-    nodes = {key: _fixed_entries(layouts[key], prepared.fixed_parameters) for key in required}
+    fixed = data._fixed_reference
+    nodes = {key: _fixed_entries(layouts[key], fixed) for key in required}
     if coefficient_entries is not None:
         nodes["regression_coefficient"] = tuple(
             value.ravel()[coefficient_entries] for value in nodes["regression_coefficient"]

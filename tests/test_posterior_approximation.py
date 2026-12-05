@@ -661,7 +661,9 @@ def test_native_draw_reuse_checks_noncentered_coordinates(tmp_path, monkeypatch)
     native = original.build()
     altered = changed.build()
     (coefficient,) = set(native.free_RVs) & set(ancestors([native["regression_coefficient"]]))
-    assert coefficient.name.removesuffix("_raw") not in native.named_vars
+    assert coefficient.name.endswith("_noncentered_raw")
+    assert coefficient.name not in original._sampling_names()
+    assert original._sampling_names([coefficient.name]) == [coefficient.name]
     assert native.eval_rv_shapes()[coefficient.name] == altered.eval_rv_shapes()[coefficient.name]
     for graph, location in ((native, 0.4), (altered, 1.4)):
         raw, final = pm.draw(

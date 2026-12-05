@@ -11,7 +11,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from pyfcirt.analysis.output import posterior_samples
+from pyfcirt.analysis.output import fixed_reference, posterior_samples
 from pyfcirt.data.coordinates import select_units
 from pyfcirt.models.priors import PriorPreparation
 
@@ -360,7 +360,7 @@ def _summary_samples(model, idata):
     return posterior, idata.attrs.get("inference_method", "mcmc")
 
 
-def _entry_tables(prepared, layouts, masks, fields, options, columns, posterior, method):
+def _entry_tables(prepared, layouts, masks, fields, options, columns, posterior, method, fixed):
     """Summarize canonical entries once; labels and usage never identify sample values."""
     from arviz_base import extract
     from arviz_stats import summary
@@ -382,7 +382,6 @@ def _entry_tables(prepared, layouts, masks, fields, options, columns, posterior,
         raise ValueError(
             "coords must select existing parameter dimensions or auxiliary coordinates"
         )
-    fixed = prepared.fixed_parameters
     auto = options["round_to"] == "auto"
     if auto:
         options["round_to"] = "none"
@@ -679,7 +678,7 @@ def coef(
         )
     )
     entries, formatting = _entry_tables(
-        prepared, layouts, masks, fields, options, columns, posterior, method
+        prepared, layouts, masks, fields, options, columns, posterior, method, data._fixed_reference
     )
     if entries.empty:
         return pd.DataFrame(
@@ -1031,7 +1030,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         lines.append("  " + (str(label) + ": " if label else "") + description)
         if details:
             lines.append("    IDs: " + repr(tuple(group.unit)))
-    fixed = prepared.fixed_parameters or {}
+    fixed = fixed_reference(prepared, data.idata if isinstance(data, Model) else None) or {}
     posterior_calibrated = isinstance(data, Model) and data._posterior_calibrated
     if posterior_calibrated:
         lines.append("Calibration: posterior approximation")

@@ -15,6 +15,8 @@ from scipy.interpolate import PchipInterpolator
 from scipy.linalg import helmert
 from scipy.stats import qmc
 
+from pyfcirt.models.priors import register_prior_op
+
 
 def group_basis(groups):
     """Map independent coordinates to zero-sum effects in group order."""
@@ -129,6 +131,9 @@ class PairwiseL1RV(RandomVariable):
             result[filled : filled + len(accepted)] = accepted
             filled += len(accepted)
         return result.reshape((*shape, groups - 1))
+
+
+register_prior_op(PairwiseL1RV)
 
 
 class PairwiseL1(pm.Continuous):

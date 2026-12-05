@@ -20,6 +20,7 @@ from pytensor.graph.traversal import ancestors
 from scipy.special import ndtr
 
 from pyfcirt.analysis.output import posterior_samples
+from pyfcirt.common.validation import validate_seed
 
 
 def _paired_draws(model, posterior, names, inputs_only, shapes):
@@ -78,11 +79,7 @@ def _options(method, components, random_seed):
         raise ValueError("components must contain distinct integers at least two")
     if len(set(components)) != len(components):
         raise ValueError("components must not contain duplicates")
-    if random_seed is not None and (
-        isinstance(random_seed, (bool, np.bool_)) or not isinstance(random_seed, (int, np.integer))
-    ):
-        raise TypeError("random_seed must be an integer or None")
-    return components, None if random_seed is None else int(random_seed)
+    return components, validate_seed(random_seed)
 
 
 def _marginal_pit(values, fitted):
@@ -113,7 +110,7 @@ def _fit(states, *, method, components, random_seed):
     except ImportError as error:
         raise ImportError("Fitting a posterior density requires pyfcirt[posterior]") from error
 
-    rng = pm.util.get_random_generator(random_seed, copy=True)
+    seeds = np.random.SeedSequence(random_seed)
     chains, draws, dimension = states.shape
     diagonal = method == "mean_field"
     fits = []
@@ -136,7 +133,8 @@ def _fit(states, *, method, components, random_seed):
         return scaler, standardized
 
     def fit(values, count, stage):
-        seed = int(rng.integers(0, 2**32, dtype=np.uint32))
+        (fit_seed,) = seeds.spawn(1)
+        seed = int(fit_seed.generate_state(1)[0])
         record = {"stage": stage, "components": int(count), "seed": seed}
         fits.append(record)
         try:
@@ -375,7 +373,8 @@ class PosteriorApproximation:
             coordinates = {name: paired[name].values for name in names}
         densities, diagnostics = {}, {}
         shape = posterior.sizes["chain"], posterior.sizes["draw"]
-        for kind, group in groups.items():
+        seeds = np.random.SeedSequence(random_seed).spawn(len(groups))
+        for (kind, group), seed in zip(groups.items(), seeds, strict=True):
             states = np.concatenate(
                 [coordinates[name].reshape(*shape, -1) for name in group],
                 axis=-1,
@@ -383,7 +382,10 @@ class PosteriorApproximation:
             if not states.size or not np.isfinite(states).all():
                 raise ValueError(f"{kind}: posterior coordinates must be nonempty and finite")
             *density, diagnostics[kind] = _fit(
-                states, method=method, components=components, random_seed=random_seed
+                states,
+                method=method,
+                components=components,
+                random_seed=int(seed.generate_state(1, dtype=np.uint64)[0]),
             )
             for array in density:
                 array.flags.writeable = False

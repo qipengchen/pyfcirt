@@ -11,9 +11,13 @@ import xarray as xr
 from arviz_stats import bayes_factor as arviz_bayes_factor
 from arviz_stats import eti
 
-from pyfcirt.analysis.output import posterior_samples
+from pyfcirt.analysis.output import final_parameter_sources, posterior_samples
+from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design
 from pyfcirt.covariates.model import effective_coefficients, offset_parameter
+
+_ENTRY_COLUMNS = ("parameter_id", "units", "statement", "pair", "trait", "position")
+_BF_SCALES = {("loading", "log"): "log_loading", ("cutpoint", "identity"): "cutpoint"}
 
 
 def _profiles(plans, at, contrasts):
@@ -92,28 +96,25 @@ def _profiles(plans, at, contrasts):
 def _draw_reader(model):
     posterior = posterior_samples(model.idata)
     fixed = model._fixed_reference
+    prepared = model.prepared
+    sample_dims = ("chain", "draw")
     sample_shape = (posterior.sizes["chain"], posterior.sizes["draw"])
     cache = {}
 
     def read(kind, entries):
         if kind not in cache:
-            layout = model.prepared.parameter_layouts[kind]
-            if fixed is not None and kind in fixed:
-                values = fixed[kind].transpose(*layout.dims)
-            elif kind in posterior:
-                values = posterior[kind].transpose("chain", "draw", *layout.dims)
-            elif not layout.free_flat.size:
-                values = layout.fixed.ravel()
-            else:
-                raise ValueError(f"Missing DIF posterior parameter {kind!r}")
-            if not isinstance(values, np.ndarray):
-                values = values.stack(parameter_entry=layout.dims, create_index=False)
-            cache[kind] = values
+            layout = prepared.parameter_layouts[kind]
+            source, _, dimensions = next(
+                final_parameter_sources(prepared, {kind: layout}, fixed, posterior, sample_dims)
+            )
+            cache[kind] = (
+                source[kind]
+                .transpose(*dimensions, *layout.dims)
+                .stack(parameter_entry=layout.dims, create_index=False)
+            )
         values = cache[kind]
         flattened = entries.ravel()
         shape = (int(np.prod(sample_shape)), *entries.shape)
-        if isinstance(values, np.ndarray):
-            return np.broadcast_to(values[entries], shape)
         selected = values.isel(parameter_entry=flattened).values
         if selected.ndim == 1:
             return np.broadcast_to(selected.reshape(entries.shape), shape)
@@ -152,7 +153,7 @@ def _entry_labels(prepared, kind, positions):
     )
     parameter["trait"] = _entity_labels(parameter.trait_index, constant.trait.values)
     parameter["position"] = parameter.cutpoint_position.where(parameter.cutpoint_position >= 0) + 1
-    return parameter[["parameter_id", "units", "statement", "pair", "trait", "position"]]
+    return parameter[list(_ENTRY_COLUMNS)]
 
 
 def _contrast_offsets(matrix, coefficients):
@@ -243,6 +244,7 @@ def _bf_prior_reader(model, pairs, *, draws, random_seed):
         raise ValueError("Select one categorical contrast to compute Bayes factors")
     if isinstance(draws, bool) or not isinstance(draws, Integral) or draws < 40:
         raise ValueError("prior_draws must be an integer of at least 40")
+    random_seed = validate_seed(random_seed)
     if model._prior_conditioning() != "full prior" or model._fixed_reference is not None:
         raise ValueError("Bayes factors require the original calibration fit")
 
@@ -328,6 +330,9 @@ def summarize_dif(
                 if len(tested) != 1 or len(tested[0][2]) != len(positions):
                     raise ValueError("Bayes factors require one free DIF coefficient per target")
                 plan, matrix, selected, link, offsets = tested[0]
+                scale = _BF_SCALES.get((kind, link))
+                if scale is None:
+                    raise ValueError(f"Bayes factors do not support {kind!r} with link {link!r}")
                 inclusion_prob = _check_bf_plan(
                     prepared, plan, matrix, group_count=group_counts[plan.name]
                 )
@@ -339,7 +344,7 @@ def summarize_dif(
                     evidence = _bf_fields(contrast_draws, prior[1] - prior[0])
                 else:
                     evidence = _spike_evidence(contrast_draws, inclusion_prob)
-                evidence["bf_scale"] = "log_loading" if link == "log" else "cutpoint"
+                evidence["bf_scale"] = scale
             results.append(
                 _entry_labels(prepared, kind, positions).assign(
                     parameter=kind,
@@ -355,5 +360,22 @@ def summarize_dif(
                     **evidence,
                 )
             )
+    if not results:
+        columns = [
+            *_ENTRY_COLUMNS,
+            "parameter",
+            "predictor",
+            "reference",
+            "compared",
+            "reference_mean",
+            "compared_mean",
+            "mean",
+            "lower",
+            "upper",
+            "detected",
+        ]
+        if bayes_factor:
+            columns.extend(("BF10", "BF01", "bf_scale"))
+        return pd.DataFrame(columns=columns)
     summary = pd.concat(results, ignore_index=True)
     return summary.loc[summary.detected].reset_index(drop=True) if significant_only else summary

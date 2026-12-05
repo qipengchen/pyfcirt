@@ -13,20 +13,12 @@ import numpy as np
 import xarray as xr
 
 from pyfcirt.analysis.output import pool_log_likelihood, posterior_samples, prepare_output
-from pyfcirt.common.validation import has_labelled_axes
+from pyfcirt.common.validation import has_labelled_axes, validate_seed
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
 
 _SOURCE_COORDS = ("source_chain", "source_draw")
-
-
-def _seed(value):
-    if value is not None and (
-        isinstance(value, (bool, np.bool_)) or not isinstance(value, Integral) or value < 0
-    ):
-        raise ValueError("random_seed must be None or a nonnegative integer")
-    return None if value is None else int(value)
 
 
 def _jax_key(seed):
@@ -94,7 +86,8 @@ def _native_forward(
             if axis in posterior.coords
         }
     )
-    final = _select_states(final, draws, random_seed)
+    selection, forward = np.random.SeedSequence(random_seed).spawn(2)
+    final = _select_states(final, draws, int(selection.generate_state(1, dtype=np.uint64)[0]))
     if not names:
         return final
     # PyMC's trace converter reads sample axes from its first array.
@@ -109,7 +102,7 @@ def _native_forward(
         var_names=list(names),
         sample_vars=list(sample_names),
         freeze_vars=list(final.data_vars),
-        random_seed=random_seed,
+        random_seed=int(forward.generate_state(1, dtype=np.uint64)[0]),
         progressbar=progressbar,
         extend_inferencedata=False,
         idata_kwargs=bindings.idata_kwargs(),
@@ -198,7 +191,7 @@ def posterior_predictive(
     """Draw responses and requested probability/shape outputs in one native forward operation."""
     if not isinstance(include_probabilities, bool) or not isinstance(store, bool):
         raise TypeError("include_probabilities and store must be boolean")
-    seed = _seed(random_seed)
+    seed = validate_seed(random_seed)
     posterior = posterior_samples(model.idata, mcmc=True)
     batches = model.prepared.batches
     optional = {}
@@ -236,7 +229,7 @@ def prior_predictive(
     bindings = model._bindings.evaluation()
     response_names = [batch.response_name for batch in model.prepared.batches]
     parameter_names = list(bindings.parameters)
-    sampled = bindings.prior_draws(draws=int(draws), random_seed=_seed(random_seed))
+    sampled = bindings.prior_draws(draws=int(draws), random_seed=validate_seed(random_seed))
     groups = dict(prior=sampled[parameter_names], prior_predictive=sampled[response_names])
     return _prediction_result(
         model,
@@ -260,7 +253,9 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
     prepared = model.prepared
     obs = prepared.constant_data.get_index("obs")
     cached = positions = None
-    if (group := model.idata.get("log_likelihood")) is not None:
+    run = model.idata.attrs.get("posterior_run_id")
+    group = model.idata.get("log_likelihood")
+    if run is not None and group is not None and group.attrs.get("posterior_run_id") == run:
         stored = group["response"]
         if has_labelled_axes(stored, ("chain", "draw", "obs")) and all(
             stored.indexes[axis].equals(posterior.indexes[axis]) for axis in ("chain", "draw")
@@ -285,6 +280,8 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
         else {}
     )
     result = pool_log_likelihood(prepared, values, cached=cached, positions=positions).to_dataset()
+    if run is not None:
+        result.attrs["posterior_run_id"] = run
     if store:
         model._publish_outputs({"log_likelihood": result})
         return model.idata["log_likelihood"]["response"]

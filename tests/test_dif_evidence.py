@@ -120,6 +120,30 @@ def test_dif_shared_strength_and_fixed_override(law):
     assert np.all((np.array(vals) >= 1) & (np.array(vals) <= 3))
 
 
+def test_dif_evidence_validates_seed_and_scale_and_preserves_empty_columns(monkeypatch):
+    model = _tirt("laplace")
+    model.attach_samples(_prior_as_samples(model, draws=80))
+    options = dict(contrasts={"site": ("A", "B")}, bayes_factor=True, prior_draws=80)
+    with pytest.raises(ValueError, match="random_seed"):
+        model.dif_summary(**options, random_seed=True)
+
+    expected = model.dif_summary(**options, random_seed=np.int64(42))
+    pools = model.prepared.person_effect_pools
+    invalid = {
+        **pools,
+        "loading": [(plan, lookup, "identity") for plan, lookup, _ in pools["loading"]],
+    }
+    with monkeypatch.context() as patch:
+        patch.setitem(model.prepared.__dict__, "person_effect_pools", invalid)
+        with pytest.raises(ValueError, match="'loading' with link 'identity'"):
+            model.dif_summary(**options, random_seed=42)
+
+    monkeypatch.setitem(model.prepared.__dict__, "person_effect_pools", {})
+    empty = model.dif_summary(**options, significant_only=True)
+    assert empty.empty
+    assert empty.columns.equals(expected.columns)
+
+
 def test_bayes_factor_rejects_a_single_comparison_from_three_groups():
     model = _tirt("laplace", sites=("A", "B", "C"))
     model.attach_samples(_prior_as_samples(model, draws=80))

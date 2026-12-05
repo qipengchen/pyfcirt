@@ -67,7 +67,7 @@ indices and constraints instead of reprocessing raw tables or reselecting anchor
   gathers and native observation registration. Its categorical and Beta response
   builder binds the same model kernel arguments for inference and information.
 - `pyfcirt/models/assembly.py` composes one native ModelGraph from prepared bindings.
-  It owns native calibration interventions, retained graph outputs, the evaluation
+  It owns native calibration interventions, retained and reported graph outputs, the evaluation
   clone, response-expression rebinding, bounded deterministic point compilation
   and native-coordinate identity.
   It consumes prepared data.
@@ -101,8 +101,8 @@ indices and constraints instead of reprocessing raw tables or reselecting anchor
 ### Results and analysis
 
 - `pyfcirt/analysis/output.py` owns validated posterior access, final
-  parameter-point extraction and atomic result publication. It attaches prepared
-  identities and replaces posterior-dependent results.
+  parameter sources, point extraction and atomic result publication. It attaches
+  prepared identities and replaces posterior-dependent results.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction
   and pooled marginal response log likelihood.
 - `pyfcirt/analysis/summary.py` presents data/model/response summaries and coefficient
@@ -129,8 +129,7 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
   independent point or posterior scoring models. It supplies remaining native
   RV means for the fixed complement and passes Model-verified respondent exclusions
   to data preparation. It reuses prior binding and ordinary Model.fit.
-- `pyfcirt/common/validation.py` owns small identifier/frame primitives shared by input
-  preparation and feature encoding; it is not a second model validator.
+- `pyfcirt/common/validation.py` owns shared identifier, frame and random seed validation.
 - `pyfcirt/scoring/approximation.py` fits per-kind densities in PyMC's
   unconstrained coordinates and applies them to native graphs at runtime.
 - `pyfcirt/inference/conditional_mode.py` owns regional proposals and native independence-MH.

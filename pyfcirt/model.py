@@ -15,6 +15,7 @@ from pyfcirt.analysis import checks, information, prediction, reliability, summa
 from pyfcirt.analysis.output import (
     POSTERIOR_DEPENDENT_GROUPS,
     finalize_samples,
+    fixed_reference,
     parameter_point,
     posterior_samples,
     prepare_outputs,
@@ -262,10 +263,7 @@ class Model:
     @property
     def _fixed_reference(self) -> xr.Dataset | None:
         """Use the prepared point or an externally supplied reference for analysis."""
-        if (fixed := self.prepared.fixed_parameters) is not None:
-            return fixed
-        exported = self.idata.get("fixed_parameters")
-        return None if exported is None else exported.dataset
+        return fixed_reference(self.prepared, self.idata)
 
     @property
     def _point_calibrated(self) -> bool:
@@ -602,18 +600,7 @@ class Model:
         """Select outputs and retain final calibration parameters needed by consumers."""
         if isinstance(var_names, str):
             raise TypeError("var_names must be a sequence of variable names")
-        if var_names is None:
-            from pytensor.graph.traversal import ancestors
-
-            model = self._bindings.model
-            free = set(model.free_RVs)
-            selected = [
-                variable.name
-                for variable in model.unobserved_RVs
-                if not variable.name.endswith("_raw") and not free.isdisjoint(ancestors([variable]))
-            ]
-        else:
-            selected = list(var_names)
+        selected = self._bindings.sampling_names() if var_names is None else list(var_names)
         if self._calibration_prior is not None:
             selected.extend(
                 name for name in self._calibration_prior.var_names if name not in selected

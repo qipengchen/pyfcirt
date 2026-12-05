@@ -34,7 +34,7 @@ def set_platform(
         updates.update(
             jax_platform_name="", jax_platforms="cpu" if platform == "cpu" else f"{platform},cpu"
         )
-    current = jax.config.values
+    previous = {name: jax.config.values[name] for name in (*updates, "jax_enable_x64")}
     previous_precision = pytensor.config.floatX
     may_initialize = platform is not None and not backends_are_initialized()
     try:
@@ -48,8 +48,9 @@ def set_platform(
     except BaseException:
         if pytensor.config.floatX != previous_precision:
             pytensor.config.floatX = previous_precision
-        for name in updates:
-            jax.config.update(name, current[name])
+        for name, value in previous.items():
+            if jax.config.values[name] != value:
+                jax.config.update(name, value)
         # Clear only clients created during this call.
         if may_initialize and backends_are_initialized():
             clear_backends()

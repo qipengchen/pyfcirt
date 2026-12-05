@@ -1,5 +1,8 @@
 # Runtime posterior approximation
 
+A nonnegative integer `random_seed` makes the fit reproducible. Each parameter
+group and mixture fit receives an independent stream.
+
 Fit an incoming calibration prior from saved posterior draws and use it to
 score a new batch. Posterior-approximation scoring and recursive calibration
 are experimental. `Model.posterior_approximation()` defaults to one joint

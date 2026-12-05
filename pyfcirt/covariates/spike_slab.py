@@ -4,6 +4,8 @@ import numpy as np
 import pymc as pm
 from pytensor.tensor.random.op import RandomVariable
 
+from pyfcirt.models.priors import register_prior_op
+
 
 class SpikeAndSlabRV(RandomVariable):
     """Scalar prior declaration for a zero point mass and a Normal slab."""
@@ -26,4 +28,5 @@ class SpikeAndSlabRV(RandomVariable):
         return pm.Deterministic(name, included * slab, dims=dims)
 
 
+register_prior_op(SpikeAndSlabRV, bind=SpikeAndSlabRV.bind)
 spike_and_slab = SpikeAndSlabRV()
