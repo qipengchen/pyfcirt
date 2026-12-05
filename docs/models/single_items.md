@@ -1,7 +1,3 @@
----
-orphan: true
----
-
 # Binary and ordinal measurement models
 
 These supplementary notes define the single-item response laws and parameter
@@ -39,15 +35,16 @@ without being repeated across posterior draws.
   including multidimensional designs.
   Inactive loadings are zero; with the default population, trait means and variances
   are zero and one. The common estimated discrimination carries the response scale.
-  The default common-discrimination
-  prior is LogNormal(0.25, 0.5), on the log scale. It differs from mirt's `Rasch`
-  option, which fixes the slope and estimates trait variances.
+  The mirt `Rasch` option fixes the slope and estimates trait variances.
   The fixed activity design must distinguish the named dimensions.
 - `DichotomousIRT(kind="2PL")` estimates loadings, with $c_j=0$ and $d_j=1$.
 - `DichotomousIRT(kind="3PL")` also estimates $c_j$, retaining $d_j=1$.
 - `DichotomousIRT(kind="4PL")` estimates both asymptotes, with $0\le c_j<d_j\le1$.
 
-Default priors are listed in the [Dichotomous IRT API reference](../reference/generated/pyfcirt.DichotomousIRT.md).
+The default `loading_magnitude` prior for all four forms is
+$\operatorname{LogNormal}(0.25,0.5)$, with mean and SD on the log scale.
+See the [Dichotomous IRT API reference](../reference/generated/pyfcirt.DichotomousIRT.md)
+for the full set of defaults.
 The default templates are $c_j\sim\mathrm{Beta}(1,4)$ and
 $d_j\sim\mathrm{Beta}(4,1)$, each covering the full unit interval. The upper prior is conditioned on
 exceeding the lower asymptote; it is not an independent prior permitting crossed
@@ -70,7 +67,8 @@ P(Y_{pj}=k)=
 \qquad v_{j0}=0.
 $$
 
-`loading_magnitude` contains active loadings $a_j$. `category_intercept` is the prior role
+`loading_magnitude` contains active loadings $a_j$, with default prior
+$\operatorname{LogNormal}(0.25,0.5)$. `category_intercept` is the prior role
 for $v_{jk}$ values. Posterior arrays retain the prepared item/category coordinates; use
 `coef()` or inspect `model.idata["posterior"]` for the actual node names. An item with
 $C_j$ categories has $C_j-1$ free intercepts. These are **not ordered thresholds**: the

@@ -1,7 +1,3 @@
----
-orphan: true
----
-
 # Thurstonian IRT (TIRT)
 
 These supplementary notes explain TIRT's comparison likelihood, parameter

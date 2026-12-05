@@ -1,14 +1,10 @@
----
-orphan: true
----
-
 # Generalized Thurstonian unfolding model (GTUM)
 
 These supplementary notes explain GTUM's distance utility, category coding and
 optional block effects. The [GTUM example](../tutorials/gtum_workflow.ipynb) introduces the
-default priors and analyzes simulated binary comparisons. `GTUM()` has no block
-effect; `GTUM(block_effect=True)` adds a person-by-block effect. Both use
-comparison probabilities, rather than a joint distribution over rankings.
+default priors and analyzes simulated binary comparisons. `GTUM(link="logit")`,
+the default, models binary and graded comparisons. `GTUM(link="beta_logit")`
+models [continuous pair ratings](beta.md) with an unscaled logit mean.
 
 ## Response model
 
@@ -74,7 +70,9 @@ labels alone does not define this direction.
 
 ## Block effects
 
-With `block_effect=True`, `person_block_effect` is $\zeta_{pb}$, where
+`block_effect=True` applies only to categorical blocks with `block_size > 2`.
+The `beta_logit` link requires `block_effect=False`. For eligible blocks,
+`person_block_effect` is $\zeta_{pb}$, where
 
 $$
 \zeta_{pb}\mid\sigma_\zeta\sim\mathcal N(0,\sigma_\zeta^2),

@@ -1,7 +1,3 @@
----
-orphan: true
----
-
 # Multidimensional generalized partial preference model (MGPPM)
 
 These supplementary notes explain MGPPM's score vectors, response probabilities
@@ -12,16 +8,15 @@ particularly Equations 22–25 for probabilities and Section 4.1.2 for graded pa
 
 ## Response probabilities
 
-For respondent $p$ and statement $j$, let
+For respondent $p$ and statement $i$, let
 
 $$
-u_{pj}=\lambda_j\theta_{p,t(j)}-\beta_j,
-\qquad \lambda_j=q_j a_j,
+u_{pi}=\lambda_i\theta_{p,t(i)}-\beta_i,
+\qquad \lambda_i=q_i a_i,
 $$
 
-where $q_j$ is the keying sign and $a_j$ the loading magnitude. Increasing
-$\beta_j$ lowers statement utility. Keying changes loading direction; it does
-not reverse the recorded responses.
+where $q_i$ is the design keying sign and $a_i$ the loading magnitude. Increasing
+$\beta_i$ lowers statement utility. The recorded responses retain their original coding.
 
 For category $r$ in block $b$, with statement score vector $\mathbf s_{br}$,
 
@@ -47,8 +42,10 @@ orders. Unobserved positions remain unknown; they do not become independent
 comparison observations.
 
 Complete-ranking score vectors have the same sum. A common intercept shift
-therefore leaves their probabilities unchanged. The default fixes a reference intercept to zero within each connected group;
-remaining intercepts have Normal priors.
+therefore leaves their probabilities unchanged. Each connected set of ranking
+statements has one intercept fixed to zero. Use `reference_statements` to choose
+that statement by ID, or leave it empty to use the first statement in the
+component.
 
 ## Graded pairs
 
@@ -62,14 +59,19 @@ $$
 
 ## Shared statements and observation units
 
-Compatible ranking blocks may reuse a statement, including across block sizes.
-It then has one loading and intercept. Under the default prior, the first
-reference block in each connected component fixes the intercept shift;
-overlapping blocks are not separately centered. See
+The default `loading_magnitude` prior is $\operatorname{LogNormal}(0,0.5)$.
+The `ranking_intercept` and `graded_intercept` roles both default to
+$\mathcal N(0,2^2)$. `ranking_intercept` applies to free intercepts of statements
+that appear in a RANK, PICK or MOLE block. `graded_intercept` applies to statements
+used only in graded pairs. A single-trait connected component requires
+a `fix_loading` design anchor unless it contains a graded pair with at least
+three categories.
+
+Compatible blocks may reuse a statement across block sizes. That statement has
+one loading and one intercept. See
 [shared statements](../reference/generated/pyfcirt.Model.set_priors.md#shared-statements-in-linear-ranking-models).
-Automatic shared-statement graded intercepts are not supported. A statement
-cannot belong to different effective measurement families through the
-high-level `Model` interface.
+A statement belongs to one effective measurement family through the high-level
+`Model` interface.
 
 One respondent/block response is one likelihood event. Missing or unadministered
 blocks contribute no response likelihood. Pointwise likelihoods include the

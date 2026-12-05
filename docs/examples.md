@@ -142,11 +142,27 @@ preparation, fitting, diagnostics and model-checking workflow.
 :::
 
 :::{grid-item-card}
+:link: tutorials/tirt_covariates
+:link-type: doc
+:shadow: none
+:header: **Explanatory TIRT with person and statement covariates**
+:footer: Compare a baseline fit with regressions on trait means and statement loadings.
+
+```{image} _static/thumbnails/tirt_covariates_analysis.png
+:alt: Posterior regression coefficient estimates and intervals for the explanatory TIRT fit.
+```
+:::
+
+:::{grid-item-card}
 :link: tutorials/tirt_dif
 :link-type: doc
 :shadow: none
 :header: **Differential item functioning with TIRT** (experimental)
 :footer: Compare three DIF priors against simulated group differences.
+
+```{image} _static/thumbnails/tirt_dif.png
+:alt: Estimated group differences and intervals for one loading and two comparison thresholds under three DIF priors, with the simulated differences marked.
+```
 :::
 
 :::{grid-item-card}
@@ -278,6 +294,7 @@ GTUM <tutorials/gtum_workflow>
 Binary and ordinal responses <tutorials/binary_ordinal_workflow>
 Models by block and item <tutorials/joint_workflow>
 Multiple groups with MGPPM <tutorials/mgppm_groups>
+Explanatory TIRT with covariates <tutorials/tirt_covariates>
 Differential item functioning with TIRT <tutorials/tirt_dif>
 JRT–TIRT <tutorials/jrt_tirt_native>
 M-TCIR <tutorials/m_tcir_native>

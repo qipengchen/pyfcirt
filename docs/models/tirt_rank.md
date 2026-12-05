@@ -1,7 +1,3 @@
----
-orphan: true
----
-
 # Joint-ranking Thurstonian IRT (TIRTRank)
 
 `TIRTRank` fits the joint probability of a ranking, best choice, or
@@ -14,36 +10,47 @@ conventions below specify PyFCIRT's implementation.
 
 ## Model and identification
 
-For person p and statement i measuring trait t(i),
+For respondent $p$ and statement $i$ measuring trait $t(i)$,
 
 $$
-U_{pi}=u_i+a_i s_i\theta_{p,t(i)}+\epsilon_{pi},\qquad
-\boldsymbol\theta_p\sim N(0,R),\quad\operatorname{diag}R=1.
+U_{pi}=u_i+\lambda_i\theta_{p,t(i)}+\epsilon_{pi},\qquad
+\lambda_i=q_i a_i,\qquad
+\boldsymbol\theta_p\sim\mathcal N(\mathbf 0,R),\quad
+\operatorname{diag}(R)=\mathbf 1.
 $$
 
-In dyads, both statement residual variances are fixed at 0.5. Larger unanchored statement components fix
-one reference variance to .5 and estimate the others; design `fix_var` values
-override the defaults. Repeated statements share one intercept,
-loading and variance. Dyad variance constraints carry into larger blocks; a
-shared component without a dyad fixes one reference variance to .5. Separate
-presentations share parameters, not realized person-by-statement residuals.
-All-same-trait components require an explicit loading anchor. A two-trait design
-consisting entirely of cross-trait pairs requires both loading magnitudes in one
-reference pair to be explicitly anchored.
-These are structural scale constraints, not a proof of empirical identification
-for every design, parameter point or partial-ranking instruction.
+Here $q_i$ is the design keying sign, $a_i$ is the loading magnitude and $u_i$
+is the utility intercept. Residuals $\epsilon_{pi}$ are centered Gaussian with
+statement-specific variances. The default `loading_magnitude` prior is
+$\operatorname{LogNormal}(0,0.5)$. Free intercepts use `ranking_intercept`
+with $\mathcal N(0,1)$ ($\sigma=1$, parameter `kind` of `statement_intercept`).
+Free variances use `residual_variance` with $\operatorname{HalfNormal}(1)$.
+
+Repeated statements share one intercept, loading and variance. Each connected
+set of statements has one intercept fixed to zero. `reference_statements`
+overrides the default choice of the first statement in each component. Design
+`fix_var` values take precedence. Otherwise, both statement variances in a dyad
+are fixed to $0.5$. A component without any fixed variances gets one reference
+variance of $0.5$.
+
+An all-same-trait component requires an explicit loading anchor. A two-trait
+design consisting entirely of cross-trait pairs requires both loadings in one
+reference pair to be anchored. Specify fixed magnitudes by statement ID in
+`loading_anchors` or in the design's `fix_loading` column.
 
 ## Gaussian event augmentation
 
-For a complete ranking, the fitting graph samples only the K-1 neighboring
+For a complete ranking, the fitting graph samples only the $K-1$ neighboring
 utility differences, following the reduced implementation of Heister, Doebler
-and Frick (2025). For example, A > B > C requires U_A-U_B > 0 and U_B-U_C > 0.
-If D = A U, its Gaussian mean and covariance are A m and A Omega A.T.
+and Frick (2025). The order $A>B>C$ requires $U_A-U_B>0$ and $U_B-U_C>0$.
+For utility mean $\mathbf m$, covariance $\Omega$ and contrast matrix $C$,
+the differences $\mathbf D=C\mathbf U$ have mean $C\mathbf m$ and covariance
+$C\Omega C^{\mathsf T}$.
 The fitting graph assigns this normal distribution to the differences and
 observes that they lie in the recorded order region. PyMC samples the
 differences on a log scale for complete rankings, including the Jacobian.
 
-PICK, MOLE and incomplete comparisons instead use K-1 utilities relative to one
+PICK, MOLE and incomplete comparisons instead use $K-1$ utilities relative to one
 reference, constrained only by the recorded partial order. The omitted common
 utility level is analytically integrated out, not fixed as an observed value.
 Preparation supplies the contrast basis and any required masks. The sampling
@@ -65,7 +72,7 @@ integration with refinement checks and JAX's native `ndtri_exp` for the inverse
 normal CDF on the log-probability scale.
 The default information calculation compares 4,096 and 16,384 fixed integration
 nodes. This is an approximation: nonbinary event probabilities do not retain the
-1e-10 precision of an analytic or specialized quadrature reference. Increase
+$10^{-10}$ precision of an analytic or specialized quadrature reference. Increase
 `n_points` in the low-level distribution when checking sensitive probability
 calculations. The returned metadata reports numerical diagnostics, not guaranteed
 error bounds. Extreme tails or unresolved integrations can raise an error. This

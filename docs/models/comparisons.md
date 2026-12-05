@@ -1,7 +1,3 @@
----
-orphan: true
----
-
 # Binary and graded preference comparisons
 
 TIRT and GTUM can analyze explicitly recorded comparisons, or comparisons
