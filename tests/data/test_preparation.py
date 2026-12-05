@@ -865,7 +865,7 @@ def test_fixed_templates_keep_final_coordinates_and_readonly_index_views():
         assert not layout.fixed_source.flags.writeable
 
 
-def test_mixed_binary_graph_uses_canonical_bounds_without_projecting_fixed_views(monkeypatch):
+def test_mixed_binary_graph_uses_canonical_bounds_without_reading_local_constraints(monkeypatch):
     items = ["a", "b", "c", "d"]
     source = fc.ItemInput(
         fc.ItemDesignMapping(traits={"A": items}),
@@ -878,11 +878,11 @@ def test_mixed_binary_graph_uses_canonical_bounds_without_projecting_fixed_views
     )
     model = fc.Model(source)
 
-    def unexpected_projection(*args):
-        pytest.fail("Native construction projected a local fixed-value view")
+    def unexpected_constraint(*args, **kwargs):
+        pytest.fail("Native construction read a preparation-only constraint")
 
     with monkeypatch.context() as patch:
-        patch.setattr("pyfcirt.data.coordinates._gather_entries", unexpected_projection)
+        patch.setattr("pyfcirt.data.coordinates.block_constraint", unexpected_constraint)
         model.build()
 
     lower, upper = (

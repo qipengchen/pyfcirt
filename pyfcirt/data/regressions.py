@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from math import isfinite, sqrt
 from numbers import Real
+from types import MappingProxyType
 from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
@@ -18,7 +19,7 @@ from pyfcirt.common.validation import identifier, identity_index, match_rows
 from pyfcirt.covariates.design import fit_design, pairwise_design
 from pyfcirt.covariates.pairwise import PairwiseL1, truncated_normalizer
 from pyfcirt.covariates.specification import Regression, measurement_level, validate_formula
-from pyfcirt.data.arrays import LayoutBuilder, merge_prepared
+from pyfcirt.data.arrays import freeze_arrays
 from pyfcirt.data.constraints import (
     check_asymptote_priors,
     check_population_directions,
@@ -26,10 +27,10 @@ from pyfcirt.data.constraints import (
     parameter_block_layout,
 )
 from pyfcirt.data.coordinates import (
-    REGRESSION_KINDS,
     REGRESSION_POOL_FIELDS,
     DifStrengthSpec,
     finalize_parameters,
+    parameter_scopes,
 )
 from pyfcirt.data.grouping import theta_target_indices
 from pyfcirt.models.priors import (
@@ -432,40 +433,90 @@ def _resolve_coefficients(
     return native, np.asarray(roles, dtype=object), register, np.asarray(standardized)
 
 
-def _coefficient_layout(
-    constant,
-    arrays,
-    name,
-    design,
-    spec,
-    pool_defaults,
-    pool_labels,
-    *,
-    theta=False,
-    qualified_priors=None,
-    person_effects=False,
-    joint_prior=None,
-    laplace=False,
+class _CoefficientLaw(NamedTuple):
+    priors: dict
+    roles: np.ndarray
+    standardized: np.ndarray
+    residual_roles: np.ndarray | None
+    fixed_scale: float | None
+    joint: bool
+
+
+def _coefficient_law(
+    spec, design, defaults, overrides, *, theta, person_effects, joint_prior, laplace
 ):
+    if joint_prior is not None:
+        roles = np.full((len(defaults), design.sizes["term"]), "prior_0", dtype=object)
+        return _CoefficientLaw(
+            {"prior_0": joint_prior}, roles, np.zeros(roles.shape, dtype=bool), None, None, True
+        )
+    native, roles, register, standardized = _resolve_coefficients(
+        spec,
+        design,
+        defaults,
+        overrides,
+        person_effects=person_effects,
+        laplace=laplace,
+        learn_strength="dif_strength" in design.attrs,
+    )
+    residual_roles, fixed = None, None
+    if not theta and (not person_effects or standardized.any()):
+        residual_roles = []
+        for model, role in defaults:
+            prior = spec.parameter_residual_sd
+            if isinstance(prior, Real):
+                fixed = prior
+                residual_roles.append("residual_sd")
+            else:
+                if prior is None:
+                    prior = (
+                        PriorPreparation.default(pm.HalfNormal.dist, sigma=0.5)
+                        if person_effects
+                        else regression_defaults(model, role)[1]
+                    )
+                require_proper(prior, role="Regression residual_sd")
+                residual_roles.append(register(prior))
+        residual_roles = np.asarray(residual_roles, dtype=object)
+    return _CoefficientLaw(
+        {f"prior_{index}": prior for index, prior in enumerate(native)},
+        roles,
+        standardized,
+        residual_roles,
+        fixed,
+        False,
+    )
+
+
+def _pool_priors(law, pools):
+    """Read independent prior batches in the declaration's original pool order."""
+    priors = dict(law.priors)
+    for roles in (law.roles, law.residual_roles):
+        if roles is None or len(pools) == len(roles):
+            continue
+        keep = np.zeros(len(roles), dtype=bool)
+        keep[pools] = True
+        for role in dict.fromkeys(roles[pools].flat):
+            if role not in priors or not prior_shape(priors[role])[0]:
+                continue
+            mask = roles == role
+            retained = keep[np.nonzero(mask)[0]]
+            if not retained.all():
+                priors[role] = subset_prior(priors[role], np.flatnonzero(retained), [mask.sum()])
+    return priors
+
+
+def _coefficient_layout(arrays, name, declaration, pools):
+    spec, law, design = declaration.spec, declaration.law, declaration.design
+    theta = declaration.target == "theta"
+    person_effects = declaration.person_effects
     terms = list(design.term.values)
     pool_dim, term_dim = f"{name}_pool", f"{name}_term"
-    coordinates = {pool_dim: np.arange(len(pool_defaults), dtype=np.int64), term_dim: terms}
-    if joint_prior is None:
-        native, roles, register, standardized = _resolve_coefficients(
-            spec,
-            design,
-            pool_defaults,
-            qualified_priors,
-            person_effects=person_effects,
-            laplace=laplace,
-            learn_strength="dif_strength" in design.attrs,
-        )
-    else:
-        native = [joint_prior]
-        roles = np.full((len(pool_defaults), len(terms)), "prior_0", dtype=object)
-        standardized = np.zeros(roles.shape, dtype=bool)
+    coordinates = {pool_dim: np.arange(len(pools), dtype=np.int64), term_dim: terms}
+    roles, standardized = law.roles[pools], law.standardized[pools]
+    pool_labels = [declaration.labels[pool] for pool in pools]
     if theta:
-        population = constant.attrs["population"]
+        population = arrays.attrs["population"]
+        population["recipe"]["regression"] = name
         by_group = population["recipe"]["regression_by_group"]
         coordinates["theta_predictor"] = terms
         dims = (
@@ -473,9 +524,7 @@ def _coefficient_layout(
             if by_group
             else ("theta_predictor", "trait")
         )
-        coordinates.update(
-            {dim: constant.variables[dim] for dim in dims if dim != "theta_predictor"}
-        )
+        coordinates.update({dim: arrays.variables[dim] for dim in dims if dim != "theta_predictor"})
     arrays.add_coords(coordinates)
     for field, values in zip(REGRESSION_POOL_FIELDS, zip(*pool_labels, strict=True), strict=True):
         arrays[f"{pool_dim}_{field}"] = pool_dim, np.asarray(values)
@@ -513,7 +562,7 @@ def _coefficient_layout(
         flat_roles = roles.ravel()
         records = [layout]
     layout["noncentered"] = spec.coefficient_noncentered
-    if joint_prior is not None:
+    if law.joint:
         layout["joint_per_pool"] = True
     if spec.coefficient_noncentered and "Intercept" in terms:
         layout["centered_roles"] = tuple(dict.fromkeys(roles[:, terms.index("Intercept")]))
@@ -525,26 +574,11 @@ def _coefficient_layout(
     if person_effects:
         arrays[f"{name}_standardized"] = (pool_dim, term_dim), standardized
     actual_layouts = [layout]
-    if not theta and (not person_effects or standardized.any()):
+    if law.residual_roles is not None:
         fixed = (
-            np.full(len(pool_defaults), spec.parameter_residual_sd, dtype=float)
-            if isinstance(spec.parameter_residual_sd, Real)
-            else None
+            None if law.fixed_scale is None else np.full(len(pools), law.fixed_scale, dtype=float)
         )
-        residual_roles = []
-        for model, role in pool_defaults:
-            if fixed is not None:
-                residual_roles.append("residual_sd")
-                continue
-            prior = spec.parameter_residual_sd
-            if prior is None:
-                prior = (
-                    PriorPreparation.default(pm.HalfNormal.dist, sigma=0.5)
-                    if person_effects
-                    else regression_defaults(model, role)[1]
-                )
-            require_proper(prior, role="Regression residual_sd")
-            residual_roles.append(register(prior))
+        residual_roles = law.residual_roles[pools]
         residual = parameter_block_layout(
             arrays,
             name,
@@ -558,7 +592,7 @@ def _coefficient_layout(
             component="regression",
             domain="positive",
         )
-        if len(set(residual_roles)) > 1:
+        if len(set(law.residual_roles)) > 1:
             role_variable = f"{name}_residual_sd_prior_role"
             arrays[role_variable] = (
                 arrays[residual["free_flat"]].dims,
@@ -567,18 +601,17 @@ def _coefficient_layout(
             residual["prior_role_index"] = role_variable
         records.append(residual)
         actual_layouts.append(residual)
-    priors = {f"prior_{index}": prior for index, prior in enumerate(native)}
+    priors = _pool_priors(law, pools)
     records_by_role = {}
     for current in actual_layouts:
         records_by_role.update(freeze_prior_shapes(arrays, current, priors))
     # One coefficient/scale prior record mapping is the persisted source of truth.
-    design.attrs["resolved_priors"] = records_by_role
-    return records, position_variable
+    return records, position_variable, design.assign_attrs(resolved_priors=records_by_role)
 
 
-def _store_targets(constant, arrays, name, targets, spec, slots_by_binding):
+def _store_targets(arrays, name, targets, spec, slots_by_binding):
     records = []
-    for index, (layout, role, positions, rows, pools, conditional) in enumerate(targets):
+    for index, (layout, role, positions, rows, pools, conditional) in targets:
         requires_centered = conditional["family"] == "TruncatedNormal" or layout["ordered"]
         if spec.deviation_noncentered is True and requires_centered:
             raise NotImplementedError(
@@ -594,7 +627,7 @@ def _store_targets(constant, arrays, name, targets, spec, slots_by_binding):
         unit_pools = []
         if positions is None:
             dims = ("person", "trait")
-            arrays.add_coords({dim: constant[dim].variable for dim in dims})
+            arrays.add_coords({dim: arrays.variables[dim] for dim in dims})
         else:
             dims = (f"{index_variable}_position",)
             arrays.add_coords({dims[0]: positions})
@@ -603,7 +636,7 @@ def _store_targets(constant, arrays, name, targets, spec, slots_by_binding):
             lookup = np.full(int(np.prod(layout["shape"])) // stride, -1, dtype=np.int64)
             lookup[positions] = pools
             for unit, local in slots_by_binding[binding]:
-                indices = lookup[constant[local].values.ravel() // stride]
+                indices = lookup[arrays[local].values.ravel() // stride]
                 unit_pools.extend(
                     (unit, pool) for pool in np.unique(indices[indices >= 0]).tolist()
                 )
@@ -710,167 +743,6 @@ def _theta_design(constant, spec, feature_columns, *, aligned_rows=None):
     return design, defaults, [_RegressionTarget(target, "theta", None, rows, pools, conditional)]
 
 
-def _copy_parameter_groups(state):
-    """Detach the published layout metadata before changing ownership."""
-    result = state.to_dict()
-    constant = result["/constant_data"]
-    constant.attrs = deepcopy(constant.attrs)
-    return result
-
-
-def _finish_parameter_update(prepared, result, constant, changed_kinds):
-    """Publish the candidate layout, rebuilding only changed catalogue entries."""
-    result["/constant_data"] = (
-        finalize_parameters(constant, changed=changed_kinds) if changed_kinds else constant
-    )
-    return prepared.with_parameter_updates(result)
-
-
-def _require_mutable(state):
-    if any(group in state for group in ("posterior", "fixed_parameters", "estimates")):
-        raise ValueError("Update priors and regressions before estimation or fixing parameters")
-
-
-def _compact_regression_pools(constant, scope, priors, selection, variables):
-    """Stage all retained references against one pool remap for this scope."""
-    grid = constant[scope["coefficient_positions"]]
-    pool_dim, term_dim = grid.dims
-    targets = [(target, constant[target["indices"]].variable) for target in scope["targets"]]
-    pools = np.unique(np.concatenate([array.values[1].ravel() for _, array in targets]))
-    if len(pools) == grid.sizes[pool_dim]:
-        return None
-    priors = dict(priors)
-    pool_index = np.full(grid.sizes[pool_dim], -1, dtype=np.int64)
-    pool_index[pools] = np.arange(len(pools))
-    selection[pool_dim] = pools
-    shape = len(pools), grid.sizes[term_dim]
-    variables[grid.name] = grid.dims, np.arange(np.prod(shape)).reshape(shape)
-    for target, array in targets:
-        rows, indices = array.values
-        variables[target["indices"]] = array.dims, np.stack((rows, pool_index[indices]))
-        target["unit_pools"] = tuple(
-            (unit, int(pool_index[pool])) for unit, pool in target["unit_pools"]
-        )
-    for block in scope["blocks"]:
-        width = int(np.prod(block["shape"][1:], dtype=int))
-        block["shape"][0] = len(pools)
-        # Both partitions reference the same flat block positions.
-        flat_index = (pool_index[:, None] * width + np.arange(width)).ravel()
-        for key in ("free_flat", "fixed_flat"):
-            name = block[key]
-            variable = constant[name]
-            positions = flat_index[variable.values]
-            keep = positions >= 0
-            (dim,) = variable.dims
-            variables[name] = dim, positions[keep]
-            selection[dim] = np.flatnonzero(keep)
-            if key != "free_flat":
-                continue
-            for role, members in block["prior_groups"].items():
-                retained = np.take(keep, members)
-                if retained.any() and not retained.all() and prior_shape(priors[role])[0]:
-                    priors[role] = subset_prior(
-                        priors[role], np.flatnonzero(retained), block["prior_shapes"][role]
-                    )
-    return priors
-
-
-def _prune_regressions(result, constant, replaced):
-    """Retain frozen encoders; remove only unreachable targets and coefficient/scale pools."""
-    if anchors := constant.attrs.get("dif_anchors"):
-        constant.attrs["dif_anchors"] = [record for record in anchors if record[:3] not in replaced]
-    scopes, obsolete, closed_axes = [], set(), set()
-    selection, variables, resized = {}, {}, []
-    for scope in constant.attrs["regression_scopes"]:
-        path = f"/{scope['path']}"
-        targets = []
-        for target in scope["targets"]:
-            key = (target["binding_id"], target["prior_role"])
-            if scope.get("person_effects", False):
-                key += (result[path].attrs["formula"],)
-            if key not in replaced:
-                targets.append(target)
-                continue
-            name = target["indices"]
-            obsolete.add(name)
-            if target["binding_id"] != -1:
-                closed_axes.add(constant[name].dims[-1])
-        if len(targets) == len(scope["targets"]):
-            scopes.append(scope)
-            continue
-        if not targets:
-            layouts = scope["blocks"]
-            if scope["target"] == "theta":
-                population = constant.attrs["population"]
-                binding = layouts[0]["binding_id"]
-                coefficient = next(b for b in population["blocks"] if b["binding_id"] == binding)
-                population["blocks"].remove(coefficient)
-                population["recipe"]["regression"] = None
-                layouts = (coefficient,)
-            # Block bookkeeping uses private free/fixed axes. The coefficient
-            # grid owns the pool and term axes shared within this regression.
-            closed_axes.update(constant[scope["coefficient_positions"]].dims)
-            closed_axes.update(
-                dim
-                for layout in layouts
-                for key in ("free_flat", "fixed_flat")
-                for dim in constant[layout[key]].dims
-            )
-            del result[path]
-            continue
-        scope["targets"] = targets
-        priors = _compact_regression_pools(
-            constant, scope, result[path].attrs["resolved_priors"], selection, variables
-        )
-        if priors is not None:
-            resized.append((path, scope["blocks"], priors))
-        scopes.append(scope)
-    if not obsolete:
-        return constant, False
-    constant = constant.drop_vars(obsolete).drop_dims(closed_axes)
-    if resized:
-        # Pool and block-local axes belong to individual scopes and can be selected together.
-        constant = (
-            constant.isel(selection)
-            .assign_coords({dim: np.arange(len(indices)) for dim, indices in selection.items()})
-            .assign(variables)
-        )
-        for path, blocks, priors in resized:
-            resolved = {}
-            for block in blocks:
-                if (reference := block.get("prior_role_index")) and constant[reference].size:
-                    block["prior_role"] = str(constant[reference].values[0])
-                del block["prior_groups"]
-                resolved.update(freeze_prior_shapes(constant, block, priors))
-            result[path] = result[path].assign_attrs(resolved_priors=resolved)
-    constant.attrs["regression_scopes"] = scopes
-    if not scopes:
-        result.pop("/covariates", None)
-    return constant, True
-
-
-def _remove_ordinary(selected):
-    changed = set()
-    for entry in selected:
-        scope, layout, role = entry.scope, entry.layout, entry.role
-        if scope is not None:
-            scope["specification"] = replace(
-                scope["specification"],
-                priors={
-                    key: prior
-                    for key, prior in scope["specification"].priors.items()
-                    if key != role
-                },
-            )
-            layout.get("prior_shapes", {}).pop(role, None)
-            if role in {"location_positive", "location_negative"}:
-                side = "positive" if role == "location_positive" else "negative"
-                if not layout["orientation_strict"][side]:
-                    changed.add(layout["kind"])
-                    layout["orientation_strict"][side] = True
-    return changed
-
-
 def _measurement_regression_design(constant, target, spec, selected, feature_columns):
     """Align target entities and fit one common design before constructing prior pools."""
     key = selected[0].layout["key"]
@@ -892,61 +764,7 @@ def _measurement_regression_design(constant, target, spec, selected, feature_col
     return _MeasurementRegressionDesign(spec, design, items.defaults, items.targets, items.labels)
 
 
-def prepare_regressions(
-    prepared: PreparedInputs,
-    regressions: Sequence[tuple[str | tuple[str, str], Regression]] | None = None,
-    *,
-    marginal_correlation: bool | None = None,
-    qualified_priors: Mapping | None = None,
-    person_effects: bool = False,
-    dif_options: Mapping | None = None,
-) -> PreparedInputs:
-    """Build an atomic candidate using latest declaration order and existing layouts."""
-    state = prepared.data
-    if marginal_correlation is not None and not isinstance(marginal_correlation, bool):
-        raise TypeError("marginal_correlation must be a bool or None")
-    if regressions is None:
-        declarations = []
-    elif isinstance(regressions, Mapping):
-        declarations = list(regressions.items())
-    elif isinstance(regressions, Sequence) and not isinstance(regressions, str):
-        declarations = list(regressions)
-    else:
-        raise TypeError("regressions must be an ordered sequence of declarations")
-    current = state["constant_data"].to_dataset()
-    changed = (
-        marginal_correlation is not None
-        and marginal_correlation != current.attrs["marginal_correlation"]
-    )
-    if not declarations and not changed:
-        return prepared
-    if declarations:
-        _require_mutable(state)
-    else:
-        if any(group in state for group in ("posterior", "fixed_parameters", "estimates")):
-            raise ValueError("marginal_correlation is fixed after estimation or fixing parameters")
-        result = state.to_dict()
-        result["/constant_data"] = current.assign_attrs(marginal_correlation=marginal_correlation)
-        return prepared.with_parameter_updates(result)
-    result = _copy_parameter_groups(state)
-    constant = result["/constant_data"]
-    active, replaced = resolve_regressions(constant, declarations, person_effects=person_effects)
-    constant, _ = _prune_regressions(result, constant, replaced)
-    if marginal_correlation is not None:
-        constant.attrs["marginal_correlation"] = marginal_correlation
-    constant, changed_kinds = bind_regressions(
-        constant,
-        result,
-        active,
-        replaced,
-        qualified_priors=qualified_priors,
-        person_effects=person_effects,
-        dif_options=dif_options,
-    )
-    return _finish_parameter_update(prepared, result, constant, changed_kinds)
-
-
-def resolve_regressions(constant, declarations, *, person_effects=False):
+def _resolve_regressions(constant, declarations, *, person_effects=False):
     """Check every formula's syntax, then resolve the effective target declarations."""
     features_by_formula = {}
     for target, spec in declarations:
@@ -965,23 +783,22 @@ def resolve_regressions(constant, declarations, *, person_effects=False):
     ], replaced
 
 
-def _check_person_effect_designs(constant, groups, changed):
-    """Check each set of formulas that act on the same prepared entry."""
-    affected = {entry[:2] for entry in changed}
+def _check_person_effect_designs(declarations, changed):
+    """Check training formulas acting on the same free entry."""
+    affected = {key[:2] for key in changed}
     designs = defaultdict(list)
-    for scope in constant.attrs["regression_scopes"]:
-        if not scope.get("person_effects", False):
+    for declaration in declarations:
+        if not declaration.person_effects:
             continue
-        path = f"/{scope['path']}"
-        for target in scope["targets"]:
-            key = target["binding_id"], target["prior_role"]
+        for _, target in declaration.targets:
+            key = target.layout["binding_id"], target.role
             if key in affected:
-                position_dim = constant[target["indices"]].dims[-1]
-                for position in constant[position_dim].values:
-                    designs[(*key, position)].append(path)
-    for paths in dict.fromkeys(map(tuple, designs.values())):
-        matrices = [groups[path].X.values for path in paths]
-        labels = ", ".join(groups[path].attrs["formula"] for path in paths)
+                for position in target.positions:
+                    designs[(*key, position)].append(declaration.index)
+    by_index = {declaration.index: declaration.design for declaration in declarations}
+    for indices in dict.fromkeys(map(tuple, designs.values())):
+        matrices = [by_index[index].X.values for index in indices]
+        labels = ", ".join(by_index[index].attrs["formula"] for index in indices)
         _rank_check(np.column_stack((np.ones(len(matrices[0])), *matrices)), labels)
 
 
@@ -1056,32 +873,130 @@ def _person_effect_design(constant, spec, selected, features, aligned_rows, opti
     )
 
 
-def bind_regressions(
+class _OrdinaryPrior(NamedTuple):
+    prior: TensorVariable
+    shape: tuple[int, ...]
+    strict: bool | None
+
+
+@dataclass(frozen=True)
+class _RegressionDeclaration:
+    """A formula with frozen training inputs, its full pool law and current targets."""
+
+    index: int
+    binding_start: int
+    target: str | tuple
+    spec: Regression
+    design: Dataset
+    law: _CoefficientLaw
+    labels: tuple
+    targets: tuple[tuple[int, _RegressionTarget], ...]
+    keys: frozenset
+    person_effects: bool
+    entry_ids: tuple[np.ndarray, ...] = ()
+
+    @property
+    def name(self):
+        return f"r{self.index}"
+
+    def pools(self):
+        if self.target == "theta":
+            # The population coefficient grid includes groups absent from a new sample.
+            return np.arange(len(self.labels), dtype=np.int64)
+        return np.unique(np.concatenate([target.pools.ravel() for _, target in self.targets]))
+
+
+@dataclass(frozen=True)
+class ParameterDeclarations:
+    """Effective ordinary and conditional declarations for one frozen design."""
+
+    ordinary: Mapping = dataclass_field(default_factory=lambda: MappingProxyType({}))
+    regressions: tuple[_RegressionDeclaration, ...] = ()
+    dif_anchors: tuple | None = None
+    next_regression_id: int = 0
+    next_binding_id: int = 0
+    marginal_correlation: bool = False
+
+    def without(self, keys, *, person_effects=False):
+        """Replace the selected role owners while retaining independent DIF formulas."""
+        regressions = []
+        for declaration in self.regressions:
+            if declaration.person_effects != person_effects or not (
+                removed := declaration.keys & keys
+            ):
+                regressions.append(declaration)
+                continue
+            retained = declaration.keys - removed
+            role_keys = {key[:2] for key in retained}
+            targets = tuple(
+                (index, target)
+                for index, target in declaration.targets
+                if (target.layout["binding_id"], target.role) in role_keys
+            )
+            if targets:
+                regressions.append(replace(declaration, targets=targets, keys=retained))
+        anchors = self.dif_anchors
+        if person_effects and anchors is not None:
+            anchors = tuple(anchor for anchor in anchors if anchor[:3] not in keys)
+        return replace(self, regressions=tuple(regressions), dif_anchors=anchors)
+
+    def for_people(self, layout, labels, predictors, effects, resized):
+        """Rebind person-dependent declarations to replayed predictor rows."""
+        ordinary = dict(self.ordinary)
+        for binding, block, defaults in resized:
+            role = block["prior_role"]
+            override = ordinary.pop((binding, role), None)
+            freeze_prior_shapes(
+                layout, block, defaults if override is None else {role: override.prior}
+            )
+            if override is not None:
+                ordinary[block["binding_id"], role] = replace(
+                    override, shape=tuple(block["prior_shapes"][role])
+                )
+
+        regressions = []
+        for declaration in self.regressions:
+            theta = declaration.target == "theta"
+            if theta or declaration.name in effects:
+                design = declaration.design.drop_dims("row").assign(
+                    row=np.arange(len(labels), dtype=np.int64),
+                    X=(("row", "term"), predictors if theta else effects[declaration.name]),
+                    key_0=("row", labels),
+                )
+                freeze_arrays(design)
+                targets = declaration.targets
+                if theta:
+                    recipe = layout.attrs["population"]["recipe"]
+                    rows, pools = theta_target_indices(
+                        layout.person_group.values,
+                        layout.sizes["trait"],
+                        by_group=recipe["regression_by_group"],
+                    )
+                    ((index, target),) = targets
+                    targets = ((index, target._replace(rows=rows, pools=pools)),)
+                declaration = replace(declaration, design=design, targets=targets)
+            regressions.append(declaration)
+        return replace(
+            self,
+            regressions=tuple(regressions),
+            ordinary=MappingProxyType(ordinary),
+            next_binding_id=layout.attrs["next_binding_id"],
+        )
+
+
+def declare_regressions(
     constant,
-    groups,
-    active,
-    replaced,
+    snapshot,
+    declarations,
     *,
     qualified_priors=None,
     theta_alignment=None,
     person_effects=False,
     dif_options=None,
 ):
-    """Fit encoders and bind the resolved targets on a candidate layout."""
+    """Freeze the new training encoders and the native prior laws in their original pools."""
+    active, replaced = _resolve_regressions(constant, declarations, person_effects=person_effects)
     qualified_priors = dict(qualified_priors or {})
-    slots_by_binding = defaultdict(list)
-    bindings = {key[0] for key in replaced if key[0] != -1}
-    if bindings:
-        for measurement in constant.attrs["measurements"]:
-            for slot in measurement["slots"]:
-                binding = slot["binding_id"]
-                if binding in bindings:
-                    slots_by_binding[binding].append((measurement["unit_index"], slot["positions"]))
-    next_id = constant.attrs["next_regression_id"]
-    regression_offset = constant.attrs["population"]["parameter_set_index"] + 1
-    changed_kinds = set(REGRESSION_KINDS)
-    arrays = LayoutBuilder(coords={}, attrs={"next_binding_id": constant.attrs["next_binding_id"]})
-    person_rows = {}
     if dif_options:
         predictors = {name for _, _, _, features in active for name in features}
         reference_names = {
@@ -1089,25 +1004,28 @@ def bind_regressions(
         }
         if unknown := reference_names - predictors:
             raise ValueError(f"Unknown DIF reference predictors: {sorted(unknown)!r}")
-    for target, spec, selected, feature_columns in active:
-        options = (dif_options or {}).get((target, spec.formula.strip()), {})
-        name = f"r{next_id}"
+
+    snapshot = snapshot.without(replaced, person_effects=person_effects)
+    index = snapshot.next_regression_id
+    binding = max(snapshot.next_binding_id, constant.attrs["next_binding_id"])
+    person_rows, new = {}, []
+    anchor_records = list(snapshot.dif_anchors or ())
+    for target, spec, selected, features in active:
         theta = target == "theta"
-        joint_prior, anchors = None, ()
+        options = (dif_options or {}).get((target, spec.formula.strip()), {})
         overrides = qualified_priors.pop(target, None)
+        joint_prior, anchors = None, ()
         if theta:
             design, defaults, targets = _theta_design(
-                constant, spec, feature_columns, aligned_rows=theta_alignment
+                constant, spec, features, aligned_rows=theta_alignment
             )
             labels = [("theta", "trait", -1)] * len(defaults)
-            constant = constant.drop_dims("theta_predictor")
-            constant.attrs["population"]["recipe"]["regression"] = name
         elif person_effects:
             effect = _person_effect_design(
                 constant,
                 spec,
                 selected,
-                feature_columns,
+                features,
                 _align_people(constant, spec, cache=person_rows),
                 options,
                 overrides,
@@ -1115,44 +1033,141 @@ def bind_regressions(
             design, defaults, targets = effect.design, effect.defaults, effect.targets
             labels, joint_prior, anchors = effect.labels, effect.joint_prior, effect.anchors
         else:
-            measurement = _measurement_regression_design(
-                constant, target, spec, selected, feature_columns
+            spec, design, defaults, targets, labels = _measurement_regression_design(
+                constant, target, spec, selected, features
             )
-            spec, design = measurement.spec, measurement.design
-            defaults, targets, labels = (
-                measurement.defaults,
-                measurement.targets,
-                measurement.labels,
-            )
-            changed_kinds.update(_remove_ordinary(selected))
-        layouts, positions = _coefficient_layout(
-            constant,
-            arrays,
-            name,
-            design,
+        law = _coefficient_law(
             spec,
+            design,
             defaults,
-            labels,
+            overrides,
             theta=theta,
-            qualified_priors=overrides,
             person_effects=person_effects,
             joint_prior=joint_prior,
             laplace=options.get("laplace", False)
             or (options.get("pairwise") is not None and joint_prior is None),
         )
-        records = _store_targets(constant, arrays, name, targets, spec, slots_by_binding)
-        if anchors:
-            constant.attrs.setdefault("dif_anchors", []).extend(
-                (binding, role, design.attrs["formula"], labels)
-                for binding, role, labels in anchors
+        keys = frozenset(
+            ((-1 if entry.layout is None else entry.layout["binding_id"]), entry.role)
+            + ((spec.formula.strip(),) if person_effects else ())
+            for entry in selected
+        )
+        anchor_records.extend(
+            (binding_id, role, design.attrs["formula"], labels)
+            for binding_id, role, labels in anchors
+        )
+        freeze_arrays(design)
+        new.append(
+            _RegressionDeclaration(
+                index,
+                binding,
+                target,
+                spec,
+                design,
+                law,
+                tuple(labels),
+                tuple(enumerate(targets)),
+                keys,
+                person_effects,
             )
+        )
+        index += 1
+        binding += 1 + (law.residual_roles is not None)
+    if qualified_priors:
+        raise ValueError(
+            f"Model-qualified priors have no active formula: {sorted(qualified_priors)}"
+        )
+    regressions = (*snapshot.regressions, *new)
+    if person_effects:
+        _check_person_effect_designs(regressions, replaced)
+    return replace(
+        snapshot,
+        ordinary=snapshot.ordinary
+        if person_effects
+        else MappingProxyType(
+            {key: prior for key, prior in snapshot.ordinary.items() if key not in replaced}
+        ),
+        regressions=regressions,
+        dif_anchors=tuple(anchor_records) if anchor_records else snapshot.dif_anchors,
+        next_regression_id=index,
+        next_binding_id=binding,
+    )
+
+
+def _ordinary_layout(constant, snapshot):
+    """Assign a single ordinary or conditional owner to each base prior role."""
+    conditional = {
+        key
+        for declaration in snapshot.regressions
+        if not declaration.person_effects
+        for key in declaration.keys
+    }
+    for scope in parameter_scopes(constant):
+        spec = scope["specification"]
+        priors = dict(spec.priors)
+        for block in scope["blocks"]:
+            for role in block["prior_groups"]:
+                key = block["binding_id"], role
+                if key in conditional:
+                    priors.pop(role, None)
+                    block["prior_shapes"].pop(role, None)
+                    _set_orientation(block, role, True)
+                elif (override := snapshot.ordinary.get(key)) is not None:
+                    priors[role] = override.prior
+                    block["prior_shapes"][role] = list(override.shape)
+                    _set_orientation(block, role, override.strict)
+        if priors != spec.priors:
+            check_asymptote_priors(scope["blocks"], priors)
+            scope["specification"] = replace(spec, priors=priors)
+
+
+def _set_orientation(block, role, strict):
+    if role in {"location_positive", "location_negative"}:
+        block["orientation_strict"][role.removeprefix("location_")] = strict
+
+
+def compile_parameters(constant, snapshot, invariants):
+    """Build all parameter entries and relationships from the effective declarations."""
+    constant.attrs["marginal_correlation"] = snapshot.marginal_correlation
+    _ordinary_layout(constant, snapshot)
+    if any(declaration.target == "theta" for declaration in snapshot.regressions):
+        del constant.variables["predictors"]
+        del constant.variables["theta_predictor"]
+        del constant.sizes["theta_predictor"]
+
+    slots_by_binding = defaultdict(list)
+    for measurement in constant.attrs["measurements"]:
+        for slot in measurement["slots"]:
+            slots_by_binding[slot["binding_id"]].append(
+                (measurement["unit_index"], slot["positions"])
+            )
+
+    groups, entry_ids = {}, {}
+    offset = constant.attrs["population"]["parameter_set_index"] + 1
+    for declaration in snapshot.regressions:
+        constant.attrs["next_binding_id"] = declaration.binding_start
+        name = declaration.name
+        pools = declaration.pools()
+        layouts, positions, design = _coefficient_layout(constant, name, declaration, pools)
+        targets = declaration.targets
+        if len(pools) != len(declaration.labels):
+            remap = np.full(len(declaration.labels), -1, dtype=np.int64)
+            remap[pools] = np.arange(len(pools))
+            targets = tuple(
+                (index, target._replace(pools=remap[target.pools])) for index, target in targets
+            )
+        for index, labels in enumerate(declaration.entry_ids):
+            entry_ids[declaration.binding_start + index] = (
+                labels if declaration.target == "theta" else labels[pools].ravel()
+            )
+        records = _store_targets(constant, name, targets, declaration.spec, slots_by_binding)
         constant.attrs["regression_scopes"].append(
             dict(
                 name=name,
-                target=target,
-                person_effects=person_effects,
-                regression_index=next_id,
-                parameter_set_index=regression_offset + next_id,
+                target=declaration.target,
+                person_effects=declaration.person_effects,
+                regression_index=declaration.index,
+                parameter_set_index=offset + declaration.index,
                 path=f"covariates/{name}",
                 blocks=layouts,
                 coefficient_positions=positions,
@@ -1160,55 +1175,108 @@ def bind_regressions(
             )
         )
         groups[f"/covariates/{name}"] = design
-        next_id += 1
-    if qualified_priors:
-        raise ValueError(
-            f"Model-qualified priors have no active formula: {sorted(qualified_priors)}"
-        )
-    constant.attrs.update(next_regression_id=next_id, **arrays.attrs)
-    constant = merge_prepared([constant, arrays])
-    if (-1, "theta") in replaced:
+    constant.attrs["next_binding_id"] = max(
+        constant.attrs["next_binding_id"], snapshot.next_binding_id
+    )
+    constant.attrs["next_regression_id"] = snapshot.next_regression_id
+    if snapshot.dif_anchors is not None:
+        constant.attrs["dif_anchors"] = list(snapshot.dif_anchors)
+    if any(d.target == "theta" and not d.entry_ids for d in snapshot.regressions):
         check_population_directions(constant)
-    if person_effects:
-        _check_person_effect_designs(constant, groups, replaced)
-    return constant, changed_kinds
+    groups["/constant_data"] = finalize_parameters(constant, entry_ids, invariants)
+    published = []
+    for declaration in snapshot.regressions:
+        if not declaration.entry_ids:
+            start = declaration.binding_start
+            coefficients = entry_ids[start]
+            if declaration.target != "theta":
+                coefficients = coefficients.reshape(declaration.law.roles.shape)
+            ids = (coefficients,)
+            if declaration.law.residual_roles is not None:
+                ids += (entry_ids[start + 1],)
+            for labels in ids:
+                labels.flags.writeable = False
+            declaration = replace(declaration, entry_ids=ids)
+        published.append(declaration)
+    return groups, replace(snapshot, regressions=tuple(published))
+
+
+def _require_mutable(state):
+    if any(group in state for group in ("posterior", "fixed_parameters", "estimates")):
+        raise ValueError("Update priors and regressions before estimation or fixing parameters")
+
+
+def prepare_regressions(
+    prepared: PreparedInputs,
+    regressions: Sequence[tuple[str | tuple[str, str], Regression]] | None = None,
+    *,
+    marginal_correlation: bool | None = None,
+    qualified_priors: Mapping | None = None,
+    person_effects: bool = False,
+    dif_options: Mapping | None = None,
+) -> PreparedInputs:
+    """Validate and replace declarations, then compile a complete candidate."""
+    if marginal_correlation is not None and not isinstance(marginal_correlation, bool):
+        raise TypeError("marginal_correlation must be a bool or None")
+    if regressions is None:
+        declarations = []
+    elif isinstance(regressions, Mapping):
+        declarations = list(regressions.items())
+    elif isinstance(regressions, Sequence) and not isinstance(regressions, str):
+        declarations = list(regressions)
+    else:
+        raise TypeError("regressions must be an ordered sequence of declarations")
+    changed = (
+        marginal_correlation is not None
+        and marginal_correlation != prepared.constant_data.attrs["marginal_correlation"]
+    )
+    if not declarations and not changed:
+        return prepared
+    if declarations:
+        _require_mutable(prepared.data)
+    elif any(group in prepared.data for group in ("posterior", "fixed_parameters", "estimates")):
+        raise ValueError("marginal_correlation is fixed after estimation or fixing parameters")
+    source = prepared._parameter_source
+    frozen, snapshot = source.design, source.declarations
+    if declarations:
+        snapshot = declare_regressions(
+            frozen.layout,
+            snapshot,
+            declarations,
+            qualified_priors=qualified_priors,
+            person_effects=person_effects,
+            dif_options=dif_options,
+        )
+    if changed:
+        snapshot = replace(snapshot, marginal_correlation=marginal_correlation)
+    return prepared._compile(snapshot)
 
 
 def prepare_priors(prepared: PreparedInputs, priors):
-    """Validate native replacements and cancel only selected conditional role targets."""
-    state = prepared.data
+    """Validate native replacements and take ownership of their selected roles."""
     if not isinstance(priors, Mapping) or not priors:
         raise TypeError("priors must be a nonempty selector-to-native-prior mapping")
-    _require_mutable(state)
-    declarations = []
-    for selector, prior in priors.items():
-        target = tuple(selector.split(".")) if isinstance(selector, str) else ()
-        declarations.append((target, prior))
-    result = _copy_parameter_groups(state)
-    constant = result["/constant_data"]
-    active, replaced = _active_updates(constant, declarations)
-    constant, pruned = _prune_regressions(result, constant, replaced)
-    changed_kinds = set(REGRESSION_KINDS) if pruned else set()
-    pending = {}
+    _require_mutable(prepared.data)
+    source = prepared._parameter_source
+    frozen, snapshot = source.design, source.declarations
+    active, replaced = _active_updates(
+        frozen.layout,
+        [
+            (tuple(selector.split(".")) if isinstance(selector, str) else (), prior)
+            for selector, prior in priors.items()
+        ],
+    )
+    ordinary = dict(snapshot.ordinary)
     for _, prior, selected in active:
         for selection in selected:
-            scope, layout, role = selection.scope, selection.layout, selection.role
-            entry = pending.setdefault(scope["name"], dict(scope=scope, blocks={}, priors={}))
-            entry["priors"][role] = prior
-            item = entry["blocks"].setdefault(layout["binding_id"], (layout, set()))
-            item[1].add(role)
-    for entry in pending.values():
-        scope, native = entry["scope"], entry["priors"]
-        spec = scope["specification"]
-        records = {}
-        for layout, roles in entry["blocks"].values():
-            orientation = dict(layout.get("orientation_strict") or {})
-            records.update(freeze_prior_shapes(constant, layout, native, only_roles=roles))
-            if orientation != (layout.get("orientation_strict") or {}):
-                changed_kinds.add(layout["kind"])
-        declared = {**spec.priors, **records}
-        check_asymptote_priors(scope["blocks"], declared)
-        scope["specification"] = replace(spec, priors=declared)
-    # Prior shapes and native bounds live in the block records. The published
-    # entry catalogue changes only with regression ownership or orientation.
-    return _finish_parameter_update(prepared, result, constant, changed_kinds)
+            role, block = selection.role, dict(selection.layout)
+            if block["orientation_strict"] is not None:
+                block["orientation_strict"] = dict(block["orientation_strict"])
+            freeze_prior_shapes(frozen.layout, block, {role: prior}, only_roles={role})
+            strict = (block["orientation_strict"] or {}).get(role.removeprefix("location_"))
+            ordinary[block["binding_id"], role] = _OrdinaryPrior(
+                prior, tuple(block["prior_shapes"][role]), strict
+            )
+    return prepared._compile(
+        replace(snapshot.without(replaced), ordinary=MappingProxyType(ordinary))
+    )

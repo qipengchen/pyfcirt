@@ -107,11 +107,17 @@ def test_native_prior_folds_a_constant_graph_input_and_binds_its_original_law(mo
     model = fc.Model(source)
     previous = model.prepared
 
-    def unexpected_finalization(*args, **kwargs):
-        pytest.fail("An ordinary prior replacement rebuilt the parameter catalogue")
+    compiled = []
+    finalize = regressions.finalize_parameters
 
-    monkeypatch.setattr(regressions, "finalize_parameters", unexpected_finalization)
+    def record_finalization(*args):
+        constant = finalize(*args)
+        compiled.append(constant)
+        return constant
+
+    monkeypatch.setattr(regressions, "finalize_parameters", record_finalization)
     model.set_priors({"items.intercept": prior})
+    assert len(compiled) == 1
     assert model.prepared.parameter_uses.identical(previous.parameter_uses)
     assert model.prepared.observed_data.identical(previous.observed_data)
     assert "mu=0.6" in model.summary()

@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from dataclasses import field as dataclass_field
 from functools import cached_property
 from numbers import Integral
@@ -20,7 +20,7 @@ from pandas.api.typing import NAType
 from pyfcirt.common.validation import align_rows, fixed_values_match, identifiers
 from pyfcirt.covariates.specification import regression_declarations
 from pyfcirt.data.arrays import LayoutBuilder, freeze_arrays
-from pyfcirt.data.constraints import freeze_layout, freeze_prior_shapes, parameter_block_layout
+from pyfcirt.data.constraints import freeze_layout, parameter_block_layout
 from pyfcirt.data.coordinates import (
     PARAMETER_INDEX_FIELDS,
     EventLayout,
@@ -33,7 +33,6 @@ from pyfcirt.data.coordinates import (
     RegressionFeature,
     RegressionTarget,
     SlotRef,
-    finalize_parameters,
     identity_digest,
     parameter_scopes,
     person_key,
@@ -57,8 +56,7 @@ from pyfcirt.data.encoding import (
     response_category_count,
     warn_unobserved_statements,
 )
-from pyfcirt.data.grouping import theta_target_indices
-from pyfcirt.data.regressions import bind_regressions, resolve_regressions
+from pyfcirt.data.regressions import ParameterDeclarations, compile_parameters, declare_regressions
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.models.priors import PriorPreparation
 from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
@@ -108,6 +106,74 @@ def _channel_units(constant):
     for label, record in zip(constant.unit_id.values, constant.attrs["units"], strict=True):
         units.setdefault(record["channel"], {})[label] = record
     return units
+
+
+def _copy_scope(scope):
+    """Detach only the records mutated by parameter compilation."""
+    blocks = [
+        dict(
+            block,
+            prior_shapes=dict(block["prior_shapes"]),
+            orientation_strict=(
+                None if block["orientation_strict"] is None else dict(block["orientation_strict"])
+            ),
+        )
+        for block in scope["blocks"]
+    ]
+    return dict(scope, blocks=blocks)
+
+
+@dataclass(frozen=True)
+class _FrozenDesign:
+    layout: xr.Dataset
+    invariants: Mapping = dataclass_field(default_factory=dict)
+
+    def attributes(self):
+        attrs = self.layout.attrs
+        population = _copy_scope(attrs["population"])
+        population["recipe"] = dict(population["recipe"])
+        return dict(
+            attrs,
+            owners=[_copy_scope(scope) for scope in attrs["owners"]],
+            measurements=[
+                dict(_copy_scope(scope), slots=[dict(slot) for slot in scope["slots"]])
+                for scope in attrs["measurements"]
+            ],
+            population=population,
+            regression_scopes=[],
+        )
+
+    def arrays(self):
+        arrays = LayoutBuilder(coords={}, attrs=self.attributes())
+        arrays.update(self.layout)
+        return arrays
+
+    def with_invariants(self, constant):
+        """Share canonical fixed values and slot gathers across full compiles."""
+        names = [
+            f"{record['kind']}_fixed_value"
+            for record in constant.attrs["parameters"]
+            if record["kind"] not in {"regression_coefficient", "regression_sd"}
+        ]
+        names.extend(
+            slot["entry_index"]
+            for measurement in constant.attrs["measurements"]
+            for slot in measurement["slots"]
+        )
+        return replace(
+            self, invariants=MappingProxyType({name: constant.variables[name] for name in names})
+        )
+
+
+@dataclass(frozen=True)
+class _ParameterSource:
+    design: _FrozenDesign
+    declarations: ParameterDeclarations
+
+    def __deepcopy__(self, memo):
+        # Runtime-only metadata is shared when xarray copies a tree. The source
+        # owns frozen buffers and native templates with identity semantics.
+        return self
 
 
 @dataclass(frozen=True)
@@ -219,40 +285,45 @@ class PreparedInputs:
                 centered_traits=centered_traits,
             )
             layout = freeze_layout(layout)
-            layout.attrs.update(regression_scopes=[], marginal_correlation=False)
-            groups = {}
-            constant = layout
+            base = layout.build()
+            freeze_arrays(base)
+            frozen = _FrozenDesign(base)
+            snapshot = ParameterDeclarations()
             if declarations:
-                constant = layout.build()
-                active, replaced = resolve_regressions(constant, declarations)
-                theta = next((spec for target, spec, _, _ in active if target == "theta"), None)
+                theta = next(
+                    (spec for target, spec in reversed(declarations) if target == "theta"), None
+                )
                 # Renaming an ID for population grouping preserves source row positions.
                 same_person_table = (
                     theta is not None
                     and theta.data is person_data
                     and theta.id in (person_id, (person_id,))
                 )
-                constant, _ = bind_regressions(
-                    constant,
-                    groups,
-                    active,
-                    replaced,
+                snapshot = declare_regressions(
+                    base,
+                    snapshot,
+                    declarations,
                     qualified_priors=qualified_priors,
                     theta_alignment=person_alignment if same_person_table else None,
                 )
-            constant = groups["/constant_data"] = finalize_parameters(constant)
+            layout.attrs = frozen.attributes()
+            groups, snapshot = compile_parameters(layout, snapshot, frozen.invariants)
+            constant = groups["/constant_data"]
+            frozen = frozen.with_invariants(constant)
             if fixed_parameters is not None:
                 # Validate external values against the completed parameter catalogue.
                 design = cls(xr.DataTree.from_dict(groups))
                 groups["/fixed_parameters"] = calibration_values(design, fixed_parameters)
             rows = index_response_rows(constant.person.values, _channel_units(constant), channels)
-            prepared = cls._from_rows(groups, rows, purpose=purpose)
+            prepared = cls._from_rows(
+                groups, rows, purpose=purpose, source=_ParameterSource(frozen, snapshot)
+            )
             if purpose == "observed" and fixed_parameters is None:
                 warn_unobserved_statements(prepared.constant_data)
             return prepared
 
     @classmethod
-    def _from_rows(cls, groups, rows, *, purpose):
+    def _from_rows(cls, groups, rows, *, purpose, source):
         """Publish one complete candidate using its prepared design and indexed rows."""
         constant, observed = encode_batches(groups["/constant_data"], *rows, purpose=purpose)
         root = groups.get("/")
@@ -261,14 +332,36 @@ class PreparedInputs:
             purpose=purpose,
             theta_parameterization=constant.attrs["population"]["theta_parameterization"],
         )
-        return cls(xr.DataTree.from_dict(groups))
+        tree = xr.DataTree.from_dict(groups)
+        tree.encoding["_pyfcirt_parameter_source"] = source
+        return cls(tree)
 
-    def with_parameter_updates(self, groups):
-        """Reuse the response projection only when keeping the encoded rows."""
-        projection = self.response_metadata if "observed_data" in self.data else None
-        return type(self)(
-            xr.DataTree.from_dict(groups, name=self.data.name), _response_projection=projection
+    @property
+    def _parameter_source(self) -> _ParameterSource:
+        return self.data.encoding["_pyfcirt_parameter_source"]
+
+    def _compile(self, declarations):
+        """Publish a full parameter candidate with the existing response buffers."""
+        frozen = self._parameter_source.design
+        groups, declarations = compile_parameters(frozen.arrays(), declarations, frozen.invariants)
+        current = self.constant_data
+        variables = current.attrs["observation_variables"]
+        response = current[list(variables)]
+        compiled = xr.merge(
+            [groups.pop("/constant_data"), response], join="exact", combine_attrs="override"
         )
+        compiled.attrs.update(batches=current.attrs["batches"], observation_variables=variables)
+        result = self.data.to_dict()
+        result = {
+            path: dataset
+            for path, dataset in result.items()
+            if path != "/covariates" and not path.startswith("/covariates/")
+        }
+        result.update(groups)
+        result["/constant_data"] = compiled
+        tree = xr.DataTree.from_dict(result, name=self.data.name)
+        tree.encoding["_pyfcirt_parameter_source"] = _ParameterSource(frozen, declarations)
+        return type(self)(tree, _response_projection=self.response_metadata)
 
     def _design_groups(self):
         """Borrow the frozen design and fitted covariate encodings for a new response set."""
@@ -1473,92 +1566,110 @@ def _person_inputs(reference: PreparedInputs, people, *, person_data=None, admin
 
 def _replace_people(
     reference: PreparedInputs, people, *, person_data=None, administration=None
-) -> dict[str, xr.Dataset]:
+) -> tuple[dict[str, xr.Dataset], _ParameterSource]:
     """Bind a replacement person axis in the candidate design groups."""
-    datasets = reference._design_groups()
     population_inputs = _person_inputs(
         reference, people, person_data=person_data, administration=administration
     )
     if population_inputs is None:
-        return datasets
+        return reference._design_groups(), reference._parameter_source
     predictors, person_groups, effects = population_inputs
-    constant = datasets["/constant_data"]
-    resize = len(people) != constant.sizes["person"]
-    drop = {"person"}
+    source = reference._parameter_source
+    frozen, snapshot = source.design, source.declarations
+    attrs = frozen.attributes()
+    old = frozen.layout
+    resize = len(people) != old.sizes["person"]
+    drop = {"person"} if resize else set()
     person_blocks = []
-    scopes = constant.attrs["measurements"] if resize else ()
-    for scope_index, scope in enumerate(scopes):
-        for index, layout in enumerate(scope["blocks"]):
-            if "person" in layout["dims"]:
-                bindings = [slot["binding_id"] for slot in scope["slots"]]
-                slot_index = bindings.index(layout["binding_id"])
-                positions = scope["slots"][slot_index]["positions"]
-                person_blocks.append((scope_index, index, slot_index, layout))
-                for name in (layout["free_flat"], layout["fixed_flat"], positions):
-                    drop.update(constant[name].dims)
+    invalidated = set()
+    if resize:
+        for scope in attrs["measurements"]:
+            slots = {slot["binding_id"]: slot for slot in scope["slots"]}
+            for layout in scope["blocks"]:
+                if "person" in layout["dims"]:
+                    slot = slots[layout["binding_id"]]
+                    person_blocks.append((scope, slot, layout))
+                    for key in ("free_flat", "fixed_flat"):
+                        drop.update(old[layout[key]].dims)
+                    invalidated.update(
+                        (
+                            f"{layout['kind']}_fixed_value",
+                            f"{scope['name']}_{slot['key']}_entry_index",
+                        )
+                    )
     labels = np.asarray(people, dtype=object)
-    result = (constant.drop_dims(drop) if resize else constant).assign_coords(person=labels)
-    attrs = result.attrs
-    if person_blocks:
-        # Only measurement scopes own person-local blocks and their mutable gathers.
-        attrs["measurements"] = deepcopy(attrs["measurements"])
-    theta_regression = attrs["population"]["recipe"]["regression"]
-    if theta_regression is None:
-        result["predictors"] = ("person", "theta_predictor"), predictors
-    else:
-        effects[theta_regression] = predictors
-        scope = next(
-            scope for scope in attrs["regression_scopes"] if scope["name"] == theta_regression
-        )
-        target = scope["targets"][0]
-        rows, pools = theta_target_indices(
-            person_groups,
-            result.sizes["trait"],
-            by_group=attrs["population"]["recipe"]["regression_by_group"],
-        )
-        name = target["indices"]
-        result[name] = ("regression_target_field", "person", "trait"), np.stack((rows, pools))
-    for name, matrix in effects.items():
-        path = f"/covariates/{name}"
-        datasets[path] = (
-            datasets[path]
-            .drop_dims("row")
-            .assign(
-                row=np.arange(len(people), dtype=np.int64),
-                X=(("row", "term"), matrix),
-                key_0=("row", labels),
+    base = (old.drop_dims(drop) if drop else old).assign_coords(person=labels)
+    arrays = LayoutBuilder(coords={}, attrs=attrs)
+    arrays.update(base)
+    arrays["person_group"] = "person", person_groups
+    arrays["predictors"] = ("person", "theta_predictor"), np.empty((len(labels), 0))
+    arrays.attrs["next_binding_id"] = max(arrays.attrs["next_binding_id"], snapshot.next_binding_id)
+    resized = []
+    with PriorPreparation():
+        for scope, slot, old_block in person_blocks:
+            layout = parameter_block_layout(
+                arrays,
+                scope["name"],
+                old_block["key"],
+                tuple(old_block["dims"]),
+                old_block["prior_role"],
+                fixed_for_scoring=old_block["fixed_for_scoring"],
+                domain=old_block["domain"],
+                kind=old_block["kind"],
+                component=old_block["component"],
+                summary_default=old_block["summary_default"],
             )
+            resized.append((old_block["binding_id"], layout, scope["specification"].priors))
+            scope["blocks"][scope["blocks"].index(old_block)] = layout
+            slot["binding_id"] = layout["binding_id"]
+            arrays[slot["positions"]] = "person", np.arange(len(people), dtype=np.int64)
+        snapshot = snapshot.for_people(arrays, labels, predictors, effects, resized)
+        layout = arrays.build()
+        freeze_arrays(layout)
+        frozen = _FrozenDesign(
+            layout,
+            MappingProxyType(
+                {
+                    name: value
+                    for name, value in frozen.invariants.items()
+                    if name not in invalidated
+                }
+            ),
         )
-    result["person_group"] = "person", person_groups
-    if person_blocks:
-        arrays = LayoutBuilder(coords={}, attrs=attrs)
-        arrays.update(result)
-        with PriorPreparation():
-            for scope_index, index, slot_index, old in person_blocks:
-                scope = attrs["measurements"][scope_index]
-                slot = scope["slots"][slot_index]
-                layout = parameter_block_layout(
-                    arrays,
-                    scope["name"],
-                    old["key"],
-                    tuple(old["dims"]),
-                    old["prior_role"],
-                    fixed_for_scoring=old["fixed_for_scoring"],
-                    domain=old["domain"],
-                    kind=old["kind"],
-                    component=old["component"],
-                    summary_default=old["summary_default"],
+        if person_blocks:
+            groups, snapshot = compile_parameters(frozen.arrays(), snapshot, frozen.invariants)
+            frozen = frozen.with_invariants(groups["/constant_data"])
+        else:
+            # Only row bindings change. The compiled parameter catalogues and
+            # measurement gathers belong to the same calibration design.
+            groups = reference._design_groups()
+            constant = groups["/constant_data"]
+            constant = (constant.drop_dims("person") if resize else constant).assign_coords(
+                person=labels
+            )
+            constant["person_group"] = "person", person_groups
+            theta_name = constant.attrs["population"]["recipe"]["regression"]
+            if theta_name is None:
+                constant["predictors"] = ("person", "theta_predictor"), predictors
+            else:
+                scope = next(
+                    scope
+                    for scope in constant.attrs["regression_scopes"]
+                    if scope["name"] == theta_name
                 )
-                # The nuisance law stays frozen; only its independent person batch changes.
-                freeze_prior_shapes(arrays, layout, scope["specification"].priors)
-                scope["blocks"][index] = layout
-                slot["binding_id"] = layout["binding_id"]
-                arrays[slot["positions"]] = "person", np.arange(len(people), dtype=np.int64)
-        result = finalize_parameters(
-            arrays.build(), changed={block["kind"] for _, _, _, block in person_blocks}
-        )
-    datasets["/constant_data"] = result
-    return datasets
+                name = scope["targets"][0]["indices"]
+                declaration = next(d for d in snapshot.regressions if d.name == theta_name)
+                ((_, target),) = declaration.targets
+                constant[name] = (
+                    ("regression_target_field", "person", "trait"),
+                    np.stack((target.rows, target.pools)),
+                )
+            for declaration in snapshot.regressions:
+                if declaration.name == theta_name or declaration.name in effects:
+                    path = f"/covariates/{declaration.name}"
+                    groups[path] = declaration.design.assign_attrs(groups[path].attrs)
+            groups["/constant_data"] = constant
+    return groups, _ParameterSource(frozen, snapshot)
 
 
 def calibration_values(prepared, parameters, *, partial=False, existing=None):
@@ -1603,13 +1714,13 @@ def prepare_scoring(
         partial or fixed_parameters is not reference.fixed_parameters
     ):
         fixed_parameters = calibration_values(reference, fixed_parameters, partial=partial)
-    groups = _replace_people(
+    groups, source = _replace_people(
         reference, people, person_data=person_data, administration=administration
     )
     if fixed_parameters is not None:
         groups["/fixed_parameters"] = fixed_parameters
     rows = index_response_rows(people, reference._units_by_channel, channels, omitted=omitted)
-    return PreparedInputs._from_rows(groups, rows, purpose="observed")
+    return PreparedInputs._from_rows(groups, rows, purpose="observed", source=source)
 
 
 def generation_schedule(
@@ -1785,7 +1896,10 @@ def simulation_parameter_point(prepared, parameters):
 def prepare_generated(template: PreparedInputs, responses: xr.Dataset) -> PreparedInputs:
     """Encode the generated answers without fixing a future fit."""
     return PreparedInputs._from_rows(
-        template._design_groups(), generated_rows(template, responses), purpose="observed"
+        template._design_groups(),
+        generated_rows(template, responses),
+        purpose="observed",
+        source=template._parameter_source,
     )
 
 
@@ -1810,9 +1924,11 @@ def prepare_generation(
     indexed, people, scheduled = normalize_indexed_administration(
         administration, reference.constant_data, purpose="generate"
     )
-    groups = _replace_people(reference, people, administration=administration)
+    groups, source = _replace_people(reference, people, administration=administration)
     if fixed_parameters is None:
         fixed_parameters = reference.fixed_parameters
     if fixed_parameters is not None:
         groups["/fixed_parameters"] = fixed_parameters
-    return PreparedInputs._from_rows(groups, (indexed, scheduled), purpose="generate")
+    return PreparedInputs._from_rows(
+        groups, (indexed, scheduled), purpose="generate", source=source
+    )

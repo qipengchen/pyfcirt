@@ -225,7 +225,7 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
     import pandas as pd
     import pytensor
 
-    from pyfcirt.data import prepare
+    from pyfcirt.data import prepare, regressions
 
     people = pd.DataFrame(
         {
@@ -311,7 +311,7 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
     new_people = pd.DataFrame(
         {"participant": ["unused", "new"], "school": ["unknown", "B"], "age": [np.nan, 50.0]}
     )
-    finalize, align = prepare.finalize_parameters, prepare.align_rows
+    finalize, align = regressions.finalize_parameters, prepare.align_rows
     finalizations, matches = [], []
 
     def record_match(data, keys, columns, context):
@@ -320,11 +320,11 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
 
     monkeypatch.setattr(prepare, "align_rows", record_match)
 
-    def record_finalization(constant):
+    def record_finalization(constant, *args):
         finalizations.append(constant)
-        return finalize(constant)
+        return finalize(constant, *args)
 
-    monkeypatch.setattr(prepare, "finalize_parameters", record_finalization)
+    monkeypatch.setattr(regressions, "finalize_parameters", record_finalization)
     scored = fc.score_model(reference, new_answers, parameters=point, person_data=new_people)
     assert not finalizations
     assert matches == [("participant",)]
@@ -599,7 +599,7 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     import pandas as pd
     from pytensor.graph.traversal import ancestors
 
-    from pyfcirt.data import prepare
+    from pyfcirt.data import prepare, regressions
     from tests.data.test_schema import pair_input
 
     source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
@@ -630,10 +630,10 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
         format="block_long",
     )
 
-    def unexpected_refinalization(constant):
+    def unexpected_refinalization(*args):
         pytest.fail("Scoring rebuilt unchanged measurement bindings")
 
-    monkeypatch.setattr(prepare, "finalize_parameters", unexpected_refinalization)
+    monkeypatch.setattr(regressions, "finalize_parameters", unexpected_refinalization)
     scored = fc.score_model(reference, responses, parameters=parameters)
     graph = scored.build()
     response = scored._bindings.responses[0]

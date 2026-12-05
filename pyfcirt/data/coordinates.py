@@ -20,7 +20,6 @@ from pyfcirt.data.arrays import LayoutBuilder
 from pyfcirt.data.grouping import fit_groups
 from pyfcirt.models.priors import PriorPreparation
 
-REGRESSION_KINDS = frozenset(("regression_coefficient", "regression_sd"))
 REGRESSION_POOL_FIELDS = ("target_kind", "scale", "trait_index")
 PARAMETER_INDEX_FIELDS = (
     "person_index",
@@ -307,25 +306,9 @@ class PreparedRegression:
         return self.standardized_coefficients is not None
 
 
-def _gather_entries(values, indices, inactive):
-    result = np.full(indices.shape, inactive, dtype=values.dtype)
-    active = indices >= 0
-    result[active] = values.ravel()[indices[active]]
-    result.flags.writeable = False
-    return result
-
-
 def block_constraint(constant, block, *, source=False):
-    """Read local declarations before publication or project the canonical column."""
-    arrays = constant.variables
-    if (name := block.get("fixed_source" if source else "fixed")) is not None:
-        return arrays[name].values
-    entries = arrays[block["entry_index"]].values
-    field, inactive = "fixed_value", 0.0
-    if source:
-        entries = entries.ravel()[arrays[block["fixed_flat"]].values]
-        field, inactive = "fixed_source", "inactive"
-    return _gather_entries(arrays[f"{block['kind']}_{field}"].values, entries, inactive)
+    """Read frozen local constraints before publishing the canonical catalogue."""
+    return constant.variables[block["fixed_source" if source else "fixed"]].values
 
 
 def parameter_scopes(constant):
@@ -337,7 +320,7 @@ def parameter_scopes(constant):
     )
 
 
-def _measurement_parameter_uses(constant, bindings, rebuilt):
+def _measurement_parameter_uses(constant, bindings, gathers):
     """Publish final gathers for local measurement slots and collect their uses."""
     uses = []
     for measurement in constant.attrs["measurements"]:
@@ -345,13 +328,16 @@ def _measurement_parameter_uses(constant, bindings, rebuilt):
             owner, block = bindings[slot["binding_id"]]
             local = constant[slot["positions"]]
             kind = block["kind"]
-            if kind in rebuilt:
-                values = constant[block["entry_index"]].values.ravel()[local.values]
-                variable = f"{measurement['name']}_{slot['key']}_entry_index"
-                slot["entry_index"] = variable
-                constant[variable] = local.dims, values
+            variable = f"{measurement['name']}_{slot['key']}_entry_index"
+            slot["entry_index"] = variable
+            if variable in gathers:
+                constant[variable] = gathers[variable]
             else:
-                values = constant[slot["entry_index"]].values
+                constant[variable] = (
+                    local.dims,
+                    constant[block["entry_index"]].values.ravel()[local.values],
+                )
+            values = constant[variable].values
             entries = values.ravel()
             active = np.flatnonzero(entries >= 0)
             if not active.size:
@@ -416,36 +402,18 @@ def _regression_parameter_uses(constant, regression_plans):
     return uses
 
 
-def _publish_parameter_uses(constant, prior, uses, retained, *, measurement_uses):
+def _publish_parameter_uses(constant, uses):
     """Write usage columns in measurement order, then regression order."""
-    retained_uses = 0 if retained is None else len(prior.parameter_use.values[retained])
-    if retained_uses or uses:
-        count = retained_uses + sum(chunk[0].size for chunk in uses)
+    if uses:
+        count = sum(chunk[0].size for chunk in uses)
         constant.add_coords({"parameter_use": np.arange(count, dtype=np.int64)})
         fields = ("kind", "entry_index", "unit_index", "key", "slot_position", "trait_index")
-        columns = zip(*uses, strict=True) if uses else [()] * len(fields)
-        for field, chunks in zip(fields, columns, strict=True):
-            name = f"parameter_use_{field}"
-            if retained_uses:
-                existing = prior.variables[name].values[retained]
-                chunks = (*chunks, existing) if measurement_uses else (existing, *chunks)
+        for field, chunks in zip(fields, zip(*uses, strict=True), strict=True):
             dtype = str if field in {"kind", "key"} else np.int64
-            values = chunks[0] if len(chunks) == 1 else np.concatenate(chunks)
-            constant[name] = "parameter_use", values.astype(dtype, copy=False)
-
-
-def _existing_parameter_ids(constant, blocks):
-    """Read published entry IDs and the next available ID for each affected kind."""
-    previous_ids, next_ids = {}, {}
-    for block in blocks:
-        kind = block["kind"]
-        axis = f"{kind}_id"
-        if "entry_index" in block and axis in constant.coords:
-            entries = constant[block["entry_index"]].values.ravel()
-            labels = _gather_entries(constant[axis].values, entries, -1)
-            previous_ids[block["binding_id"]] = labels
-            next_ids[kind] = max(next_ids.get(kind, 0), int(labels.max(initial=-1)) + 1)
-    return previous_ids, next_ids
+            constant[f"parameter_use_{field}"] = (
+                "parameter_use",
+                np.concatenate(chunks).astype(dtype, copy=False),
+            )
 
 
 def _regression_entry_metadata(constant, regression_plans):
@@ -463,51 +431,20 @@ def _regression_entry_metadata(constant, regression_plans):
     return regression_entries
 
 
-def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -> xr.Dataset:
-    """Publish a fresh layout or replace affected kinds in an existing Dataset."""
-    previous_records = {record["kind"]: record for record in constant.attrs.get("parameters", ())}
-    update = changed is not None and bool(previous_records)
-    scopes = parameter_scopes(constant)
+def finalize_parameters(constant: LayoutBuilder, entry_ids, invariants) -> xr.Dataset:
+    """Compile the complete catalogue from local constraints and declaration IDs."""
     grouped = defaultdict(list)
-    for scope in scopes:
+    bindings = {}
+    for scope in parameter_scopes(constant):
         for block in scope["blocks"]:
             if "scope" not in block:
                 grouped[block["kind"]].append((scope, block))
-    rebuilt = {kind: members for kind, members in grouped.items() if not update or kind in changed}
-    blocks = [pair for members in rebuilt.values() for pair in members]
-    bindings = {
-        block["binding_id"]: (scope, block)
-        for members in grouped.values()
-        for scope, block in members
-    }
-    # Keep the previous catalogue for one block-at-a-time projection during rebuild.
-    previous = constant
-    previous_ids, next_ids = _existing_parameter_ids(constant, (block for _, block in blocks))
-    drop_dims = {
-        dim
-        for kind, record in previous_records.items()
-        if not update or kind in changed
-        for dim in record["dims"]
-        if dim.endswith("_id")
-    }
-    measurement_uses = not update or any(
-        "person" in block["dims"] and "entry_index" not in block for _, block in blocks
-    )
-    regression_uses = not update or bool(changed & REGRESSION_KINDS)
-    retained = None
-    if (measurement_uses or regression_uses) and "parameter_use" in constant.sizes:
-        drop_dims.add("parameter_use")
-        if measurement_uses != regression_uses:
-            # The two usage segments always keep their existing publication order.
-            kinds = constant.variables["parameter_use_kind"].values
-            split = np.count_nonzero(~np.isin(kinds, tuple(REGRESSION_KINDS)))
-            retained = slice(split, None) if measurement_uses else slice(split)
-    if isinstance(constant, xr.Dataset):
-        # Only published datasets can have old catalogue dimensions to replace.
-        arrays = LayoutBuilder(coords={}, attrs=constant.attrs)
-        arrays.update(constant.drop_dims(drop_dims) if drop_dims else constant)
-        constant = arrays
-    records = dict(previous_records) if update else {}
+                bindings[block["binding_id"]] = scope, block
+    next_ids = defaultdict(int)
+    for binding, labels in entry_ids.items():
+        kind = bindings[binding][1]["kind"]
+        next_ids[kind] = max(next_ids[kind], int(labels.max(initial=-1)) + 1)
+    records = {}
     measurement_scopes = {
         scope["name"] for key in ("owners", "measurements") for scope in constant.attrs[key]
     }
@@ -515,10 +452,10 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
     defaults = dict.fromkeys(PARAMETER_INDEX_FIELDS, -1)
     defaults.update(term="", target_kind="", scale="identity")
     owners = {scope["name"]: scope for scope in constant.attrs["owners"]}
-    regression_plans = constant.attrs["regression_scopes"] if regression_uses else ()
+    regression_plans = constant.attrs["regression_scopes"]
     regression_entries = _regression_entry_metadata(constant, regression_plans)
     dependent_bounds = []
-    for kind, members in rebuilt.items():
+    for kind, members in grouped.items():
         native = all(
             scope["name"] == population_scope and block["key"] != "B" for scope, block in members
         )
@@ -531,11 +468,11 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
                 (scope_name == population_scope or scope.get("person_effects", False))
                 and block["fixed_for_scoring"]
             )
-            values = block_constraint(previous, block).ravel()
+            values = block_constraint(constant, block).ravel()
             shape, axes = tuple(block["shape"]), tuple(block["dims"])
             local_source = np.full(len(values), "", dtype="U32")
             local_source[constant[block["fixed_flat"]].values] = block_constraint(
-                previous, block, source=True
+                constant, block, source=True
             )
             active = local_source != "inactive"
             positions = np.flatnonzero(active)
@@ -648,15 +585,13 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
                 )
             chunks.append({key: np.broadcast_to(value, (count,)) for key, value in chunk.items()})
             if not native:
-                old = previous_ids.get(binding)
-                entry_ids = (
-                    old[positions] if old is not None else np.full(count, -1, dtype=np.int64)
-                )
-                missing = entry_ids < 0
-                start = next_ids.get(kind, 0)
-                next_ids[kind] = stop = start + int(missing.sum())
-                entry_ids[missing] = np.arange(start, stop, dtype=np.int64)
-                ids.append(entry_ids)
+                labels = entry_ids.get(binding)
+                if labels is None:
+                    start = next_ids[kind]
+                    next_ids[kind] = start + count
+                    labels = np.arange(start, start + count, dtype=np.int64)
+                    entry_ids[binding] = labels
+                ids.append(labels)
             local_map = np.full(len(values), -1, dtype=np.int64)
             local_map[positions] = np.arange(offset, offset + count)
             offset += count
@@ -672,12 +607,16 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
         if not native:
             constant.add_coords({dims[0]: np.concatenate(ids)})
         for field in chunks[0]:
-            values = np.concatenate([chunk[field] for chunk in chunks])
-            constant[f"{kind}_{field}"] = dims, values.reshape(shape)
+            name = f"{kind}_{field}"
+            if name in invariants:
+                constant[name] = invariants[name]
+            else:
+                values = np.concatenate([chunk[field] for chunk in chunks])
+                constant[name] = dims, values.reshape(shape)
         records[kind] = dict(
             kind=kind, dims=list(dims), shape=list(shape), columns=tuple(chunks[0])
         )
-    for scope, block in blocks:
+    for scope, block in bindings.values():
         spec = scope.get("specification")
         if spec is not None and block["key"] in spec.parameter_scales:
             scale_key, power = spec.parameter_scales[block["key"]]
@@ -693,11 +632,9 @@ def finalize_parameters(constant: LayoutBuilder | xr.Dataset, *, changed=None) -
     for kind, entries, lower, positions in dependent_bounds:
         lower_entries = constant[lower["entry_index"]].values.ravel()
         constant[f"{kind}_lower_entry_index"].values.ravel()[entries] = lower_entries[positions]
-    uses = []
-    if measurement_uses:
-        uses.extend(_measurement_parameter_uses(constant, bindings, rebuilt))
+    uses = _measurement_parameter_uses(constant, bindings, invariants)
     uses.extend(_regression_parameter_uses(constant, regression_plans))
-    _publish_parameter_uses(constant, previous, uses, retained, measurement_uses=measurement_uses)
+    _publish_parameter_uses(constant, uses)
     constant.attrs["parameters"] = [records[kind] for kind in grouped]
     return constant.build()
 

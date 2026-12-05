@@ -777,7 +777,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         .assign(X=(("row", "term"), basis[[1, 2, 0]]))
         .assign_attrs(group_basis=basis.tolist())
     )
-    old = model.prepared.with_parameter_updates(groups)
+    old = fc.PreparedInputs(xr.DataTree.from_dict(groups))
     old_schedule = fc.generation_schedule(fc.Model(old), ["pY", "pX"], person_data=new_people)
     with pytest.raises(ValueError, match="different frozen design"):
         prepare_generation(model.prepared, old_schedule)
@@ -1890,6 +1890,39 @@ def test_target_specific_regression_contracts_fail_before_build(formulae, target
         prepare_regressions(fc.PreparedInputs.from_inputs(source), {target: spec})
 
 
+def test_parameter_updates_share_frozen_response_and_batch_arrays(formulae, monkeypatch):
+    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    people = pd.DataFrame({"person_id": ["p1", "p2"], "site": ["A", "B"]})
+    answers = pd.concat(
+        [source.responses.frame.assign(person_id=person) for person in people.person_id],
+        ignore_index=True,
+    )
+    model = fc.Model(replace(source, responses=replace(source.responses, frame=answers)))
+    original = model.prepared
+
+    def unexpected_encoding(*args, **kwargs):
+        pytest.fail("Parameter updates must reuse encoded responses")
+
+    monkeypatch.setattr("pyfcirt.data.prepare.encode_batches", unexpected_encoding)
+    model.add_regressions("items.intercept ~ 1", item_data=pd.DataFrame({"item_id": ["a", "b"]}))
+    model.add_dif_terms("items.intercept", person_data=people, groups="site")
+    model.set_priors({"items.intercept": pm.Normal.dist()})
+
+    current = model.prepared
+    assert len(current.regressions) == len(current.person_effect_regressions) == 1
+    for name in original.observed_data.data_vars:
+        initial = original.observed_data[name].values
+        if initial.size:
+            assert np.shares_memory(initial, current.observed_data[name].values)
+    for name in original.constant_data.attrs["observation_variables"]:
+        before, after = original.constant_data, current.constant_data
+        # IndexVariable.values may cast string labels on access.
+        initial = before.indexes[name].values if name in before.indexes else before[name].values
+        updated = after.indexes[name].values if name in after.indexes else after[name].values
+        if initial.size:
+            assert np.shares_memory(initial, updated), name
+
+
 def test_regression_preparation_appends_without_refitting_existing_records(formulae, monkeypatch):
     source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
     state = fc.PreparedInputs.from_inputs(source)
@@ -2570,28 +2603,32 @@ def test_removed_ambiguous_regression_names_are_rejected(old_name):
         fc.Regression("1", pd.DataFrame({"id": [1]}), id="id", **{old_name: True})
 
 
-def test_first_regression_preparation_publishes_once_without_pruning(formulae, monkeypatch):
+def test_first_regression_preparation_compiles_and_publishes_once(formulae, monkeypatch):
     from pyfcirt.data import regressions
     from tests.helpers import mixed_inputs
 
-    constructed = []
+    constructed, compiled = [], []
     post_init = fc.PreparedInputs.__post_init__
+    finalize = regressions.finalize_parameters
 
     def observe(prepared):
         constructed.append(prepared)
         post_init(prepared)
 
-    def reject_pruning(*args):
-        pytest.fail("First preparation has no regression pools to prune")
+    def observe_compile(*args):
+        constant = finalize(*args)
+        compiled.append(constant)
+        return constant
 
     monkeypatch.setattr(fc.PreparedInputs, "__post_init__", observe)
-    monkeypatch.setattr(regressions, "_prune_regressions", reject_pruning)
+    monkeypatch.setattr(regressions, "finalize_parameters", observe_compile)
     person_data = pd.DataFrame({"person_id": [2, 1], "age": [30.0, 10.0]})
     prepared = fc.PreparedInputs.from_inputs(
         mixed_inputs(), regressions="theta ~ age", person_data=person_data
     )
 
-    assert len(constructed) == 1 and constructed[0] is prepared
+    assert len(compiled) == 1
+    assert constructed == [prepared]
     assert prepared.theta_regression.name == "r0"
     assert_array_equal(prepared.theta_regression.design.X.values[:, 0], [-10.0, 10.0])
 
