@@ -1468,10 +1468,12 @@ def _put_array(dataset, name, value, dims):
     return name
 
 
-def _batch_slots(arrays, record, measurement, pairs, item_traits, cut_rows, people):
+def _batch_slots(arrays, record, measurement, pairs, item_traits, pair_rows, people):
     """Apply prepared gather axes to the observed rows."""
     name, obs_dim = record["name"], record["obs_dim"]
-    selections = dict(position=pairs, trait_position=item_traits, cutpoint=cut_rows, person=people)
+    selections = dict(
+        position=pairs, trait_position=item_traits, threshold=pair_rows, person=people
+    )
     records, slots = [], []
     for slot in measurement.slots:
         key, axis, values = slot.key, slot.axis, slot.entry_index
@@ -1554,10 +1556,10 @@ def _encode_batch(
     record["category_order"] = _put_array(
         arrays, f"{name}_category_order", category_order, (category_dim,)
     )
-    cut_rows, pair_index = None, np.full(size, -1, np.int64)
+    pair_rows, pair_index = None, np.full(size, -1, np.int64)
     if pairs is not None:
-        cut_rows = _pair_row(*pairs.T, unit["size"])
-        pair_index = measurement.pair_indices[cut_rows]
+        pair_rows = _pair_row(*pairs.T, unit["size"])
+        pair_index = measurement.pair_indices[pair_rows]
     array_dims = {
         "orders": (f"{name}_pattern", position_dim),
         "scores": (f"{name}_pattern" if "orders" in catalog else category_dim, position_dim),
@@ -1599,7 +1601,7 @@ def _encode_batch(
                 (obs_dim, position_dim, f"{name}_position_aux"),
             )
     record["slots"], slots = _batch_slots(
-        arrays, record, measurement, pairs, item_traits, cut_rows, people
+        arrays, record, measurement, pairs, item_traits, pair_rows, people
     )
     batch = PreparedBatch(
         name=name,

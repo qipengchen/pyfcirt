@@ -23,7 +23,7 @@ class TIRTDistribution(pm.Distribution):
         cls,
         theta,
         loading,
-        cutpoints,
+        thresholds,
         *,
         link="probit",
         statement_effect=None,
@@ -35,16 +35,16 @@ class TIRTDistribution(pm.Distribution):
     ):
         """Return an unnamed TIRT category or Beta RV without creating parameter priors.
 
-        Comparison parameters end in two aligned statements. Categorical cutpoints
+        Comparison parameters end in two aligned statements. Categorical thresholds
         end in K-1 ordered boundaries; effects and residual variances are explicit.
-        Beta cutpoints instead contain one unordered offset per response row, with
+        Beta thresholds instead contain one unordered offset per response row, with
         no category axis, effects or residual variances. Only categorical logit uses
         the 1.702 scale factor; Beta links retain their unscaled mean.
         """
         return cls._create(
             theta,
             loading,
-            cutpoints,
+            thresholds,
             link=link,
             statement_effect=statement_effect,
             residual_variance=residual_variance,
@@ -60,11 +60,11 @@ class TIRTDistribution(pm.Distribution):
         loading = values["loading_magnitude"] * pt.cast(
             batch.keying, values["loading_magnitude"].dtype
         )
-        cuts = values["cutpoints"]
+        thresholds = values["thresholds"]
         return cls._create(
             ability,
             loading,
-            cuts[..., 0] if spec.link.startswith("beta_") else cuts,
+            thresholds[..., 0] if spec.link.startswith("beta_") else thresholds,
             link=spec.link,
             statement_effect=values.get("statement_effect"),
             residual_variance=values.get("residual_variance"),
@@ -77,7 +77,7 @@ class TIRTDistribution(pm.Distribution):
         cls,
         theta,
         loading,
-        cutpoints,
+        thresholds,
         *,
         link="probit",
         statement_effect=None,
@@ -91,7 +91,7 @@ class TIRTDistribution(pm.Distribution):
         if link not in {"probit", "logit", "beta_probit", "beta_logit"}:
             raise ValueError("TIRT link must be probit, logit, beta_probit or beta_logit")
         beta = link.startswith("beta_")
-        arguments = dict(theta=theta, loading=loading, cutpoints=cutpoints)
+        arguments = dict(theta=theta, loading=loading, thresholds=thresholds)
         checks = ()
         if beta:
             if statement_effect is not None or residual_variance is not None:
@@ -123,17 +123,17 @@ class TIRTDistribution(pm.Distribution):
     def kernel(
         theta,
         loading,
-        cutpoints,
+        thresholds,
         statement_effect,
         residual_variance,
         direction,
         *,
         link,
     ):
-        """Use raw utility cutpoints with the categorical residual comparison scale."""
+        """Use raw utility thresholds with the categorical residual comparison scale."""
         contrast = TIRTDistribution._contrast(theta, loading, statement_effect)
         scale = jnp.sqrt(jnp.sum(jnp.asarray(residual_variance), axis=-1))
-        z = jnp.asarray(cutpoints) - jnp.asarray(direction)[..., None] * contrast[..., None]
+        z = jnp.asarray(thresholds) - jnp.asarray(direction)[..., None] * contrast[..., None]
         z = z / scale[..., None]
         return interval_log_probs(
             (TIRT_LOGIT_MULTIPLIER if link == "logit" else 1.0) * z, link=link

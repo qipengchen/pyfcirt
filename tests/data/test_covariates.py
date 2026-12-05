@@ -569,7 +569,7 @@ def test_residual_priors_and_fixed_values_apply_to_all_pools(formulae, residual_
     )
 
 
-def cutpoint_input():
+def threshold_input():
     rows = [
         (block, position, statement, trait, 1, 0)
         for block, statements in zip(
@@ -600,7 +600,7 @@ def cutpoint_input():
             fc.BlockSpec(
                 "other",
                 scale=fc.CategoryScale((0, 1, 2)),
-                model=fc.GTUM(priors={"cutpoints": pm.Normal.dist(mu=0.7, sigma=0.8)}),
+                model=fc.GTUM(priors={"thresholds": pm.Normal.dist(mu=0.7, sigma=0.8)}),
             ),
         ),
     )
@@ -616,8 +616,8 @@ def cutpoint_input():
 
 
 @pytest.mark.parametrize("baseline_first", [True, False])
-def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae, baseline_first):
-    source, pair_info = cutpoint_input()
+def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formulae, baseline_first):
+    source, pair_info = threshold_input()
     responses = pd.concat(
         [source.responses.frame.assign(person_id=person) for person in ("p1", "p2", "p3", "p4")],
         ignore_index=True,
@@ -630,7 +630,7 @@ def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae
     )
     model = fc.Model(source)
     people = pd.DataFrame({"person_id": ["p4", "p3", "p2", "p1"], "site": ["B", "B", "A", "A"]})
-    target = ("fc", "cutpoints")
+    target = ("fc", "thresholds")
     effect = fc.Regression("site", people, id="person_id", parameter_residual_sd=0.5)
 
     def add_effect(spec):
@@ -638,7 +638,7 @@ def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae
 
     def add_baseline():
         model.add_regressions(
-            "fc.cutpoints ~ 1",
+            "fc.thresholds ~ 1",
             pair_data=pair_info,
             id_columns={"pair": ("block", "first", "second")},
         )
@@ -655,18 +655,18 @@ def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae
     model_graph = model._bindings
     for binding in model_graph.responses:
         batch = binding.batch
-        cuts = next(slot for slot in batch.slots if slot.key == "cutpoints")
-        (offset,) = cuts.effects
-        ((_, lookup, _),) = prepared.person_effect_pools[cuts.kind]
+        thresholds = next(slot for slot in batch.slots if slot.key == "thresholds")
+        (offset,) = thresholds.effects
+        ((_, lookup, _),) = prepared.person_effect_pools[thresholds.kind]
         assert not any(
             array.flags.writeable for array in (lookup, offset.person, offset.pool, offset.position)
         )
-        assert_array_equal(offset.person, np.repeat(batch.person, cuts.entry_index.shape[-1]))
+        assert_array_equal(offset.person, np.repeat(batch.person, thresholds.entry_index.shape[-1]))
         assert effect_plan.design.key_0.values.tolist() == ["p1", "p2", "p3", "p4"]
-        baseline = model_graph.parameters[cuts.kind]
+        baseline = model_graph.parameters[thresholds.kind]
         beta = model_graph.parameters["regression_coefficient"]
         baseline_values = np.arange(
-            prepared.parameter_layouts[cuts.kind].fixed.size, dtype=baseline.dtype
+            prepared.parameter_layouts[thresholds.kind].fixed.size, dtype=baseline.dtype
         )
         for coefficient in (0, 2):
             fixed = {
@@ -677,7 +677,7 @@ def test_person_cutpoint_effect_uses_tirt_pair_rows_and_preserves_order(formulae
                 graph_replace(binding.parameters[1], fixed, strict=False), random_seed=7
             )
             deviation = effect_plan.design.X.values[batch.person, :] * (0.5 * coefficient)
-            assert_allclose(actual, cuts.entry_index + deviation)
+            assert_allclose(actual, thresholds.entry_index + deviation)
             assert np.all(np.diff(actual, axis=-1) > 0)
     assert np.isfinite(native.compile_logp(mode="JAX")(native.initial_point(random_seed=7)))
 
@@ -729,7 +729,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
 
     from pyfcirt.data.prepare import prepare_generation
 
-    source, _ = cutpoint_input()
+    source, _ = threshold_input()
     categories = pd.Categorical(["north", "west", "east"], categories=["east", "north", "west"])
     people = pd.DataFrame({"person_id": ["p0", "p1", "p2"], "site": categories})
     responses = pd.concat(
@@ -745,7 +745,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         ),
     )
     model = fc.Model(source)
-    target = ("fc", "cutpoints")
+    target = ("fc", "thresholds")
     term = fc.Regression("site", people, id="person_id")
     options = {"strength": 1.5, "cutoff": cutoff}
     model._update_parameters(
@@ -801,7 +801,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         prepare_generation(incompatible.prepared, schedule)
 
     # A more specific replacement keeps complete events in the original pools.
-    tirt = ("fc", "TIRT", "cutpoints")
+    tirt = ("fc", "TIRT", "thresholds")
     model._update_parameters(prepare_regressions, [(tirt, term)], person_effects=True)
     retained, replaced = model.prepared.person_effect_regressions
     (retained_block,) = retained.blocks
@@ -999,7 +999,7 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
     model.add_dif_terms(
         {
             "fc.loading_magnitude": {"anchors": ["B1_1", "B1_2"]},
-            "fc.cutpoints": {
+            "fc.thresholds": {
                 "anchors": [("B1", "B1_2", "B1_1")],
                 "prior": pm.Laplace.dist(mu=0, b=0.25),
             },
@@ -1008,32 +1008,34 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
         reference_levels={"language": "en"},
     )
     prepared = model.prepared
-    loading, cutpoint = prepared.person_effect_regressions
+    loading, threshold = prepared.person_effect_regressions
     expected = {"site": ["A", "B"], "language": ["en", "zh"]}
     assert loading.formula == "site * language"
     assert {record.name: list(record.levels) for record in loading.feature_records} == expected
-    assert prepared.dif_anchors["cutpoints", "site * language"] == (("B1", "B1_1", "B1_2"),)
+    assert prepared.dif_anchors["thresholds", "site * language"] == (("B1", "B1_1", "B1_2"),)
     assert np.isnan(prepared.parameter_layouts["loading"].fixed).all()
-    assert np.isnan(prepared.parameter_layouts["cutpoint"].fixed).all()
+    assert np.isnan(prepared.parameter_layouts["threshold"].fixed).all()
     assert np.count_nonzero(prepared.person_effect_pools["loading"][0][1] >= 0) == 10
-    assert np.count_nonzero(prepared.person_effect_pools["cutpoint"][0][1] >= 0) == 5
-    for plan, scale in ((loading, 1.0), (cutpoint, 0.25)):
+    assert np.count_nonzero(prepared.person_effect_pools["threshold"][0][1] >= 0) == 5
+    for plan, scale in ((loading, 1.0), (threshold, 0.25)):
         block = plan.blocks[0]
         for prior in block.priors.values():
             assert isinstance(prior.owner.op, pm.Laplace.rv_type)
             assert_allclose(prior.owner.op.dist_params(prior.owner)[1].eval(), scale)
     assert loading.dif_strength is not None
-    assert cutpoint.dif_strength is None
+    assert threshold.dif_strength is None
     assert "Reference levels: {'site': 'A', 'language': 'en'}" in model.summary()
-    assert "DIF anchors (cutpoints ~ site * language): (('B1', 'B1_1', 'B1_2'),)" in model.summary()
+    assert (
+        "DIF anchors (thresholds ~ site * language): (('B1', 'B1_1', 'B1_2'),)" in model.summary()
+    )
     native = model.build()
     assert np.isfinite(native.compile_logp(mode="JAX")(native.initial_point(random_seed=43)))
     samples = fc.prior_predictive(model, draws=8, random_seed=53, store=False).prior.dataset
     model.attach_samples(xr.DataTree.from_dict({"posterior": samples}))
-    coef_names = list(cutpoint.design.term.values)
+    coef_names = list(threshold.design.term.values)
     site = coef_names.index("site[B]")
     interaction = coef_names.index("site[B]:language[zh]")
-    coefficients = samples.regression_coefficient.values[..., cutpoint.coefficient_entries]
+    coefficients = samples.regression_coefficient.values[..., threshold.coefficient_entries]
     for language in ("en", "zh"):
         table = model.dif_summary(contrasts={"site": ("A", "B")}, at={"language": language})
         assert len(table) == 15 and np.isfinite(table["mean"]).all()
@@ -1041,7 +1043,7 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
         sample_difference = coefficients[..., site]
         if language == "zh":
             sample_difference = sample_difference + coefficients[..., interaction]
-        actual = table.loc[table.parameter == "cutpoint", "mean"]
+        actual = table.loc[table.parameter == "threshold", "mean"]
         assert_allclose(actual, sample_difference.mean(axis=(0, 1)))
 
 
@@ -1169,7 +1171,7 @@ def test_truncated_dif_loading_strength_uses_fitted_design(formulae, n_people, n
 
 @pytest.mark.parametrize("all_tirt_anchored", [False, True])
 def test_dif_partial_replacement_removes_only_replaced_anchors(formulae, all_tirt_anchored):
-    source, _ = cutpoint_input()
+    source, _ = threshold_input()
     people = pd.DataFrame({"person_id": ["A", "B"], "site": ["A", "B"]})
     responses = pd.concat(
         [source.responses.frame.assign(person_id=person) for person in people.person_id],
@@ -1185,13 +1187,13 @@ def test_dif_partial_replacement_removes_only_replaced_anchors(formulae, all_tir
     tirt = (("one", "a", "b"), ("two", "c", "d")) if all_tirt_anchored else (("one", "a", "b"),)
     gtum = ("three", "e", "f")
     model.add_dif_terms(
-        {"fc.cutpoints": {"anchors": [*tirt, gtum]}}, person_data=people, formula="site"
+        {"fc.thresholds": {"anchors": [*tirt, gtum]}}, person_data=people, formula="site"
     )
     before = model.prepared
-    model.add_dif_terms("fc.GTUM.cutpoints", person_data=people, formula="site")
-    assert set(before.dif_anchors["cutpoints", "site"]) == {*tirt, gtum}
-    assert model.prepared.dif_anchors == {("cutpoints", "site"): tirt}
-    assert f"DIF anchors (cutpoints ~ site): {tirt!r}" in model.summary()
+    model.add_dif_terms("fc.GTUM.thresholds", person_data=people, formula="site")
+    assert set(before.dif_anchors["thresholds", "site"]) == {*tirt, gtum}
+    assert model.prepared.dif_anchors == {("thresholds", "site"): tirt}
+    assert f"DIF anchors (thresholds ~ site): {tirt!r}" in model.summary()
 
 
 def test_dif_default_contrasts_respect_each_targets_fitted_levels(formulae):
@@ -1280,7 +1282,7 @@ def test_person_effect_slopes_scale_with_training_units_and_keep_explicit_priors
     spec = fc.Regression("x * site", people, id="pid", priors={"site[B]": pm.Normal.dist(sigma=2)})
     matrix = fit_design(spec, people[["pid"]], include_intercept=False)
     priors, roles, _, standardized = _resolve_coefficients(
-        spec, matrix, [(fc.TIRT(), "cutpoints")], person_effects=True
+        spec, matrix, [(fc.TIRT(), "thresholds")], person_effects=True
     )
     terms = matrix.term.values.tolist()
     assert terms == ["x", "site[B]", "x:site[B]"]
@@ -1298,7 +1300,7 @@ def test_person_effect_slopes_scale_with_training_units_and_keep_explicit_priors
 
 
 def test_available_covariate_targets_follow_mixed_design_and_fixed_roles(formulae):
-    source, _ = cutpoint_input()
+    source, _ = threshold_input()
     source = replace(
         source,
         model=fc.TIRT(residuals="fixed", loading_anchors={"a": 0.9, "b": 1.1}),
@@ -1317,7 +1319,7 @@ def test_available_covariate_targets_follow_mixed_design_and_fixed_roles(formula
     assert "fc.residual_variance" not in set(targets.target)
     assert model.available_covariate_targets(level="person", kind="dif").empty
     with pytest.raises(ValueError, match="level must be"):
-        model.available_covariate_targets(level="cutpoint")
+        model.available_covariate_targets(level="threshold")
     with pytest.raises(ValueError, match="kind must be"):
         model.available_covariate_targets(kind="unknown")
 
@@ -1335,12 +1337,12 @@ def test_available_covariate_targets_follow_mixed_design_and_fixed_roles(formula
     } == {"GTUM"}
 
     pairs = model.available_covariate_targets(level="pair", kind="dif")
-    assert set(pairs.target) == {"fc.TIRT.cutpoints", "fc.GTUM.cutpoints"}
+    assert set(pairs.target) == {"fc.TIRT.thresholds", "fc.GTUM.thresholds"}
     assert set(pairs.predictor_level) == {"person"}
 
 
 def test_model_qualified_priors_share_one_formula_and_preserve_other_models(formulae):
-    source, _ = cutpoint_input()
+    source, _ = threshold_input()
     tirt = fc.TIRT(loading_anchors={"a": 0.9, "b": 1.1})
     source = replace(
         source,
@@ -1398,7 +1400,7 @@ def test_model_qualified_priors_share_one_formula_and_preserve_other_models(form
 
 
 def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels(formulae):
-    source, features = cutpoint_input()
+    source, features = threshold_input()
     source = replace(
         source,
         blocks=(
@@ -1410,11 +1412,11 @@ def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels
     means = np.array([0.1, 0.4, 0.7])
     scales = np.array([0.2, 0.3, 0.5])
     model.add_regressions(
-        "fc.cutpoints ~ 1",
+        "fc.thresholds ~ 1",
         pair_data=features,
         id_columns={"pair": ("block", "first", "second")},
         options={
-            "fc.cutpoints": {
+            "fc.thresholds": {
                 "priors": {"Intercept": pm.Normal.dist(mu=means, sigma=scales)},
                 "parameter_residual_sd": pm.HalfNormal.dist(sigma=scales),
             }
@@ -1425,7 +1427,7 @@ def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels
     assert [target.pool_index.item() for target in before.targets] == [0, 1, 2, 0]
 
     replacement = pm.Normal.dist(mu=-0.3, sigma=0.8)
-    model.set_priors({"fc.TIRT.cutpoints": replacement})
+    model.set_priors({"fc.TIRT.thresholds": replacement})
     prepared = model.prepared
     (after,) = prepared.regressions
     assert after.name == before.name
@@ -1456,10 +1458,10 @@ def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels
     (removed_target,) = (target for target in before.targets if target.unit_indices == (1,))
     restored = next(
         block
-        for block in prepared.blocks_by_kind["cutpoint"]
+        for block in prepared.blocks_by_kind["threshold"]
         if block.binding_id == removed_target.binding_id
     )
-    assert same_prior(restored.priors["cutpoints"], replacement)
+    assert same_prior(restored.priors["thresholds"], replacement)
 
     graph = model.build()
     assert np.isfinite(graph.compile_logp(mode="JAX")(graph.initial_point(random_seed=45)))
@@ -1480,13 +1482,13 @@ def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels
             kind="stats",
         )
         assert summary.attrs["model"] == "GTUM"
-        assert summary.attrs["target"] == "cutpoint"
+        assert summary.attrs["target"] == "threshold"
         assert summary.index.tolist() == ["Intercept"]
         assert_allclose(summary["mean"], [expected])
 
 
 def test_equal_model_qualified_array_priors_bind_their_own_pools(formulae):
-    source, features = cutpoint_input()
+    source, features = threshold_input()
     source = replace(
         source,
         model=fc.TIRT(loading_anchors={"a": 1, "b": 1}),
@@ -1498,14 +1500,14 @@ def test_equal_model_qualified_array_priors_bind_their_own_pools(formulae):
     )
     model = fc.Model(source)
     options = {
-        f"fc.{family}.cutpoints": {
+        f"fc.{family}.thresholds": {
             "priors": {"Intercept": pm.Normal.dist(mu=[0.1, 0.2], sigma=0.4)}
         }
         for family in ("TIRT", "GTUM")
     }
     pairing = {"pair": ("block", "first", "second")}
     model.add_regressions(
-        "fc.cutpoints ~ 1", pair_data=features, id_columns=pairing, options=options
+        "fc.thresholds ~ 1", pair_data=features, id_columns=pairing, options=options
     )
     (plan,) = model.prepared.regressions
     roles = plan.blocks[0].prior_role_index.reshape(plan.coefficient_positions.shape)
@@ -1518,18 +1520,18 @@ def test_equal_model_qualified_array_priors_bind_their_own_pools(formulae):
     before = model.prepared
     with pytest.raises(TypeError, match="unnamed native"):
         model.add_regressions(
-            "fc.cutpoints ~ 1",
+            "fc.thresholds ~ 1",
             pair_data=features,
             id_columns=pairing,
-            options={"fc.TIRT.cutpoints": {"priors": {"Intercept": pt.dscalar()}}},
+            options={"fc.TIRT.thresholds": {"priors": {"Intercept": pt.dscalar()}}},
         )
     assert model.prepared is before
 
 
-def test_cutpoints_pool_across_blocks_but_keep_count_and_prior_distinct(formulae):
-    source, features = cutpoint_input()
+def test_thresholds_pool_across_blocks_but_keep_count_and_prior_distinct(formulae):
+    source, features = threshold_input()
     spec = fc.Regression("1", features, id=("block", "first", "second"))
-    state = prepare_regressions(fc.PreparedInputs.from_inputs(source), {("fc", "cutpoints"): spec})
+    state = prepare_regressions(fc.PreparedInputs.from_inputs(source), {("fc", "thresholds"): spec})
     plan = state.regressions[0]
     assert [target.pool_index.item() for target in plan.targets] == [0, 0, 1, 2]
     assert [target.row_index.shape for target in plan.targets] == [(1,)] * 4
@@ -1549,7 +1551,8 @@ def test_cutpoints_pool_across_blocks_but_keep_count_and_prior_distinct(formulae
     assert same_prior(plan.priors[residual.prior_role], pm.HalfNormal.dist(sigma=1.0))
     assert residual.prior_role_index is None
     slopes = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("fc", "cutpoints"): replace(spec, formula="0 + x")}
+        fc.PreparedInputs.from_inputs(source),
+        {("fc", "thresholds"): replace(spec, formula="0 + x")},
     ).regressions[0]
     for role in slopes.blocks[0].prior_role_index:
         prior = slopes.priors[role]
@@ -1558,11 +1561,11 @@ def test_cutpoints_pool_across_blocks_but_keep_count_and_prior_distinct(formulae
 
 @pytest.mark.parametrize("row_index", [range(4), [10, 20, 30, 40], [3, 1, 0, 2], [1, 1, 2, 2]])
 def test_reversed_pair_ids_preserve_features_and_duplicate_pairs_fail(formulae, row_index):
-    source, features = cutpoint_input()
+    source, features = threshold_input()
     features.index = row_index
     spec = fc.Regression("0 + x", features, id=("block", "first", "second"))
     plan = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("fc", "cutpoints"): spec}
+        fc.PreparedInputs.from_inputs(source), {("fc", "thresholds"): spec}
     ).regressions[0]
     assert plan.design.key_1.values.tolist() == list("aceg")
     assert_allclose(plan.design.X.values.ravel(), [-2.5, -0.5, 0.5, 2.5])
@@ -1570,7 +1573,7 @@ def test_reversed_pair_ids_preserve_features_and_duplicate_pairs_fail(formulae, 
     with pytest.raises(ValueError, match="duplicate or reversed-pair"):
         prepare_regressions(
             fc.PreparedInputs.from_inputs(source),
-            {("fc", "cutpoints"): replace(spec, data=pd.concat([features, duplicate]))},
+            {("fc", "thresholds"): replace(spec, data=pd.concat([features, duplicate]))},
         )
 
 
@@ -2041,20 +2044,20 @@ def test_finite_raw_features_cannot_produce_an_overflowing_interaction(formulae)
         fit_design(fc.Regression("x:y:z", frame, id="id"), frame[["id"]])
 
 
-def test_cutpoint_regressions_require_pair_ids_and_normal_ordered_priors(formulae):
-    source, features = cutpoint_input()
+def test_threshold_regressions_require_pair_ids_and_normal_ordered_priors(formulae):
+    source, features = threshold_input()
     with pytest.raises(ValueError, match="id=.*block"):
         prepare_regressions(
             fc.PreparedInputs.from_inputs(source),
-            {("fc", "cutpoints"): fc.Regression("1", features, id=("block", "first"))},
+            {("fc", "thresholds"): fc.Regression("1", features, id=("block", "first"))},
         )
     source = replace(
         source,
-        model=fc.GTUM(priors={"cutpoints": pm.LogNormal.dist(mu=0, sigma=1)}),
+        model=fc.GTUM(priors={"thresholds": pm.LogNormal.dist(mu=0, sigma=1)}),
     )
     prepared = prepare_regressions(
         fc.PreparedInputs.from_inputs(source),
-        {("fc", "cutpoints"): fc.Regression("1", features, id=("block", "first", "second"))},
+        {("fc", "thresholds"): fc.Regression("1", features, id=("block", "first", "second"))},
     )
     assert all(
         target.conditional["family"] == "Normal" for target in prepared.regressions[0].targets
@@ -2173,18 +2176,18 @@ def test_public_regression_strings_and_mapping_share_frozen_designs(formulae, cu
     )
 
 
-def test_public_cutpoint_regression_uses_default_ordered_pair_columns(formulae):
-    source, features = cutpoint_input()
+def test_public_threshold_regression_uses_default_ordered_pair_columns(formulae):
+    source, features = threshold_input()
     features = features.rename(
         columns={"block": "block_id", "first": "statement_1", "second": "statement_2"}
     )
     state = fc.PreparedInputs.from_inputs(source)
     string_model = fc.Model(state)
-    string_model.add_regressions("fc.cutpoints ~ 1", pair_data=features)
+    string_model.add_regressions("fc.thresholds ~ 1", pair_data=features)
     mapping_model = fc.Model(state)
     mapping_model.add_regressions(
         {
-            ("fc", "cutpoints"): fc.Regression(
+            ("fc", "thresholds"): fc.Regression(
                 "1", features, id=("block_id", "statement_1", "statement_2")
             )
         }
@@ -2573,7 +2576,7 @@ def test_pair_keys_keep_typed_ids_and_reversed_interaction_features(formulae):
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
     model.add_regressions(
-        "fc.cutpoints ~ x * group",
+        "fc.thresholds ~ x * group",
         pair_data=features,
         id_columns={"pair": ("block", "left", "right")},
     )

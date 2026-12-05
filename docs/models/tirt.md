@@ -90,10 +90,10 @@ continue to use the model-scale `statement_effect` values.
 
 ## Comparison thresholds
 
-`cutpoints` configures the prior on $\gamma_{bij}$, or on the ordered
+`thresholds` configures the prior on $\gamma_{bij}$, or on the ordered
 threshold vector for graded categories. Multiple thresholds are ordered within
 each comparison. Each threshold belongs to its original block and statement pair.
-With the default first-statement preference coding, increasing a cutpoint
+With the default first-statement preference coding, increasing a threshold
 shifts probability toward lower response categories. In a binary comparison
 this favors the second statement. Reversed response coding changes the
 interpretation and must be declared explicitly.
@@ -102,8 +102,8 @@ These are **unstandardized utility-scale thresholds**. Both the utility contrast
 thresholds are divided by $s_{ij}$ in the response probability. For a binary comparison
 with the default $\gamma_{bij}\sim\mathcal N(0,1)$ prior, the standardized threshold
 $\gamma_{bij}/s_{ij}$ has conditional prior SD $1/s_{ij}$. Graded comparisons use ordered
-cutpoints, whose marginal prior SDs need not equal one before scaling. Custom priors can
-also change those SDs. Saved cutpoint arrays contain the raw thresholds.
+thresholds, whose marginal prior SDs need not equal one before scaling. Custom priors can
+also change those SDs. Saved thresholds are on the raw utility scale.
 
 ## Trait correlations
 

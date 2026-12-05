@@ -30,7 +30,7 @@ Fixed anchors and constant components must not pad recovery summaries.
 
 A fixed zero population trait mean does not make a finite simulated sample's
 empirical mean exactly zero. Shared trait-location error can affect several
-intercepts or cutpoints together. Record empirical means when diagnosing that
+intercepts or thresholds together. Record empirical means when diagnosing that
 pattern, but retain the original truth and recovery statistics. Do not recenter
 truth or draws after seeing results to obtain a pass.
 

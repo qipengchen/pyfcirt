@@ -64,7 +64,7 @@ z_{pij}=-\lambda_i|\theta_{p,t(i)}-\delta_i|
 
 Location sides must be declared in the design, as for GTUM. Item loading and
 location prior defaults reuse the corresponding categorical families. Comparison
-intercepts are unordered scalar offsets, not category cutpoints. Reused statements
+intercepts are unordered scalar offsets, not category thresholds. Reused statements
 share one loading/location vector across blocks; comparison intercepts
 remain specific to their blocks. An appropriate design is still needed for
 identification.

@@ -13,12 +13,19 @@ and item models whenever they have the same interpretation:
 | Variable | Dimensions after `chain`, `draw` | Interpretation |
 | --- | --- | --- |
 | `loading` | `loading_id` | One entry per estimated, shared or fixed loading. Effective utility slopes also apply the declared keying where the model uses it. |
-| `cutpoint` | `cutpoint_id` | One entry per pair cutpoint and cutpoint position. |
+| `threshold` | `threshold_id` | One entry per pair and threshold position for categorical TIRT and GTUM. |
 | `location` | `location_id` | One entry per active ideal point. |
 | `regression_coefficient` | `regression_coefficient_id` | Entries link to the target, formula term and any applicable trait or group. |
 | `theta` | `person`, `trait` | Person trait values. |
 | `population_mean` | `population_group`, `trait` | Population trait means. |
 | `trait_correlation` | `trait`, `trait_aux`; also `population_group` if group-specific | Residual trait correlation. Grouped models can opt into one shared matrix with `theta_correlation="shared"`. |
+
+Categorical TIRT and GTUM declare the plural key `thresholds` on local axes
+`("pair", "threshold")`. The `threshold` kind stores the zero-based
+`threshold_position` in `parameter_data/threshold` and projects it onto the
+posterior `threshold_id` axis as `threshold_threshold_position`. GGUM and GGUMRank
+declare the singular key `threshold` with kinds `category_threshold` and
+`statement_threshold`, respectively.
 
 Only quantities applicable to the model are present. Entirely fixed quantities
 can be absent from the posterior; consult `parameter_data/<kind>`. Sampled
@@ -28,7 +35,7 @@ An entry ID is the label on a kind's axis, for example `loading_id`. An
 auxiliary coordinate such as `loading_item_index` holds integer **positions**
 into the saved `item` catalogue. `-1` denotes an inapplicable relationship
 and is never a valid selection position. Other coordinates include applicable
-trait, statement, pair, cutpoint position, parameter set and regression/term
+trait, statement, pair, threshold position, parameter set and regression/term
 positions. A relationship inapplicable to every entry is omitted. Xarray
 auxiliary coordinates can be filtered with `where(..., drop=True)`.
 
@@ -93,7 +100,7 @@ with zero relative tolerance. Fixed integer values must match exactly.
 Different prior laws use the prepared entries assigned to each measurement
 role. Use a model-qualified selector such as
 `fc.TIRT.loading_magnitude` to select one family. Existing joint priors and
-ordered cutpoint distributions retain their joint law. A regression target uses
+ordered threshold distributions retain their joint law. A regression target uses
 its fitted predictor rows, coefficient pool and prepared target entries.
 Known predictor encodings carry over to new respondents. Measurement parameters
 normally remain shared across population groups; group-specific trait
@@ -166,7 +173,7 @@ prepared categorical design supplies the respondent and group counts when
 the truncated L1 loading-strength default is resolved. Existing fitted
 encodings retain their resolved prior when applied to new respondents.
 One pool may serve multiple free parameters when sharing is explicit. An
-ordered cutpoint vector receives a common shift. Positive scales and signed
+ordered threshold vector receives a common shift. Positive scales and signed
 half-axis locations receive multiplicative effects via the log link.
 
 The fitted-unit coefficients are obtained from the saved coefficient draws

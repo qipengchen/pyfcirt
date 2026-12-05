@@ -67,7 +67,7 @@ m$dif_summary(
 
 - `targets` accepts a character vector or a named list of target settings.
   Use `list(anchors = c("B01_1", "B01_2"))` for statement IDs. For comparison
-  cutpoints, supply anchors as a data frame with `block_id`, `statement_1`
+  thresholds, supply anchors as a data frame with `block_id`, `statement_1`
   and `statement_2`. The model estimates one shared value per anchored
   parameter.
 - `formula` is a right-hand-side string such as `"site"` or
@@ -75,7 +75,7 @@ m$dif_summary(
   to set categorical references. Supply `person_data` if it was not registered
   before preparation and `id` if its ID column differs from `person_id`.
 - `prior` defaults to `"laplace"`. For example, `prior_options = list(b = 0.2)`
-  sets its scale. Set named target options to give loading and cutpoint
+  sets its scale. Set named target options to give loading and threshold
   effects different priors. Pairwise L1 applies to categorical group
   terms. For truncated L1 on loadings, the default strength scales with
   respondent and group counts. Set `prior_options = list(strength = 3)`
@@ -92,14 +92,14 @@ m$dif_summary(
   `prior_draws` and `random_seed` control prior sampling. Pass integer
   values such as `4000L` and `42L`.
 
-On a fresh prepared model, give different priors to loadings and cutpoints
+On a fresh prepared model, give different priors to loadings and thresholds
 with one declaration:
 
 ```r
 m$add_dif_terms(
   list(
     "fc.loading_magnitude" = list(prior_options = list(b = 0.15)),
-    "fc.cutpoints" = list(prior = "pairwise_l1", prior_options = list(strength = 3))
+    "fc.thresholds" = list(prior = "pairwise_l1", prior_options = list(strength = 3))
   ),
   formula = "site"
 )
@@ -173,7 +173,7 @@ dim(loading)[1:2]
 # [1] 1 1
 
 as_draws(m, variables = "loading", coords = list(block = "B1", statement = "S1"))
-as_draws(m, variables = "cutpoint", coords = list(block = "B1", pair = "S1 > S2"))
+as_draws(m, variables = "threshold", coords = list(block = "B1", pair = "S1 > S2"))
 ```
 
 ## Predict, check and compare

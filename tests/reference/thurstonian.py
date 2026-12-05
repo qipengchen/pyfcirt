@@ -33,9 +33,9 @@ def tirt_log_probs(eta, cuts, link):
     return np.array(result)
 
 
-def gtum_log_probs(eta, cutpoints):
+def gtum_log_probs(eta, thresholds):
     """Direct algebraic logistic interval formula, independent of reflected CDFs."""
-    z = np.asarray(cutpoints) - eta
+    z = np.asarray(thresholds) - eta
     result = [-np.logaddexp(0, -z[0])]
     for lower, upper in zip(z[:-1], z[1:], strict=True):
         result.append(

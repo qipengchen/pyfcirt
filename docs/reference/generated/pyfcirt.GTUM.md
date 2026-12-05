@@ -40,7 +40,7 @@ Default priors for active roles:
 | `location_positive` | TruncatedNormal(mu=2, sigma=1, lower=0, upper=inf) |
 | `location_negative` | TruncatedNormal(mu=-2, sigma=1, lower=-inf, upper=0) |
 | `location_free` | Normal(mu=0, sigma=1) |
-| `cutpoints` | Normal(mu=0, sigma=1) |
+| `thresholds` | Normal(mu=0, sigma=1) |
 | `block_effect_scale` | HalfNormal(loc=0, scale=1) |
 | `person_block_effect` | Normal(mu=0, sigma=1) |
 

@@ -57,7 +57,8 @@ Preparation retains measurement specifications in unit order and native batches
 in observation order. Each batch exposes its shared observation indices to the
 graph, result publication, response display and simulation. Measurement slots
 retain the binding and gather axis. Direct comparisons use one local pair row
-for cutpoints and the global pair index.
+for comparison thresholds and the global pair index. Use `fc.thresholds` for
+TIRT and GTUM prior overrides and regression targets.
 Posterior simulation selects and extracts a joint draw from the same validated
 posterior dataset. Recursive calibration uses one validated posterior for its
 prior approximation and fixed complement. Both use the prepared point variables.
@@ -158,14 +159,14 @@ administration indices. Log likelihood uses those observation positions to
 reuse whole response batches saved for the current posterior. Prediction and
 checks select posterior states on one stacked chain–draw axis. Published comparison
 provenance uses global statement indices.
-TIRT and GTUM share tensor preparation, direction, ordered-cutpoint and
-Beta-precision checks in their native response builder. Tensor shapes already
+The native response builder shares tensor preparation and checks for direction,
+threshold ordering and Beta precision across TIRT and GTUM. Tensor shapes already
 known to PyTensor are retained. The native response and information kernel
 use the same bound arguments. The comparison, successive-choice, MGPPM and
-single-item models share native response construction. Ordered cutpoints use
+single-item models share native response construction. Ordered thresholds use
 one scalar-prior path and PyMC's native batch shape inference. Each model owns
 its contrast law.
-String and mapping designs share the FC membership table. Cutpoints, pair
+String and mapping designs share the FC membership table. Thresholds, pair
 regressions and response tables share the prepared pair catalogue. Simulation
 reuses the prepared indices and encodes the new observed events through that
 same path. Recorded nonresponses keep their status and original pair direction.

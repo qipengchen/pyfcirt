@@ -11,7 +11,7 @@ Add fixed-effect predictors to a prepared model before estimation.
 `formulas` : str or mapping
 : One `target ~ predictors` line per target, or a mapping from targets to
   `Regression` objects. In mapping form, each regression supplies its own
-  table, IDs and options. Use a tuple such as `("fc", "TIRT", "cutpoints")`
+  table, IDs and options. Use a tuple such as `("fc", "TIRT", "thresholds")`
   to select one measurement model in a mixed design.
 
 `person_data`, `statement_data`, `item_data` : pandas.DataFrame or None
@@ -43,7 +43,7 @@ Use [available_covariate_targets()](pyfcirt.Model.available_covariate_targets.md
 to find the regression targets and predictor tables for the current design.
 
 Use `theta` with a person table, `fc.loading_magnitude` with a statement
-table, `fc.cutpoints` with a pair table, and item parameters with an item
+table, `fc.thresholds` with a pair table, and item parameters with an item
 table. The [supported targets](pyfcirt.Regression.md#supported-measurement-targets)
 depend on the response model. Missing values in used predictor columns raise
 an error. Formulae support main effects and interactions.

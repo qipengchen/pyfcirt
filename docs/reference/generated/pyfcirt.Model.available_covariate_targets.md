@@ -42,8 +42,8 @@ print(model.available_covariate_targets(level="pair").to_string(index=False))
 
 ```text
       target model level       kind predictor_level
-fc.cutpoints  TIRT  pair regression            pair
-fc.cutpoints  TIRT  pair        dif          person
+fc.thresholds  TIRT  pair regression            pair
+fc.thresholds  TIRT  pair        dif          person
 ```
 
 ## See also

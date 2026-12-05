@@ -373,7 +373,7 @@ def test_beta_scalar_precision_and_offset_have_canonical_entries(tmp_path):
     parameters = {layout.kind: layout for layout in prepared.parameters}
     assert parameters["response_precision"].shape == (1,)
     assert parameters["comparison_offset"].shape == (1,)
-    assert "cutpoint" not in parameters
+    assert "threshold" not in parameters
     precision = next(block for block in prepared.blocks if block.key == "response_precision")
     assert precision.shape == ()
     assert precision.entry_index.shape == ()
@@ -414,10 +414,10 @@ def test_constraint_metadata_associates_ordered_rows_and_bounds_and_roundtrips(t
     )
     prepared = fc.PreparedInputs.from_inputs((fc_source, item_source))
     parameters = {layout.kind: layout for layout in prepared.parameters}
-    cutpoint = parameters["cutpoint"].entry_data
-    assert cutpoint.ordered.values.tolist() == [True] * 3
-    assert cutpoint.ordered_count.values.tolist() == [3] * 3
-    assert cutpoint.ordered_group_index.values.tolist() == [0] * 3
+    threshold = parameters["threshold"].entry_data
+    assert threshold.ordered.values.tolist() == [True] * 3
+    assert threshold.ordered_count.values.tolist() == [3] * 3
+    assert threshold.ordered_group_index.values.tolist() == [0] * 3
     upper = parameters["upper_asymptote"].entry_data
     assert upper.lower_kind.values.tolist() == ["lower_asymptote"] * 2
     np.testing.assert_array_equal(upper.lower_entry_index, [0, 1])
@@ -425,7 +425,7 @@ def test_constraint_metadata_associates_ordered_rows_and_bounds_and_roundtrips(t
     target = tmp_path / "metadata.nc"
     xr.DataTree.from_dict(prepared.result_metadata).to_netcdf(target, engine="h5netcdf")
     with xr.open_datatree(target, engine="h5netcdf") as saved:
-        xr.testing.assert_identical(saved["parameter_data/cutpoint"].to_dataset(), cutpoint)
+        xr.testing.assert_identical(saved["parameter_data/threshold"].to_dataset(), threshold)
         xr.testing.assert_identical(saved["parameter_data/upper_asymptote"].to_dataset(), upper)
         design = saved["design"].to_dataset()
         assert design.block.values.tolist() == ["pair"]

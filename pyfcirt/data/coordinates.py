@@ -32,7 +32,7 @@ PARAMETER_INDEX_FIELDS = (
     "trait_aux_index",
     "pair_index",
     "category_index",
-    "cutpoint_position",
+    "threshold_position",
     "population_group_index",
     "regression_index",
     "pool_index",
@@ -243,7 +243,7 @@ class PopulationLayout:
 class RegressionTarget:
     """Frozen feature rows and coefficient pools in native prior-group order.
 
-    Local positions identify selected scalars or whole ordered cutpoint vectors.
+    Local positions identify selected scalars or whole ordered threshold vectors.
     Theta uses person-by-trait indices and has no local-position axis.
     """
 
@@ -651,7 +651,7 @@ def finalize_parameters(
                 if "pair_indices" in scope and len(shape) == 2:
                     chunk.update(
                         pair_index=constant[scope["pair_indices"]].values[index[axes[0]]],
-                        cutpoint_position=index[axes[-1]],
+                        threshold_position=index[axes[-1]],
                     )
                 if "unit_index" in scope and axes and axes[-1] == scope.get("category_dim"):
                     chunk.update(

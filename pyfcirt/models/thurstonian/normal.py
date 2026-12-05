@@ -45,11 +45,11 @@ def comparison_rv(
         support = precision > 0
         message = "precision > 0"
     else:
-        cutpoints = arguments["cutpoints"]
-        if cutpoints.ndim < 1 or cutpoints.type.shape[-1] < 1:
-            raise ValueError("cutpoints require a final ordered-boundary axis of length >= 1")
-        support = cutpoints[..., 1:] > cutpoints[..., :-1]
-        message = "cutpoints must be strictly increasing"
+        thresholds = arguments["thresholds"]
+        if thresholds.ndim < 1 or thresholds.type.shape[-1] < 1:
+            raise ValueError("thresholds require a final ordered-boundary axis of length >= 1")
+        support = thresholds[..., 1:] > thresholds[..., :-1]
+        message = "thresholds must be strictly increasing"
     return response_rv(
         kernel,
         tuple(arguments.values()),

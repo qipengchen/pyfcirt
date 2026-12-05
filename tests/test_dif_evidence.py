@@ -48,7 +48,7 @@ def _tirt(prior, *, prior_options=None, sites=("A", "B")):
     model.add_dif_terms(
         {
             "fc.loading_magnitude": {"anchors": ["B1_1", "B1_2", "B2_1", "B2_2"]},
-            "fc.cutpoints": {"anchors": [("B1", "B1_1", "B1_2"), ("B2", "B2_1", "B2_2")]},
+            "fc.thresholds": {"anchors": [("B1", "B1_1", "B1_2"), ("B2", "B2_1", "B2_2")]},
         },
         formula="site",
         person_data=people,
@@ -60,7 +60,7 @@ def _tirt(prior, *, prior_options=None, sites=("A", "B")):
 
 def _prior_as_samples(model, *, draws=1500):
     native = model.build()
-    names = ["loading", "cutpoint", "regression_coefficient"]
+    names = ["loading", "threshold", "regression_coefficient"]
     values = pm.draw([native[name] for name in names], draws=draws, random_seed=930)
     dimensions = model.prepared.parameter_layouts
     variables = {
@@ -84,7 +84,7 @@ def test_bayes_factor_reuses_fitted_groups_and_prior(law):
     interval = model.dif_summary({"site": ("A", "B")})
     assert direct[interval.columns].equals(interval)
     assert direct.units.tolist() == [("B3",)] * 3
-    assert direct.bf_scale.tolist() == ["log_loading", "log_loading", "cutpoint"]
+    assert direct.bf_scale.tolist() == ["log_loading", "log_loading", "threshold"]
     assert "bf_status" not in direct.columns
     assert_allclose(direct.BF10, 1, atol=0.22)
     assert_allclose(direct.BF10 * direct.BF01, 1)

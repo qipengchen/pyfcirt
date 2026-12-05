@@ -165,7 +165,7 @@ def evaluate(case, seed, n, family, setting, draws, tune, chains, sampler):
         prior = "truncated_l1"
         options = {"strength": strength, "cutoff": cutoff, "base_sd": base[0] if base else 1.0}
     analysis.add_dif_terms(
-        "fc.cutpoints", person_data=people, groups="site", prior=prior, prior_options=options
+        "fc.thresholds", person_data=people, groups="site", prior=prior, prior_options=options
     )
     start = perf_counter()
     idata = analysis.fit(
@@ -189,7 +189,7 @@ def evaluate(case, seed, n, family, setting, draws, tune, chains, sampler):
     posterior = idata.posterior.dataset
     estimated = [
         name
-        for name in ("cutpoint", "regression_coefficient", "population_mean", "covariance")
+        for name in ("threshold", "regression_coefficient", "population_mean", "covariance")
         if name in posterior
     ]
     diagnostic_draws = posterior[estimated]

@@ -51,19 +51,20 @@ in several blocks retains one loading and one location.
 
 ## Comparison thresholds
 
-`cutpoints` supplies the prior for unstandardized logistic cutpoints. By
-default, graded cutpoints are the ordered values of independent, identically distributed
-Normal draws; the ordered cutpoints are therefore dependent. Each threshold belongs to its
-original block and statement pair, including when statements are shared across blocks.
+`thresholds` supplies the prior for unstandardized logistic thresholds. For graded
+comparisons, the default prior sorts independent, identically
+distributed Normal draws, which makes the resulting thresholds dependent. Each
+threshold belongs to its original block and statement pair, including when
+statements are shared across blocks.
 
 ### Mapping the paper's coding
 
 Zhang et al.'s binary equation 12 uses
 $\operatorname{logistic}(\eta+\tau)$, so its $\tau$ equals the negative of the
-cutpoint used above. Their graded example places preference for the first
+threshold used above. Their graded example places preference for the first
 statement at the **low** end of the category scale. For those recorded codes,
 use `CategoryScale((1, 2, 3, 4, 5), higher_prefers="second")` with `response_format=None`;
-the ordered package cutpoints then equal the paper's graded thresholds.
+the ordered package thresholds then equal the paper's graded thresholds.
 The same direction values apply to comparison and block response tables.
 
 PyFCIRT's usual higher-category-prefers-first convention is also valid. Keep

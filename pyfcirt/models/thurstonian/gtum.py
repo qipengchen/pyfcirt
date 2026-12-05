@@ -24,7 +24,7 @@ class GTUMDistribution(pm.Distribution):
         theta,
         loading,
         location,
-        cutpoints,
+        thresholds,
         *,
         link="logit",
         person_block_effect=0.0,
@@ -35,9 +35,9 @@ class GTUMDistribution(pm.Distribution):
     ):
         """Return an unnamed GTUM category or Beta RV, with actual signed locations.
 
-        Parameters end in two aligned statements. Categorical cutpoints end in K-1
+        Parameters end in two aligned statements. Categorical thresholds end in K-1
         increasing raw boundaries; the aligned person/block effect enters before
-        direction. Beta cutpoints are one unordered offset per row, with no category
+        direction. Beta thresholds are one unordered offset per row, with no category
         axis or block effect. No residual scale or 1.702 multiplier is introduced.
         The absolute-distance kink at theta=location is preserved.
         """
@@ -45,7 +45,7 @@ class GTUMDistribution(pm.Distribution):
             theta,
             loading,
             location,
-            cutpoints,
+            thresholds,
             link=link,
             person_block_effect=person_block_effect,
             precision=precision,
@@ -58,12 +58,12 @@ class GTUMDistribution(pm.Distribution):
         """Attach the already prepared comparisons without reinterpreting the design."""
 
         loading, location = values["loading_magnitude"], values["location"]
-        cuts = values["cutpoints"]
+        thresholds = values["thresholds"]
         return cls._create(
             ability,
             loading,
             location,
-            cuts[..., 0] if spec.link == "beta_logit" else cuts,
+            thresholds[..., 0] if spec.link == "beta_logit" else thresholds,
             link=spec.link,
             person_block_effect=values.get("person_block_effect", 0.0),
             precision=values.get("response_precision"),
@@ -76,7 +76,7 @@ class GTUMDistribution(pm.Distribution):
         theta,
         loading,
         location,
-        cutpoints,
+        thresholds,
         *,
         link="logit",
         person_block_effect=0.0,
@@ -89,7 +89,7 @@ class GTUMDistribution(pm.Distribution):
         if link not in {"logit", "beta_logit"}:
             raise ValueError("GTUM link must be logit or beta_logit")
         beta = link == "beta_logit"
-        arguments = dict(theta=theta, loading=loading, location=location, cutpoints=cutpoints)
+        arguments = dict(theta=theta, loading=loading, location=location, thresholds=thresholds)
         checks = ()
         if beta:
             if isinstance(person_block_effect, Real) and person_block_effect != 0:
@@ -112,12 +112,12 @@ class GTUMDistribution(pm.Distribution):
         )
 
     @staticmethod
-    def kernel(theta, loading, location, cutpoints, person_block_effect, direction):
+    def kernel(theta, loading, location, thresholds, person_block_effect, direction):
         """Use the aligned block effect before orienting the raw utility contrast."""
         contrast = GTUMDistribution._contrast(theta, loading, location) + jnp.asarray(
             person_block_effect
         )
-        z = jnp.asarray(cutpoints) - jnp.asarray(direction)[..., None] * contrast[..., None]
+        z = jnp.asarray(thresholds) - jnp.asarray(direction)[..., None] * contrast[..., None]
         return interval_log_probs(z, link="logit")
 
     @staticmethod

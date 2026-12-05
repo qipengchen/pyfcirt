@@ -132,7 +132,7 @@ def test_tirt_overview_is_compact_and_distinguishes_blocks_from_comparisons(monk
     monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary built a graph"))
     text = model.summary()
     assert len(text.splitlines()) <= 28
-    assert text.count("cutpoint [72] ~") == 1 and "entries" not in text
+    assert text.count("threshold [72] ~") == 1 and "entries" not in text
     assert "loading [72] ~" in text and "residual_variance [48] ~" in text
     assert "7,200 pair comparisons" in text and "72 statements" in text
     assert "residual_variance: fixed=0.5 [24 fixed]" in text
@@ -649,11 +649,11 @@ def test_comparison_coefficients_use_the_frozen_pair_dimension(count, names, hig
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(data))
     constant = model.prepared.data["constant_data"]
-    layout = next(p for p in model.prepared.parameters if p.kind == "cutpoint")
+    layout = next(p for p in model.prepared.parameters if p.kind == "threshold")
     values = np.broadcast_to(
-        layout.entry_data.cutpoint_position.values, (2, 12, *layout.shape)
+        layout.entry_data.threshold_position.values, (2, 12, *layout.shape)
     ).copy()
-    _stored_draws(model, [layout], {"cutpoint": values})
+    _stored_draws(model, [layout], {"threshold": values})
     result = fc.coef(model, var_names=[layout.kind], kind="stats")
     assert result.index.names == (
         ["unit", "pair", "position", "parameter"] if count > 2 else ["unit", "pair", "parameter"]
@@ -675,14 +675,14 @@ def test_comparison_coefficients_use_the_frozen_pair_dimension(count, names, hig
     observed = fc.response_data(model)
     assert observed.pair_label.unique().tolist() == [separator.join(labels[:2])]
     assert observed.pair.iloc[0] == names[:2]
-    assert result.index.get_level_values("parameter").unique().tolist() == ["cutpoint"]
+    assert result.index.get_level_values("parameter").unique().tolist() == ["threshold"]
     assert layout.entry_data.pair_index.values.tolist() == np.repeat([0, 1, 2], count - 1).tolist()
     assert len(model.prepared.coords[layout.dims[0]]) == 3 * (count - 1)
     assert result.index.is_unique
     selected = fc.coef(
         model,
         var_names=[layout.kind],
-        coords={"cutpoint_pair_index": [1]},
+        coords={"threshold_pair_index": [1]},
         kind="stats",
         idata=model.idata,
     )
@@ -730,9 +730,9 @@ def test_pair_labels_resolve_each_block_membership(members, response_format):
         response_format=response_format,
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
-    layouts = [p for p in model.prepared.parameters if p.kind == "cutpoint"]
-    _stored_draws(model, layouts, {"cutpoint": np.zeros((2, 12, *layouts[0].shape))})
-    result = fc.coef(model, var_names="cutpoint", kind="stats")
+    layouts = [p for p in model.prepared.parameters if p.kind == "threshold"]
+    _stored_draws(model, layouts, {"threshold": np.zeros((2, 12, *layouts[0].shape))})
+    result = fc.coef(model, var_names="threshold", kind="stats")
     for block, (first, second, third) in blocks.items():
         assert result.xs(block, level="unit").index.get_level_values("pair").tolist() == [
             f"{first} > {second}",

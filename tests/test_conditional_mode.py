@@ -131,12 +131,13 @@ def test_original_executed_stan_binary_and_graded_likelihood_values():
         person = row["person"]
         pair = row["pair"]
         index = np.array(pairs[pair])
-        cuts = group[f"{row['kind']}_cutpoints"][pair]
+        # Use the field names in the original Stan fixture.
+        thresholds = group[f"{row['kind']}_thresholds"][pair]
         actual = GTUMDistribution.kernel(
             jnp.array(group["theta"][person])[index],
             jnp.array(group["loading"])[index],
             jnp.array(group["location"])[index],
-            jnp.array(cuts),
+            jnp.array(thresholds),
             group["native_person_block_effect"][person],
             1.0,
         )
@@ -160,5 +161,5 @@ def test_original_executed_stan_binary_and_graded_likelihood_values():
             np.array(group["theta"][person])[index] - np.array(group["location"])[index]
         )
         eta = utility[0] - utility[1] + group["native_person_block_effect"][person]
-        stable = gtum_log_probs(eta, cuts)[row["category"]]
+        stable = gtum_log_probs(eta, thresholds)[row["category"]]
         assert_allclose(production, stable, atol=contract["independent_stable_log_atol"], rtol=0)

@@ -15,12 +15,12 @@ Override native priors on selected parameters before fitting.
 | Selector | Parameters |
 | --- | --- |
 | `fc.loading_magnitude`, `items.loading_magnitude` | Free statement or item loadings |
-| `fc.TIRT.cutpoints` | TIRT cutpoints in a mixed forced-choice design |
+| `fc.TIRT.thresholds` | TIRT thresholds in a mixed forced-choice design |
 | `fc.residual_variance` | Free Gaussian statement variance in TIRT or TIRTRank |
 | `population.trait_correlation` | Residual trait correlation |
 | `population.population_mean`, `population.population_sd` | Free population means or scales |
 
-Use short keys such as `cutpoints` inside a measurement declaration's own
+Use short keys such as `thresholds` inside a measurement declaration's own
 `priors=` mapping. The [model pages](../measurement.md) list local roles.
 
 ## Returns

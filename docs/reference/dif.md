@@ -17,11 +17,11 @@ model.add_dif_terms(
 ```
 
 Call this method after preparing the model and before fitting or fixing its
-parameters. Use one target string or a sequence, such as `"fc.cutpoints"`,
-`"items.loading_magnitude"`, or `"fc.TIRT.cutpoints"` for a model-qualified
+parameters. Use one target string or a sequence, such as `"fc.thresholds"`,
+`"items.loading_magnitude"`, or `"fc.TIRT.thresholds"` for a model-qualified
 target. Pass a mapping to configure individual targets. Its values accept `prior`,
 `prior_options`, `pooling`, and `anchors`. Target settings take precedence over
-call-wide defaults. Only free, supported parameters receive effects. An ordered cutpoint
+call-wide defaults. Only free, supported parameters receive effects. An ordered threshold
 vector must be entirely free. Its responder offset shifts every boundary
 together and preserves their order.
 Use [available_covariate_targets(kind="dif")](generated/pyfcirt.Model.available_covariate_targets.md)
@@ -136,9 +136,10 @@ fixed parameters have no free contrast to test.
 
 `BF10` favors a free group effect over a zero effect. `BF01` favors the zero
 effect over the free effect. `bf_scale` identifies the scale used for evidence.
-Loading evidence uses the difference of log loadings. Cutpoint evidence uses
-the cutpoint difference. The interval columns still use the original
-measurement scales, and `significant_only` still filters by the interval rule.
+Loading Bayes factors use the difference of log loadings (`log_loading`).
+Comparison threshold Bayes factors use the raw threshold difference (`threshold`).
+Intervals use the original measurement scales, and `significant_only` filters
+by the interval rule.
 
 `prior_draws=4000` controls draws from the fitted coefficient priors and must
 be at least 40.
@@ -196,12 +197,12 @@ model.set_population(group="site", reference_group="A", person_data=people)
 model.prepare()
 ```
 
-### Check loading and cutpoint DIF
+### Check loading and threshold DIF
 
 Both targets use the default Laplace prior and A as the reference level.
 
 ```python
-model.add_dif_terms(["fc.loading_magnitude", "fc.cutpoints"], formula="site")
+model.add_dif_terms(["fc.loading_magnitude", "fc.thresholds"], formula="site")
 model.fit(random_seed=42)
 ```
 
@@ -211,14 +212,14 @@ model.dif_summary(contrasts={"site": ("A", "B")})
 
 ### Anchor a comparison
 
-The two statement loadings and the cutpoint of the same pair are estimated
+The two statement loadings and the threshold of the same pair are estimated
 as common across sites.
 
 ```python
 model.add_dif_terms(
     {
         "fc.loading_magnitude": {"anchors": ["B01_1", "B01_2"]},
-        "fc.cutpoints": {"anchors": [("B01", "B01_1", "B01_2")]},
+        "fc.thresholds": {"anchors": [("B01", "B01_1", "B01_2")]},
     },
     formula="site",
 )
@@ -226,7 +227,7 @@ model.add_dif_terms(
 
 ### Give each target a different prior
 
-The loading effects use Laplace with scale 0.15 on the log scale. All cutpoint
+The loading effects use Laplace with scale 0.15 on the log scale. All threshold
 group pairs use the ordinary L1 prior with strength 3. The values illustrate
 how to set a prior on each target.
 
@@ -234,7 +235,7 @@ how to set a prior on each target.
 model.add_dif_terms(
     {
         "fc.loading_magnitude": {"prior_options": {"b": 0.15}},
-        "fc.cutpoints": {"prior": "pairwise_l1", "prior_options": {"strength": 3.0}},
+        "fc.thresholds": {"prior": "pairwise_l1", "prior_options": {"strength": 3.0}},
     },
     formula="site",
 )
@@ -243,13 +244,13 @@ model.add_dif_terms(
 ### Set a strength hyperprior
 
 This example uses a Gamma prior on the Laplace strength λ itself. The default
-Gamma prior is on λ². One strength is shared across the selected free cutpoints.
+Gamma prior is on λ². One strength is shared across the selected free thresholds.
 
 ```python
 import pymc as pm
 
 model.add_dif_terms(
-    "fc.cutpoints",
+    "fc.thresholds",
     formula="site",
     prior_options={"strength_prior": pm.Gamma.dist(alpha=8, beta=2)},
 )
@@ -268,7 +269,7 @@ people = people.assign(
 
 ```python
 model.add_dif_terms(
-    ["fc.loading_magnitude", "fc.cutpoints"],
+    ["fc.loading_magnitude", "fc.thresholds"],
     formula="site * language",
     person_data=people,
     reference_levels={"site": "A", "language": "en"},

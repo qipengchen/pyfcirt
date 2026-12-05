@@ -122,7 +122,7 @@ The same structure can be written in Python using NumPy arrays.
   "loading": [1.0, 1.0, 1.2],
   "statement_effect": [0.1, 0.0, -0.1],
   "residual_variance": [0.5, 0.5, 0.5],
-  "cutpoint": [0.1, -0.2, 0.3],
+  "threshold": [0.1, -0.2, 0.3],
   "population_mean": [[0.0, 0.0]],
   "covariance": [[1.0, 0.25], [0.25, 1.0]],
   "theta": [[0.4, -0.3], [-0.2, 0.6]]
@@ -139,7 +139,7 @@ To use NumPy arrays, pass
 - `statement_effect` gives each statement's utility offset in the same order.
 - `residual_variance` gives each statement's residual variance in the same
   order. The model fixes all three at 0.5.
-- `cutpoint` gives the unstandardized binary threshold for `A vs B`,
+- `threshold` gives the unstandardized binary threshold for `A vs B`,
   `A vs C`, and `B vs C` in `B1`, in that order. A higher threshold shifts
   probability toward the second statement under the default answer coding.
 - `population_mean` has one row for the default group. Its columns are

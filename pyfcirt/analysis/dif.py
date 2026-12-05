@@ -29,7 +29,7 @@ type DIFContrasts = Mapping[str, tuple[ContrastEndpoint, ContrastEndpoint]]
 type DIFProfile = Mapping[str, PredictorValue]
 
 _ENTRY_COLUMNS = ("parameter_id", "units", "statement", "pair", "trait", "position")
-_BF_SCALES = {("loading", "log"): "log_loading", ("cutpoint", "identity"): "cutpoint"}
+_BF_SCALES = {("loading", "log"): "log_loading", ("threshold", "identity"): "threshold"}
 
 
 def _profiles(plans, at, contrasts):
@@ -144,7 +144,7 @@ def _entry_labels(prepared, kind, positions):
     constant = prepared.constant_data
     layout = prepared.parameter_layouts[kind]
     labels = layout.entry_data[
-        ["unit_index", "statement_index", "pair_index", "trait_index", "cutpoint_position"]
+        ["unit_index", "statement_index", "pair_index", "trait_index", "threshold_position"]
     ].isel({next(iter(layout.entry_data.dims)): positions})
     parameter = labels.to_dataframe().reset_index()
     parameter["parameter_id"] = labels.coords[next(iter(labels.dims))].values
@@ -160,7 +160,9 @@ def _entry_labels(prepared, kind, positions):
         constant, parameter.pair_index.to_numpy(dtype=int), parameter.unit_index.to_numpy(dtype=int)
     )
     parameter["trait"] = entity_labels(parameter.trait_index, constant.trait.values)
-    parameter["position"] = parameter.cutpoint_position.where(parameter.cutpoint_position >= 0) + 1
+    parameter["position"] = (
+        parameter.threshold_position.where(parameter.threshold_position >= 0) + 1
+    )
     return parameter[list(_ENTRY_COLUMNS)]
 
 

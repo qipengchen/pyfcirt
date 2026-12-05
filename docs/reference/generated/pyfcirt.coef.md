@@ -29,7 +29,7 @@ Summarize measurement or regression parameters from posterior samples.
 : Highest density (default) or equal-tailed interval. Median summaries use ETIs.
 
 `var_names` : str, sequence of str or None
-: Canonical names such as `"loading"` and `"cutpoint"`. The default omits
+: Canonical names such as `"loading"` and `"threshold"`. The default omits
   TIRT statement effects; request `"statement_effect"` to include them.
 
 `coords` : mapping or None
@@ -59,7 +59,7 @@ uses high responses to favor A. The actual answer is in `response_data()`.
 ## Examples
 
 Use a fitted `Model`. The output below comes from the [HEXACO TIRT example](../../tutorials/tirt_workflow.ipynb).
-In block B1, loadings use statement labels and cutpoints use pair labels.
+In block B1, loadings use statement labels and thresholds use pair labels.
 
 ```python
 table = model.coef(blocks=["B1"], kind="stats", round_to=2).reset_index()
@@ -76,9 +76,9 @@ print(table[columns].to_string(index=False, na_rep=""))
      i1 residual_variance  0.50
      i2 residual_variance  1.13 0.59      0.02      2.22
      i3 residual_variance  1.37 0.62      0.31      2.68
-i1 > i2          cutpoint  0.45 0.70     -1.00      1.74
-i1 > i3          cutpoint  0.30 0.69     -1.02      1.64
-i2 > i3          cutpoint  0.25 0.74     -1.16      1.73
+i1 > i2          threshold  0.45 0.70     -1.00      1.74
+i1 > i3          threshold  0.30 0.69     -1.02      1.64
+i2 > i3          threshold  0.25 0.74     -1.16      1.73
 ```
 
 ## See also

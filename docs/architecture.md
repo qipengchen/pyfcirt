@@ -52,7 +52,7 @@ Raw responses + design + model declarations
   parameter points against those resolved constraints.
   One prepared batch view provides observation indices and event support to
   graph construction, result publication, response tables and simulation.
-  Comparison batches use the prepared measurement pair catalogue for cutpoints.
+  Comparison batches use the prepared measurement pair catalogue for thresholds.
   Data preparation supplies canonical entry indices and free-entry prior
   groups. Graph construction writes each native draw directly to its
   final entries. Model summaries use the same prepared groups.
@@ -111,7 +111,7 @@ in observation order.
 
 Each measurement regression target retains its active flat indices and affected
 units. Covariate construction gathers mean and scale at the active positions in
-free-entry order, with one value per row for ordered cutpoints. Parameter
+free-entry order, with one value per row for ordered thresholds. Parameter
 construction binds those vectors directly. The parameter-usage catalogue
 publishes the coefficient-pool relationships to units and traits.
 Population regressions keep their existing person/group design; they do not need

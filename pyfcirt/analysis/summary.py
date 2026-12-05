@@ -524,7 +524,7 @@ def coef(
             included.flat[selected.get(name, [])] = True
             mask &= included
     fields = (
-        ("statement_index", "trait_index", "pair_index", "cutpoint_position", "category_index")
+        ("statement_index", "trait_index", "pair_index", "threshold_position", "category_index")
         if component == "measurement"
         else (
             "population_group_index",
@@ -570,7 +570,7 @@ def coef(
             constant, entries.pair_index.to_numpy(dtype=int), indices
         )
         entries["position"] = pd.Series(
-            np.where(entries.cutpoint_position >= 0, entries.cutpoint_position + 1, pd.NA),
+            np.where(entries.threshold_position >= 0, entries.threshold_position + 1, pd.NA),
             index=entries.index,
             dtype=object,
         )

@@ -140,16 +140,16 @@ _CATEGORY_INTERCEPT = _Parameter(
     reference_value=0.0,
     fixed_source="reference",
 )
-_CUTPOINTS = _Parameter(
-    key="cutpoints",
-    kind="cutpoint",
-    axes=("pair", "cutpoint"),
+_THRESHOLDS = _Parameter(
+    key="thresholds",
+    kind="threshold",
+    axes=("pair", "threshold"),
     scope="measurement",
     ordered=True,
     regression=True,
 )
 _BETA_COMPARISON = (
-    replace(_CUTPOINTS, kind="comparison_offset"),
+    replace(_THRESHOLDS, kind="comparison_offset"),
     _Parameter(
         key="response_precision", axes=(), scope="measurement", domain="positive", person_link="log"
     ),
@@ -262,7 +262,7 @@ class TIRT(MeasurementSpec):
     loading_anchors: Mapping | None = None
     defaults: ClassVar = {
         "loading_magnitude": _loading_role(),
-        "cutpoints": _normal_role(),
+        "thresholds": _normal_role(),
         "residual_variance": _RESIDUAL_VARIANCE_PRIOR,
         "statement_effect": _normal_role(),
     }
@@ -283,7 +283,7 @@ class TIRT(MeasurementSpec):
             return (loading, *_BETA_COMPARISON)
         if self.residuals == "fixed":
             residual = replace(residual, fixed=residual.reference_value, fixed_source="fixed_scale")
-        return loading, effect, residual, _CUTPOINTS
+        return loading, effect, residual, _THRESHOLDS
 
     def __post_init__(self):
         super().__post_init__()
@@ -309,7 +309,7 @@ class GTUM(MeasurementSpec):
     defaults: ClassVar = {
         "loading_magnitude": _loading_role(),
         **_STATEMENT_LOCATION_PRIORS,
-        "cutpoints": _normal_role(),
+        "thresholds": _normal_role(),
         "block_effect_scale": _RoleDefault(lambda: pm.HalfNormal.dist(sigma=1)),
         "person_block_effect": _normal_role(),
     }
@@ -319,7 +319,7 @@ class GTUM(MeasurementSpec):
     _parameters: ClassVar = (_STATEMENT_LOADING, _STATEMENT_LOCATION)
 
     def parameter_declarations(self, *, block_size=None):
-        comparison = _BETA_COMPARISON if self.link == "beta_logit" else (_CUTPOINTS,)
+        comparison = _BETA_COMPARISON if self.link == "beta_logit" else (_THRESHOLDS,)
         values = self._parameters + comparison
         if self.block_effect and block_size is not None and block_size > 2:
             values += (

@@ -194,7 +194,7 @@ def test_canonical_beta_block_has_pair_offsets_and_one_shared_precision(family, 
     layouts = {layout.kind: layout for layout in prepared.parameters}
     assert layouts["comparison_offset"].shape == (len(pairs),)
     assert layouts["response_precision"].shape == (1,)
-    assert "cutpoint" not in layouts
+    assert "threshold" not in layouts
     assert prepared.constant_data.sizes["obs"] == len(pairs)
     np.testing.assert_array_equal(prepared.output_coords["obs_pair_index"], np.arange(len(pairs)))
     assert prepared.output_coords["obs_block_index"].values.tolist() == [0] * len(pairs)
@@ -208,7 +208,7 @@ def test_canonical_beta_block_has_pair_offsets_and_one_shared_precision(family, 
 @pytest.mark.parametrize("size", [2, 3, 4])
 @pytest.mark.parametrize("category_count", [3, 4, 5])
 @pytest.mark.parametrize("reverse_catalog", [False, True])
-def test_canonical_graded_block_keeps_pair_and_cutpoint_positions(
+def test_canonical_graded_block_keeps_pair_and_threshold_positions(
     family, size, category_count, reverse_catalog, monkeypatch
 ):
     from itertools import combinations
@@ -252,28 +252,28 @@ def test_canonical_graded_block_keeps_pair_and_cutpoint_positions(
             scale=fc.CategoryScale(tuple(range(category_count))),
         )
     )
-    cuts = next(layout for layout in prepared.parameters if layout.kind == "cutpoint")
-    assert cuts.shape == (len(pairs) * (category_count - 1),)
+    thresholds = next(layout for layout in prepared.parameters if layout.kind == "threshold")
+    assert thresholds.shape == (len(pairs) * (category_count - 1),)
     np.testing.assert_array_equal(
-        cuts.entry_data.pair_index, np.repeat(np.arange(len(pairs)), category_count - 1)
+        thresholds.entry_data.pair_index, np.repeat(np.arange(len(pairs)), category_count - 1)
     )
     np.testing.assert_array_equal(
-        cuts.entry_data.cutpoint_position, np.tile(np.arange(category_count - 1), len(pairs))
+        thresholds.entry_data.threshold_position, np.tile(np.arange(category_count - 1), len(pairs))
     )
     assert prepared.constant_data.sizes["obs"] == len(pairs)
     (batch,) = prepared.batches
     assert batch.events.labels == tuple(range(category_count))
     expected_response = category_count - 2 if reverse_catalog else 1
     np.testing.assert_array_equal(batch.y, np.full(len(pairs), expected_response))
-    slot = next(slot for slot in batch.slots if slot.kind == "cutpoint")
-    pair_index = cuts.entry_data.pair_index.values[slot.entry_index]
+    slot = next(slot for slot in batch.slots if slot.kind == "threshold")
+    pair_index = thresholds.entry_data.pair_index.values[slot.entry_index]
     for member in (0, 1):
         np.testing.assert_array_equal(
             prepared.constant_data[f"pair_statement_{member + 1}"].values[pair_index],
             np.broadcast_to(batch.statement[:, member, None], pair_index.shape),
         )
     np.testing.assert_array_equal(
-        cuts.entry_data.cutpoint_position.values[slot.entry_index],
+        thresholds.entry_data.threshold_position.values[slot.entry_index],
         np.broadcast_to(np.arange(category_count - 1), slot.entry_index.shape),
     )
 
@@ -1001,7 +1001,7 @@ def test_model_support_is_checked_even_without_graph_construction(source):
     [
         (
             replace(graded_input("equal"), model=fc.TIRT(loading_anchors={"a": 1.0, "b": 1.2})),
-            "cutpoints",
+            "thresholds",
             [[0.2, 0.1]],
         ),
         (
@@ -1058,7 +1058,7 @@ def test_model_support_is_checked_even_without_graph_construction(source):
 def test_fixed_parameter_mathematical_domains_are_enforced(source, key, values):
     prepared = fc.PreparedInputs.from_inputs(source)
     constant = prepared.constant_data
-    kind = "cutpoint" if key == "cutpoints" else key
+    kind = "threshold" if key == "thresholds" else key
     layout = next(layout for layout in prepared.parameters if layout.kind == kind)
     dims = layout.dims
     value = xr.DataArray(

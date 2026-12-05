@@ -18,11 +18,11 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   m <- prepare_dif()
   eligible <- m$available_covariate_targets(kind = "dif")
   stopifnot(is.data.frame(eligible),
-            setequal(eligible$target, c("fc.cutpoints", "fc.loading_magnitude")))
+            setequal(eligible$target, c("fc.thresholds", "fc.loading_magnitude")))
   m$add_dif_terms(
     list(
       "fc.loading_magnitude" = list(anchors = c("B01_1", "B01_2")),
-      "fc.cutpoints" = list(
+      "fc.thresholds" = list(
         anchors = data.frame(block_id = "B01", statement_1 = "B01_2", statement_2 = "B01_1"),
         prior_options = list(b = 0.25)
       )
@@ -31,7 +31,7 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   )
   text <- as.character(summary(m))
   stopifnot(grepl("Reference levels: {'site': 'A', 'language': 'en'}", text, fixed = TRUE),
-            grepl("DIF anchors (cutpoints ~ site * language): (('B01', 'B01_1', 'B01_2'),)",
+            grepl("DIF anchors (thresholds ~ site * language): (('B01', 'B01_1', 'B01_2'),)",
                   text, fixed = TRUE))
 
   # Supply a known point at two draw labels to test conversion without sampling.
@@ -70,16 +70,16 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
               all(result$reference == "A"), all(result$compared == "B"),
               !any(unlist(result$units) == "B01"),
               any(result$pair %in% "B02_1 > B02_2"),
-              all(abs(result$mean[result$parameter == "cutpoint"] - expected) < 1e-12),
+              all(abs(result$mean[result$parameter == "threshold"] - expected) < 1e-12),
               all(abs(result$mean[result$parameter == "loading"] - expm1(expected)) < 1e-12),
               identical(result$mean, result$lower), identical(result$mean, result$upper))
   }
 
   joint <- prepare_dif()
   joint$add_dif_terms(
-    "fc.cutpoints", groups = list(c("site", "language")), prior = "pairwise_l1"
+    "fc.thresholds", groups = list(c("site", "language")), prior = "pairwise_l1"
   )
-  stopifnot(grepl("DIF: cutpoint ~ site:language",
+  stopifnot(grepl("DIF: threshold ~ site:language",
                   as.character(summary(joint)), fixed = TRUE))
   joint$attach_samples(fixture$dif_point(attr(joint, "python")))
   crossed <- joint$dif_summary(contrasts = list(

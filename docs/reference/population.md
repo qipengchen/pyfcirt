@@ -6,7 +6,7 @@ and trait scales, or pass `PopulationSpec` directly to `model.prepare()`. Use
 measurement parameters. Feature tables use the entity IDs in the prepared design.
 After preparation, call `model.available_covariate_targets()` to see the
 selectors and feature tables for that design. For example, inspect the rows
-for comparison cutpoints before adding a pair-level predictor:
+for comparison thresholds before adding a pair-level predictor:
 
 ```python
 model.available_covariate_targets(level="pair", kind="regression")

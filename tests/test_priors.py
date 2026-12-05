@@ -214,7 +214,7 @@ def test_symbolic_law_restriction_comes_from_the_native_graph():
         model=fc.TIRT(loading_anchors={"a": 1.0, "b": 1.0}),
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
-    model.set_priors({"fc.cutpoints": prior})
+    model.set_priors({"fc.thresholds": prior})
     with pytest.raises(AttributeError, match="object has no attribute 'data'"):
         model.build().logp()
 
@@ -460,7 +460,7 @@ def test_four_pl_unsupported_joint_prior_does_not_publish_a_candidate():
         (fc.MGPPM(), "graded_intercept", 0, 1, 1, 1),
         (fc.GGUMRank(), "threshold", 0, 1, 1, 1),
         (fc.GGUM(), "threshold", 0, 1, 1, 1),
-        (fc.TIRT(), "cutpoints", 0, 1, 1, 1),
+        (fc.TIRT(), "thresholds", 0, 1, 1, 1),
     ],
 )
 def test_uniform_regression_defaults_leave_ordinary_laws_and_conditionals_unchanged(

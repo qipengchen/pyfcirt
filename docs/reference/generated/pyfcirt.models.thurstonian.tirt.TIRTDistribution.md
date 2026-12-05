@@ -18,7 +18,7 @@ Thurstonian item response distribution for a recorded pair.
 `loading`
 : Signed loadings aligned to those two positions.
 
-`cutpoints`
+`thresholds`
 : Categorical boundaries in increasing order on a final C−1 axis for C categories. For Beta, give one offset per observation.
 
 `link`
@@ -123,7 +123,7 @@ print(round(float(pm.logp(response, 0.7).eval(mode="JAX")), 6))
 ### Ordered categories
 
 
-Two increasing cutpoints produce three categories. This evaluates the middle category.
+Two increasing thresholds produce three categories. This evaluates the middle category.
 
 ```python
 response = TIRTDistribution.dist(

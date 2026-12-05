@@ -99,7 +99,7 @@ def test_tirt_fixed_mapping_uses_canonical_values_and_axes(tmp_path, json_input)
         "loading": [1.0, 1.0, 1.2],
         "statement_effect": [0.1, 0.0, -0.1],
         "residual_variance": [0.5, 0.5, 0.5],
-        "cutpoint": [0.1, -0.2, 0.3],
+        "threshold": [0.1, -0.2, 0.3],
         "population_mean": [[0.0, 0.0]],
         "covariance": [[1.0, 0.25], [0.25, 1.0]],
         "theta": [[0.4, -0.3], [-0.2, 0.6]],
@@ -431,7 +431,7 @@ def gtum_fixed_point(model):
             "covariance": np.eye(2),
             "loading": [1.0, 1.0, 1.0],
             "location": [1.0, 1.0, 1.0],
-            "cutpoint": [-0.5, 0.5] * 3,
+            "threshold": [-0.5, 0.5] * 3,
             "block_effect_scale": [0.4],
         },
     )

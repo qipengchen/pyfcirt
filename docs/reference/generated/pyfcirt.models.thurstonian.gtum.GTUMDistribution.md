@@ -21,7 +21,7 @@ Unfolding response distribution for a recorded pair.
 `location`
 : Signed ideal-point locations aligned with `theta` and `loading`.
 
-`cutpoints`
+`thresholds`
 : Categorical boundaries in increasing order on a final C−1 axis for C categories. For Beta, give one offset per observation.
 
 `link`
@@ -111,7 +111,7 @@ print(round(float(pm.logp(response, 0.7).eval(mode="JAX")), 6))
 ### Ordered categories
 
 
-Two increasing cutpoints produce three categories. This evaluates the middle category.
+Two increasing thresholds produce three categories. This evaluates the middle category.
 
 ```python
 response = GTUMDistribution.dist([0.2, -0.4], [1.0, 1.2], [1.0, -1.0], [-0.5, 0.5])

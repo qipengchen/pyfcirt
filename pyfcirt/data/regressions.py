@@ -129,7 +129,7 @@ def _regression_target_problem(constant, layout, roles, target, *, person_effect
         and layout["ordered"]
         and constant[layout["free_flat"]].size != np.prod(layout["shape"])
     ):
-        return NotImplementedError("Regression requires complete free ordered cutpoint vectors")
+        return NotImplementedError("Regression requires complete free ordered threshold vectors")
     return None
 
 
@@ -252,7 +252,7 @@ def _pair_keys(constant, scope):
 def _canonical_pairs(spec, entities):
     columns = spec.id if isinstance(spec.id, tuple) else (spec.id,)
     if len(columns) != 3:
-        raise ValueError("Cutpoint regression requires id=(block, statement_1, statement_2)")
+        raise ValueError("Threshold regression requires id=(block, statement_1, statement_2)")
     canonical = {}
     for key in entities:
         canonical[key] = key
@@ -260,20 +260,20 @@ def _canonical_pairs(spec, entities):
     frame = spec.data.copy(deep=True)
     keys, undirected = [], []
     for row in frame[list(columns)].itertuples(index=False, name=None):
-        key = tuple(identifier(value, "Cutpoint regression ID") for value in row)
+        key = tuple(identifier(value, "Threshold regression ID") for value in row)
         keys.append(canonical.get(key, key))
         undirected.append((key[0], frozenset(key[1:])))
     if len(set(undirected)) != len(undirected):
-        raise ValueError("Cutpoint regression contains duplicate or reversed-pair IDs")
+        raise ValueError("Threshold regression contains duplicate or reversed-pair IDs")
     for index, column in enumerate(columns):
         frame[column] = pd.Series([key[index] for key in keys], index=frame.index, dtype=object)
     return replace(spec, data=frame)
 
 
 def _anchor_key(key, value):
-    if key == "cutpoints":
+    if key == "thresholds":
         if not isinstance(value, tuple) or len(value) != 3:
-            raise ValueError("DIF cutpoint anchors require (block_id, statement_1, statement_2)")
+            raise ValueError("DIF threshold anchors require (block_id, statement_1, statement_2)")
         block, left, right = (identifier(label, "DIF anchor ID") for label in value)
         return block, frozenset((left, right))
     return identifier(value, "DIF anchor ID")
@@ -300,7 +300,7 @@ def _item_targets(constant, selected, key, *, person_effects=False, shared=False
         if not person_effects or (requested and shape):
             local_keys = (
                 _pair_keys(constant, scope)
-                if key == "cutpoints"
+                if key == "thresholds"
                 else [(label,) for label in constant[layout["dims"][0]].values]
             )
         positions = np.take(free, layout["prior_groups"][role])
@@ -312,7 +312,7 @@ def _item_targets(constant, selected, key, *, person_effects=False, shared=False
             mask = np.ones(len(local_keys), dtype=bool)
             labels_for_target = []
             for index in np.unique(entry):
-                label = local_keys[index] if key == "cutpoints" else local_keys[index][0]
+                label = local_keys[index] if key == "thresholds" else local_keys[index][0]
                 canonical = _anchor_key(key, label)
                 if canonical in requested:
                     mask[index] = False
@@ -324,7 +324,7 @@ def _item_targets(constant, selected, key, *, person_effects=False, shared=False
         if not len(positions):
             continue
         rows, indices = np.empty_like(positions), np.empty_like(positions)
-        count = shape[-1] if key == "cutpoints" else None
+        count = shape[-1] if key == "thresholds" else None
         trait_axis = layout["dims"].index("trait") if "trait" in layout["dims"] else None
         coordinates = (
             zip(*np.unravel_index(positions, dimensions), strict=True)
@@ -803,7 +803,7 @@ def _measurement_regression_design(constant, target, spec, selected, feature_col
     key = selected[0].layout["key"]
     items = _item_targets(constant, selected, key)
     columns = (spec.id,) if isinstance(spec.id, str) else spec.id
-    if key == "cutpoints":
+    if key == "thresholds":
         spec = _canonical_pairs(spec, items.entities)
     elif len(columns) != 1:
         raise ValueError("Statement/item regression requires one ID column")

@@ -255,10 +255,10 @@ preparation, fitting, diagnostics and model-checking workflow.
 :link: tutorials/tirt_dif_r
 :link-type: doc
 :header: **Differential item functioning with TIRT in R** (experimental)
-:footer: Compare statement loadings and pair cutpoints across two groups.
+:footer: Compare statement loadings and pair thresholds across two groups.
 
 ```{image} _static/thumbnails/tirt_dif_r_contrasts.png
-:alt: Posterior means and 95% credible intervals for between-group cutpoint and loading differences in the R DIF tutorial.
+:alt: Posterior means and 95% credible intervals for between-group threshold and loading differences in the R DIF tutorial.
 ```
 :::
 

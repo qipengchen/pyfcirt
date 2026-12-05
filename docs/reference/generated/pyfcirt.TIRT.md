@@ -44,7 +44,7 @@ Default priors for active roles:
 | Prior role | Default law |
 | --- | --- |
 | `loading_magnitude` | LogNormal(mu=0, sigma=0.5) |
-| `cutpoints` | Normal(mu=0, sigma=1) |
+| `thresholds` | Normal(mu=0, sigma=1) |
 | `residual_variance` | HalfNormal(loc=0, scale=1) |
 | `statement_effect` | Normal(mu=0, sigma=1) |
 

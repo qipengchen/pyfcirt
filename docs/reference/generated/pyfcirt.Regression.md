@@ -60,8 +60,8 @@ below are available when they have free entries:
 
 | Model | Statement/item targets | Pair targets |
 | --- | --- | --- |
-| TIRT | `fc.loading_magnitude` | `fc.cutpoints` |
-| GTUM | `fc.loading_magnitude`, `fc.location` | `fc.cutpoints` |
+| TIRT | `fc.loading_magnitude` | `fc.thresholds` |
+| GTUM | `fc.loading_magnitude`, `fc.location` | `fc.thresholds` |
 | MGPPM, TwoPLRank, TIRTRank | `fc.loading_magnitude`, `fc.intercept` | — |
 | GGUMRank | `fc.loading_magnitude`, `fc.threshold`, `fc.location` | — |
 | DichotomousIRT | `items.loading_magnitude` (2PL–4PL), `items.intercept` | — |
@@ -70,7 +70,7 @@ below are available when they have free entries:
 
 The shared 1PL discrimination has no item-specific predictor. Side-specific
 location roles can use distinct regressions. A pair predictor changes the
-common location of the cutpoints for that pair.
+common location of the thresholds for that pair.
 
 Loading slopes use a base Normal SD of 0.25; other default slopes use 1.
 Automatic continuous-slope priors account for training feature scales. For

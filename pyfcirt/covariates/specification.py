@@ -152,7 +152,7 @@ def validate_formula(formula: str) -> tuple[str, ...]:
 
 
 def measurement_level(channel, parameter):
-    if parameter == "cutpoints":
+    if parameter == "thresholds":
         return "pair"
     return "statement" if channel == "fc" else "item"
 

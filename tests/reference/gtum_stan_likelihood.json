@@ -81,7 +81,7 @@
     "category": "Stan y minus one; increasing category prefers statement1",
     "utility": "-loading*abs(theta-location), positive loading and direct location",
     "native_person_block_effect": "Minus author_blockrandomness; no further SD scaling",
-    "binary_cutpoint": "Graded cutpoint column1, zero-based",
+    "binary_threshold": "Graded threshold column1, zero-based",
     "indexing": "person, pair and category in results are all zero-based",
     "repeated_group": "mixedsign_sharedsupport intentionally repeats ordinary GTUM inputs"
   },
@@ -159,7 +159,7 @@
         1,
         -0.7
       ],
-      "graded_cutpoints": [
+      "graded_thresholds": [
         [
           -2,
           -0.6,
@@ -179,7 +179,7 @@
           1.7
         ]
       ],
-      "binary_cutpoints": [
+      "binary_thresholds": [
         [
           -0.6
         ],
@@ -251,7 +251,7 @@
         1,
         -0.7
       ],
-      "graded_cutpoints": [
+      "graded_thresholds": [
         [
           -2,
           -0.6,
@@ -271,7 +271,7 @@
           1.7
         ]
       ],
-      "binary_cutpoints": [
+      "binary_thresholds": [
         [
           -0.6
         ],
@@ -343,7 +343,7 @@
         1,
         -0.7
       ],
-      "graded_cutpoints": [
+      "graded_thresholds": [
         [
           -2,
           -0.6,
@@ -363,7 +363,7 @@
           1.7
         ]
       ],
-      "binary_cutpoints": [
+      "binary_thresholds": [
         [
           -0.6
         ],

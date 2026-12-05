@@ -56,7 +56,7 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   }
   statement <- select_one("loading", list(block = "B1", statement = "S1"))
   item <- select_one("loading", list(item = "I1", trait = "A"))
-  pair <- select_one("cutpoint", list(block = "B1", pair = "S1 > S2"))
+  pair <- select_one("threshold", list(block = "B1", pair = "S1 > S2"))
   select_one("theta", list(person = "P1", trait = "B"))
   stopifnot(!identical(posterior::variables(statement), posterior::variables(item)),
             inherits(try(as_draws(m, variables = "theta", draw = c(0L, 0L)),

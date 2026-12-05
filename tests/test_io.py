@@ -42,7 +42,7 @@ def samples(model):
         "loading": [1.0, 1.2, 0.8],
         "residual_variance": [0.5, 0.6, 0.7],
         "statement_effect": [0.0, 0.1, -0.1],
-        "cutpoint": [0.0, 0.0, 0.0],
+        "threshold": [0.0, 0.0, 0.0],
     }
     posterior = xr.Dataset(
         {
@@ -195,7 +195,7 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
         entries = loaded[f"parameter_data/{layout.kind}"].to_dataset()
         references = entries.statement_index.values
         assert np.isin(references[references >= 0], design.statement.values).all()
-    references = loaded["parameter_data/cutpoint"].pair_index.values
+    references = loaded["parameter_data/threshold"].pair_index.values
     assert references.tolist() == [0, 1, 2]
     assert np.isin(loaded["parameter_uses"].unit_index.values, design.unit.values).all()
     pooled = loaded["log_likelihood"].to_dataset()

@@ -71,10 +71,10 @@ def test_native_sequential_requires_integer_orders_and_known_tensor_shapes():
 
 @pytest.mark.parametrize("family", ["tirt", "gtum"])
 @pytest.mark.parametrize(
-    "bad", ["link", "beta_precision", "category_precision", "cutpoints", "beta_effect"]
+    "bad", ["link", "beta_precision", "category_precision", "thresholds", "beta_effect"]
 )
 def test_comparison_factories_enforce_link_specific_parameter_contracts(family, bad):
-    kwargs = {"cutpoints": np.array([0.0])}
+    kwargs = {"thresholds": np.array([0.0])}
     if family == "tirt":
         factory = tirt.TIRTDistribution
         args = (np.zeros(2), np.ones(2))
@@ -95,7 +95,7 @@ def test_comparison_factories_enforce_link_specific_parameter_contracts(family, 
     elif bad == "category_precision":
         kwargs["precision"] = 2.0
     else:
-        kwargs["cutpoints"] = np.array([])
+        kwargs["thresholds"] = np.array([])
     with pytest.raises((ValueError, TypeError)):
         factory.dist(*args, **kwargs)
 
@@ -128,13 +128,13 @@ def test_comparison_beta_rejects_invalid_precision_in_direct_evaluation(family, 
     "options, message",
     [
         ({"direction": 0.0}, "direction"),
-        ({"cutpoints": [0.2, 0.2]}, "cutpoints must be strictly increasing"),
+        ({"thresholds": [0.2, 0.2]}, "thresholds must be strictly increasing"),
         ({"residual_variance": [-0.25, 1.0]}, "residual_variance > 0"),
     ],
 )
 def test_tirt_public_distribution_retains_model_constraints(options, message):
     parameters = {
-        "cutpoints": [0.0],
+        "thresholds": [0.0],
         "statement_effect": [0.0, 0.0],
         "residual_variance": [1.0, 1.0],
     }
@@ -695,7 +695,7 @@ def test_high_level_declaration_native_target_and_real_prior_generation(
 @pytest.mark.parametrize(
     ("declaration", "kind", "targets"),
     [
-        ("TIRT", "graded", ("cutpoints", "residual_variance")),
+        ("TIRT", "graded", ("thresholds", "residual_variance")),
         ("GTUM", "graded", ("location",)),
         ("TIRTRank", "rank", ("intercept", "residual_variance")),
         ("TwoPLRank", "rank", ("intercept",)),
@@ -866,7 +866,7 @@ def test_ordered_conditional_density_and_gradient_include_iid_normalizer(count):
 
 
 @pytest.mark.parametrize("upper_only", [False, True])
-def test_ordered_native_bounds_align_with_cutpoint_rows(upper_only):
+def test_ordered_native_bounds_align_with_threshold_rows(upper_only):
     from pyfcirt.models.graph import ParameterFactory
 
     prior = (

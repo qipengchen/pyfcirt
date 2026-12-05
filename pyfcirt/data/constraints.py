@@ -174,8 +174,8 @@ def freeze_prior_shapes(ds, layout, priors, *, only_roles=None):
                     f"{layout['binding_id']}: a joint ordered prior needs a user-owned pm.Model; "
                     "the iid permutation factor does not normalize a joint event"
                 )
-            cutpoints = layout_shape[-1]
-            shape = (count // cutpoints,)
+            threshold_count = layout_shape[-1]
+            shape = (count // threshold_count,)
         elif layout.get("joint_per_pool"):
             width = layout_shape[-1]
             if event != (width,) or count % width:
@@ -496,13 +496,13 @@ def _measurement(ds, measurement, pair_rows):
     axes = {}
     if spec.comparison_based:
         first, second = np.triu_indices(unit["size"], k=1)
-        pair_dim, cut_dim = f"{name}_pair", f"{name}_cutpoint"
+        pair_dim, threshold_dim = f"{name}_pair", f"{name}_threshold"
         count = len(scale["categories"]) - 1 if scale["kind"] == "category" else 1
         n_pairs, offset = len(first), len(pair_rows)
         ds.add_coords(
             {
                 pair_dim: np.arange(n_pairs, dtype=np.int64),
-                cut_dim: np.arange(count, dtype=np.int64),
+                threshold_dim: np.arange(count, dtype=np.int64),
             }
         )
         block = ds["unit_block"].values[index]
@@ -515,7 +515,7 @@ def _measurement(ds, measurement, pair_rows):
             pair_dim,
             np.arange(offset, offset + n_pairs, dtype=np.int64),
         )
-        axes.update(pair=pair_dim, cutpoint=cut_dim)
+        axes.update(pair=pair_dim, threshold=threshold_dim)
     if any("category" in p.axes for p in declarations):
         axes["category"] = measurement["category_dim"] = f"{name}_category"
         ds.add_coords({axes["category"]: np.asarray(scale["categories"], dtype=object)})

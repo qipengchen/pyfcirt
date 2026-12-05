@@ -679,7 +679,7 @@ class PreparedInputs:
             "trait_aux_index",
             "pair_index",
             "category_index",
-            "cutpoint_position",
+            "threshold_position",
             "population_group_index",
             "term",
             "target_kind",
@@ -1164,7 +1164,7 @@ def validate_parameter_support(parameters, layouts, *, fixed=None):
         # The catalogue packs each ordered group contiguously in its native order.
         consecutive = np.flatnonzero((groups[:-1] >= 0) & (groups[:-1] == groups[1:]))
         if len(consecutive) and np.any(values[..., consecutive + 1] <= values[..., consecutive]):
-            raise ValueError(f"{name}: cutpoints must be strictly increasing")
+            raise ValueError(f"{name}: thresholds must be strictly increasing")
 
         upper = entries.upper_limit.values
         bounded = ~np.isnan(upper)
