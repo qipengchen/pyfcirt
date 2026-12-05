@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import combinations, permutations, repeat
 from math import factorial
 from numbers import Integral, Real
@@ -1843,7 +1843,19 @@ def encode_batches(
     result.attrs.update(
         batches=[record for record, _, _, _ in batches], observation_variables=observation_variables
     )
-    return result, observed, tuple(batch for _, _, batch, _ in batches)
+    obs_person = result.variables["obs_person"].values
+    obs_pair = result.variables["obs_pair"].values
+    obs_admin = result.variables["obs_input_event_index"].values
+    prepared_batches = tuple(
+        replace(
+            batch,
+            person=readonly(obs_person[batch.obs_slice]),
+            pair_index=readonly(obs_pair[batch.obs_slice]),
+            administration_index=readonly(obs_admin[batch.obs_slice]),
+        )
+        for _, _, batch, _ in batches
+    )
+    return result, observed, prepared_batches
 
 
 def warn_unobserved_statements(constant, batches):
