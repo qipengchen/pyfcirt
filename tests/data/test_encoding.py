@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 
 from pyfcirt.common.validation import identifier
-from pyfcirt.data import encoding
+from pyfcirt.data import encoding, normalization
 
 
 def test_integer_categories_with_missing_cells_keep_declared_support():
@@ -26,9 +26,9 @@ def test_integer_categories_with_missing_cells_keep_declared_support():
 
 
 def test_supported_formats_and_tasks_have_no_compatibility_aliases():
-    assert encoding._RESPONSE_FORMATS == {"rank", "pick", "mole", None}
-    assert "comparison" not in encoding._RESPONSE_FORMATS
-    assert {"block_long", "comparison_long", "item_long"} <= encoding._FORMATS
+    assert normalization._RESPONSE_FORMATS == {"rank", "pick", "mole", None}
+    assert "comparison" not in normalization._RESPONSE_FORMATS
+    assert {"block_long", "comparison_long", "item_long"} <= normalization._FORMATS
 
 
 def test_calibration_identity_covers_structural_fixed_values_and_typed_people():

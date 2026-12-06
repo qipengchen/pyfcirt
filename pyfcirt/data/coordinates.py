@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, fields
@@ -18,6 +16,16 @@ from scipy.cluster.hierarchy import DisjointSet
 
 from pyfcirt.common.validation import identifier, identifiers
 from pyfcirt.data.arrays import LayoutBuilder, freeze_arrays, readonly
+from pyfcirt.data.drafts import (
+    DesignDraft,
+    MeasurementDraft,
+    OwnerDraft,
+    PopulationDraft,
+    RegressionDraft,
+    StatementFeatureMetadata,
+    UnitMetadata,
+    UnitScaleMetadata,
+)
 from pyfcirt.data.grouping import fit_groups
 from pyfcirt.models.priors import PriorPreparation
 
@@ -42,7 +50,7 @@ PARAMETER_INDEX_FIELDS = (
 if TYPE_CHECKING:
     from pytensor.tensor.variable import TensorVariable
 
-    from pyfcirt.data.encoding import NormalizedChannel
+    from pyfcirt.data.normalization import NormalizedChannel
     from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
 
 
@@ -62,24 +70,29 @@ def select_units(design, blocks=None, items=None):
             raise ValueError(f"Unknown or duplicate {axis} labels: {labels!r}")
         relation = design[f"unit_{axis}"].values
         members = np.flatnonzero(relation >= 0)
-        units.extend(pd.Series(members, index=relation[members]).loc[positions].tolist())
+        inverse = np.full(design.sizes[axis], -1, dtype=np.intp)
+        inverse[relation[members]] = members
+        selected = inverse[positions]
+        if np.any(selected < 0):
+            raise KeyError(f"No unit for {axis} labels: {labels!r}")
+        units.extend(selected.tolist())
     return units
 
 
 def freeze_prior_groups(constant, layout):
     """Publish each new or resized block's roles in its free-entry order."""
-    if "prior_groups" not in layout:
-        if (reference := layout.get("prior_role_index")) is not None:
+    if not layout.prior_groups:
+        if (reference := layout.prior_role_index) is not None:
             roles = constant.variables[reference].values
-            layout["prior_groups"] = {
+            layout.prior_groups = {
                 str(role): tuple(np.flatnonzero(roles == role).tolist())
                 for role in dict.fromkeys(roles)
             }
         else:
-            size = constant.variables[layout["free_flat"]].size
-            role = layout["prior_role"]
-            layout["prior_groups"] = {role: range(size)} if size and role is not None else {}
-    return layout["prior_groups"]
+            size = constant.variables[layout.free_flat].size
+            role = layout.prior_role
+            layout.prior_groups = {role: range(size)} if size and role is not None else {}
+    return layout.prior_groups
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -98,15 +111,11 @@ class ParameterLayout:
 
     @property
     def fixed_value(self):
-        values = self.fixed.ravel()[self.fixed_flat]
-        values.flags.writeable = False
-        return values
+        return readonly(self.fixed.ravel()[self.fixed_flat])
 
     @property
     def fixed_source(self):
-        values = self.entry_data.fixed_source.values[self.fixed_flat]
-        values.flags.writeable = False
-        return values
+        return readonly(self.entry_data.fixed_source.values[self.fixed_flat])
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -332,62 +341,53 @@ class ParameterCatalogue:
 
 def block_constraint(constant, block, *, source=False):
     """Read frozen local constraints before publishing the canonical catalogue."""
-    return constant.variables[block["fixed_source" if source else "fixed"]].values
+    return constant.variables[(block.fixed_source if source else block.fixed)].values
 
 
-def parameter_scopes(constant):
-    return (
-        *constant.attrs["owners"],
-        *constant.attrs["measurements"],
-        constant.attrs["population"],
-        *constant.attrs.get("regression_scopes", ()),
-    )
-
-
-def _measurement_layouts(constant, bindings, entry_maps, gathers):
+def _measurement_layouts(draft, bindings, entry_maps, gathers):
     """Publish final gathers for local measurement slots and collect their uses."""
+    constant = draft.arrays
     measurements, uses = [], []
-    for measurement in constant.attrs["measurements"]:
+    for measurement in draft.measurements:
         slots = []
-        for slot in measurement["slots"]:
-            owner, block = bindings[slot["binding_id"]]
-            local = constant[slot["positions"]]
-            kind = block["kind"]
-            variable = f"{measurement['name']}_{slot['key']}_entry_index"
-            slot["entry_index"] = variable
-            key = measurement["unit_index"], slot["key"]
+        for slot in measurement.slots:
+            owner, block = bindings[slot.binding_id]
+            local = constant[slot.positions]
+            kind = block.kind
+            variable = f"{measurement.name}_{slot.key}_entry_index"
+            key = measurement.unit_index, slot.key
             if key in gathers:
                 values = gathers[key]
             else:
-                values = entry_maps[block["binding_id"]].ravel()[local.values]
-            slots.append(MeasurementSlot(slot["key"], kind, slot["axis"], readonly(values)))
+                values = entry_maps[block.binding_id].ravel()[local.values]
+            slots.append(MeasurementSlot(slot.key, kind, slot.axis, readonly(values)))
             constant[variable] = local.dims, slots[-1].entry_index
             entries = values.ravel()
             active = np.flatnonzero(entries >= 0)
             if not active.size:
                 continue
             positions = local.values.ravel()[active]
-            dims = block["dims"]
+            dims = block.dims
             traits = -1
             if "trait" in dims:
-                traits = np.unravel_index(positions, block["shape"])[dims.index("trait")]
-            elif "statement_indices" in owner and "statement" in dims[0]:
-                statements = constant[owner["statement_indices"]].values[positions]
+                traits = np.unravel_index(positions, block.shape)[dims.index("trait")]
+            elif isinstance(owner, OwnerDraft) and "statement" in dims[0]:
+                statements = constant[owner.statement_indices].values[positions]
                 traits = constant["statement_trait"].values[statements]
             uses.append(
                 np.broadcast_arrays(
                     kind,
                     entries[active],
-                    measurement["unit_index"],
-                    slot["key"],
+                    measurement.unit_index,
+                    slot.key,
                     active,
                     traits,
                 )
             )
-        pair_indices = measurement.get("pair_indices")
+        pair_indices = measurement.pair_indices
         measurements.append(
             MeasurementLayout(
-                measurement["specification"],
+                measurement.specification,
                 tuple(slots),
                 None if pair_indices is None else readonly(constant[pair_indices].values),
             )
@@ -491,13 +491,12 @@ def _parameter_layout(kind, dims, shape, columns, coordinates):
 
 
 def _parameter_block(arrays, block, priors, entries, layout, scale):
-    def local_array(field):
-        name = block.get(field)
+    def local_array(name):
         return None if name is None else readonly(arrays[name].values)
 
-    free = local_array("free_flat")
+    free = local_array(block.free_flat)
     bounds = None
-    if block["bounds"] is not None:
+    if block.bounds is not None:
         data, flat = layout.entry_data, entries.ravel()
         bounds = (
             data.lower_kind.values[flat[0]],
@@ -505,34 +504,34 @@ def _parameter_block(arrays, block, priors, entries, layout, scale):
             data.upper_limit.values[flat[0]],
         )
     return ParameterBlock(
-        binding_id=block["binding_id"],
-        kind=block["kind"],
-        key=block["key"],
-        dims=tuple(block["dims"]),
-        shape=tuple(block["shape"]),
+        binding_id=block.binding_id,
+        kind=block.kind,
+        key=block.key,
+        dims=tuple(block.dims),
+        shape=tuple(block.shape),
         entry_index=entries,
-        prior_role=block["prior_role"],
+        prior_role=block.prior_role,
         priors=MappingProxyType(priors),
-        component=block["component"],
+        component=block.component,
         free_flat=free,
-        fixed_for_scoring=block["fixed_for_scoring"],
-        orientation=local_array("orientation"),
-        prior_role_index=local_array("prior_role_index"),
+        fixed_for_scoring=block.fixed_for_scoring,
+        orientation=local_array(block.orientation),
+        prior_role_index=local_array(block.prior_role_index),
         prior_groups=tuple(
             (role, readonly(np.asarray(positions, dtype=np.int64)))
-            for role, positions in block["prior_groups"].items()
+            for role, positions in block.prior_groups.items()
         ),
-        ordered=block["ordered"],
-        shared=block.get("shared", False),
+        ordered=block.ordered,
+        shared=block.shared,
         bounds=bounds,
         prior_shapes=MappingProxyType(
-            {role: list(shape) for role, shape in block["prior_shapes"].items()}
+            {role: list(shape) for role, shape in block.prior_shapes.items()}
         ),
-        scale_kind=block.get("scale_kind"),
+        scale_kind=block.scale_kind,
         scale_entry_index=scale,
-        scale_power=block.get("scale_power", 1.0),
-        noncentered=block.get("noncentered", False),
-        centered_roles=block.get("centered_roles", ()),
+        scale_power=block.scale_power,
+        noncentered=block.noncentered,
+        centered_roles=block.centered_roles,
     )
 
 
@@ -549,67 +548,62 @@ def _regression_entry_metadata(regressions):
 
 
 def finalize_parameters(
-    constant: LayoutBuilder, entry_ids, invariants, regressions, regression_priors
+    draft: DesignDraft, entry_ids, invariants, regressions, regression_priors
 ) -> ParameterCatalogue:
     """Compile the complete catalogue from local constraints and declaration IDs."""
+    constant = draft.arrays
     grouped = defaultdict(list)
     bindings = {}
-    for scope in parameter_scopes(constant):
-        for block in scope["blocks"]:
-            if "scope" not in block:
-                grouped[block["kind"]].append((scope, block))
-                bindings[block["binding_id"]] = scope, block
+    for scope in draft.scopes:
+        for block in scope.blocks:
+            grouped[block.kind].append((scope, block))
+            bindings[block.binding_id] = scope, block
     next_ids = defaultdict(int)
     for binding, labels in entry_ids.items():
-        kind = bindings[binding][1]["kind"]
+        kind = bindings[binding][1].kind
         next_ids[kind] = max(next_ids[kind], int(labels.max(initial=-1)) + 1)
     catalogues, entry_maps, coordinates = {}, {}, {}
-    measurement_scopes = {
-        scope["name"] for key in ("owners", "measurements") for scope in constant.attrs[key]
-    }
-    population_scope = constant.attrs["population"]["name"]
     defaults = dict.fromkeys(PARAMETER_INDEX_FIELDS, -1)
     defaults.update(term="", target_kind="", scale="identity")
-    owners = {scope["name"]: scope for scope in constant.attrs["owners"]}
+    owners = {scope.name: scope for scope in draft.owners}
     regression_entries = _regression_entry_metadata(regressions)
     dependent_bounds = []
     for kind, members in grouped.items():
         native = all(
-            scope["name"] == population_scope and block["key"] != "B" for scope, block in members
+            isinstance(scope, PopulationDraft) and block.key != "B" for scope, block in members
         )
-        dims = tuple(members[0][1]["dims"]) if native else (f"{kind}_id",)
+        dims = members[0][1].dims if native else (f"{kind}_id",)
         chunks, ids, offset, ordered_start = [], [], 0, 0
         for scope, block in members:
-            binding = block["binding_id"]
-            scope_name = scope["name"]
-            block["point_parameter"] = scope_name in measurement_scopes or (
-                (scope_name == population_scope or scope.get("person_effects", False))
-                and block["fixed_for_scoring"]
+            binding = block.binding_id
+            point_parameter = isinstance(scope, (OwnerDraft, MeasurementDraft)) or (
+                block.fixed_for_scoring
+                and (isinstance(scope, PopulationDraft) or scope.person_effects)
             )
             values = block_constraint(constant, block).ravel()
-            shape, axes = tuple(block["shape"]), tuple(block["dims"])
+            shape, axes = tuple(block.shape), tuple(block.dims)
             local_source = np.full(len(values), "", dtype="U32")
-            local_source[constant[block["fixed_flat"]].values] = block_constraint(
+            local_source[constant[block.fixed_flat].values] = block_constraint(
                 constant, block, source=True
             )
             active = local_source != "inactive"
             positions = np.flatnonzero(active)
-            shared = bool(block.get("shared"))
+            shared = bool(block.shared)
             if shared and len(positions):
                 declared = positions[np.isin(local_source[positions], ("design", "user"))]
                 positions = declared[:1] if len(declared) else positions[:1]
             count = len(positions)
             index = dict(zip(axes, np.unravel_index(positions, shape), strict=True)) if axes else {}
-            strict = block.get("orientation_strict") or {}
-            side = block.get("orientation")
-            role = block.get("prior_role") or ""
+            strict = block.orientation_strict or {}
+            side = block.orientation
+            role = block.prior_role or ""
             roles = np.full(len(values), role, dtype=object)
-            if (reference := block.get("prior_role_index")) is not None:
-                roles[constant[block["free_flat"]].values] = constant[reference].values
+            if (reference := block.prior_role_index) is not None:
+                roles[constant[block.free_flat].values] = constant[reference].values
             chunk = {
                 **defaults,
                 "binding_id": binding,
-                "parameter_set_index": scope["parameter_set_index"],
+                "parameter_set_index": scope.parameter_set_index,
                 "local_position": positions,
                 "fixed_value": values[positions],
                 "fixed_source": local_source[positions],
@@ -618,53 +612,51 @@ def finalize_parameters(
                 "strict_negative": bool(strict.get("negative")),
                 "shared": shared,
                 "prior_role": roles[positions].astype(str),
-                **{
-                    field: block[field]
-                    for field in (
-                        "component",
-                        "fixed_for_scoring",
-                        "summary_default",
-                        "point_parameter",
-                        "domain",
-                    )
-                },
+                "component": block.component,
+                "fixed_for_scoring": block.fixed_for_scoring,
+                "summary_default": block.summary_default,
+                "point_parameter": point_parameter,
+                "domain": block.domain,
             }
-            if "unit_index" in scope:
-                unit = scope["unit_index"]
+            if isinstance(scope, MeasurementDraft):
+                unit = scope.unit_index
                 chunk.update(unit_index=unit, block_index=constant["unit_block"].values[unit])
             if "person" in index:
                 chunk["person_index"] = index["person"]
             if not shared:
-                owner = owners.get(scope.get("owner"), scope)
-                if axes and "statement_indices" in owner:
-                    statement = constant[owner["statement_indices"]]
+                owner = owners[scope.owner] if isinstance(scope, MeasurementDraft) else scope
+                if axes and isinstance(owner, OwnerDraft):
+                    statement = constant[owner.statement_indices]
                     if statement.dims[0] == axes[0]:
                         indices = statement.values[index[axes[0]]]
                         chunk.update(
                             statement_index=indices,
                             trait_index=constant["statement_trait"].values[indices],
                         )
-                if axes and "item_indices" in owner:
-                    item = constant[owner["item_indices"]]
+                if axes and isinstance(owner, OwnerDraft) and owner.item_indices is not None:
+                    item = constant[owner.item_indices]
                     if item.dims[0] == axes[0]:
                         chunk["item_index"] = item.values[index[axes[0]]]
-                if "pair_indices" in scope and len(shape) == 2:
+                if (
+                    isinstance(scope, MeasurementDraft)
+                    and scope.pair_indices is not None
+                    and len(shape) == 2
+                ):
                     chunk.update(
-                        pair_index=constant[scope["pair_indices"]].values[index[axes[0]]],
+                        pair_index=constant[scope.pair_indices].values[index[axes[0]]],
                         threshold_position=index[axes[-1]],
                     )
-                if "unit_index" in scope and axes and axes[-1] == scope.get("category_dim"):
+                if isinstance(scope, MeasurementDraft) and axes and axes[-1] == scope.category_dim:
                     chunk.update(
                         category_index=index[axes[-1]],
-                        item_index=constant["unit_item"].values[scope["unit_index"]],
+                        item_index=constant["unit_item"].values[scope.unit_index],
                     )
                 for axis in ("trait", "trait_aux", "population_group"):
                     if axis in index and (
-                        axis != "population_group"
-                        or constant.attrs["population"]["recipe"]["groups"]
+                        axis != "population_group" or draft.population.recipe["groups"]
                     ):
                         chunk[f"{axis}_index"] = index[axis]
-            if block["key"] == "population_mean":
+            if block.key == "population_mean":
                 chunk.update(term="Intercept", target_kind="theta", scale="trait")
             if regression := regression_entries.get(binding):
                 reg_index, order, terms, pool_labels = regression
@@ -682,7 +674,7 @@ def finalize_parameters(
                     scale=scale,
                     term="" if residual else terms[term].astype(str),
                 )
-            ordered = block["ordered"]
+            ordered = block.ordered
             width = shape[-1] if ordered else 1
             chunk.update(
                 ordered=ordered,
@@ -694,10 +686,10 @@ def finalize_parameters(
             )
             if ordered:
                 ordered_start += len(values) // width
-            if block["bounds"] is not None:
-                lower, upper = block["bounds"]
+            if block.bounds is not None:
+                lower, upper = block.bounds
                 _, lower_block = bindings[lower]
-                chunk.update(lower_kind=lower_block["kind"], upper_limit=upper)
+                chunk.update(lower_kind=lower_block.kind, upper_limit=upper)
                 dependent_bounds.append(
                     (kind, slice(offset, offset + count), lower_block, positions)
                 )
@@ -716,13 +708,10 @@ def finalize_parameters(
             if shared and count:
                 local_map[active] = local_map[positions[0]]
             entry_maps[binding] = readonly(local_map.reshape(shape))
-            block["entry_index"] = f"binding_{binding}_entry_index"
-            constant[block["entry_index"]] = axes, entry_maps[binding]
-            for key in ("fixed", "fixed_source"):
-                if block.get(key) is not None:
-                    del constant.variables[block[key]]
-                    block[key] = None
-        shape = tuple(members[0][1]["shape"]) if native else (offset,)
+            constant[f"binding_{binding}_entry_index"] = axes, entry_maps[binding]
+            del constant.variables[block.fixed]
+            del constant.variables[block.fixed_source]
+        shape = members[0][1].shape if native else (offset,)
         coordinates[kind] = {} if native else {dims[0]: np.concatenate(ids)}
         columns = {}
         for field in chunks[0]:
@@ -737,60 +726,48 @@ def finalize_parameters(
             constant[f"{kind}_{field}"] = dims, values
     scales = {}
     for scope, block in bindings.values():
-        spec = scope.get("specification")
-        if spec is not None and block["key"] in spec.parameter_scales:
-            scale_key, power = spec.parameter_scales[block["key"]]
-            other = next(b for b in scope["blocks"] if b["key"] == scale_key)
-            scales[block["binding_id"]] = entry_maps[other["binding_id"]]
-            block.update(
-                scale_kind=other["kind"], scale_entry_index=other["entry_index"], scale_power=power
-            )
-            block["noncentered"] = (
-                block["key"] == "statement_effect"
+        spec = None if isinstance(scope, RegressionDraft) else scope.specification
+        if spec is not None and block.key in spec.parameter_scales:
+            scale_key, power = spec.parameter_scales[block.key]
+            other = next(b for b in scope.blocks if b.key == scale_key)
+            scales[block.binding_id] = entry_maps[other.binding_id]
+            block.scale_kind, block.scale_power = other.kind, power
+            block.noncentered = (
+                block.key == "statement_effect"
                 and spec.statement_effect_parameterization == "noncentered"
             )
     # Dependent bounds need the lower parameter's completed local-to-final map.
     for kind, entries, lower, positions in dependent_bounds:
-        lower_entries = entry_maps[lower["binding_id"]].ravel()
+        lower_entries = entry_maps[lower.binding_id].ravel()
         catalogues[kind][2]["lower_entry_index"].ravel()[entries] = lower_entries[positions]
     layouts = {
         kind: _parameter_layout(kind, dims, shape, columns, coordinates[kind])
         for kind, (dims, shape, columns) in catalogues.items()
     }
-    blocks_by_scope = {scope["name"]: [] for scope in parameter_scopes(constant)}
+    blocks_by_scope = {scope.name: [] for scope in draft.scopes}
     for binding, (scope, block) in bindings.items():
         priors = regression_priors.get(binding)
         if priors is None:
-            priors = scope["specification"].priors
-        blocks_by_scope[scope["name"]].append(
+            priors = scope.specification.priors
+        blocks_by_scope[scope.name].append(
             _parameter_block(
                 constant,
                 block,
                 priors,
                 entry_maps[binding],
-                layouts[block["kind"]],
+                layouts[block.kind],
                 scales.get(binding),
             )
         )
-    measurements, chunks = _measurement_layouts(constant, bindings, entry_maps, invariants)
+    measurements, chunks = _measurement_layouts(draft, bindings, entry_maps, invariants)
     chunks.extend(_regression_parameter_uses(regressions, entry_maps))
     uses = _parameter_uses(chunks)
-    # Publish the legacy catalogue and usage names on their existing physical axes.
-    records = []
-    for kind, layout in layouts.items():
-        columns = layout.entry_data.data_vars
-        records.append(
-            dict(
-                kind=kind, dims=list(layout.dims), shape=list(layout.shape), columns=tuple(columns)
-            )
-        )
     if uses.data_vars:
         constant.add_coords(
             {"parameter_use": np.arange(uses.sizes["parameter_use"], dtype=np.int64)}
         )
         for field, value in uses.variables.items():
             constant[f"parameter_use_{field}"] = value
-    constant.attrs["parameters"] = records
     return ParameterCatalogue(
         MappingProxyType(layouts),
         MappingProxyType({scope: tuple(blocks) for scope, blocks in blocks_by_scope.items()}),
@@ -818,6 +795,11 @@ def _owner_key(specification):
     return type(specification).__name__, PriorPreparation.key(options)
 
 
+def _validate_real(value, column):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        raise ValueError(f"{column} must contain real numeric values or missing cells")
+
+
 def _consistent_column(frame, identifier, column):
     """Align optional design declarations, rejecting conflicting shared values."""
     values = {}
@@ -826,8 +808,7 @@ def _consistent_column(frame, identifier, column):
     for label, value in zip(frame[identifier], frame[column], strict=True):
         if pd.isna(value):
             continue
-        if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
-            raise ValueError(f"{column} must contain real numeric values or missing cells")
+        _validate_real(value, column)
         if label in values and values[label] != value:
             raise ValueError(f"{identifier} {label!r}: conflicting {column} declarations")
         values[label] = value
@@ -841,7 +822,7 @@ def _ownership(units, measurements, unit_blocks, block_statements):
     for index, (unit, measurement, block) in enumerate(
         zip(units, measurements, unit_blocks, strict=True)
     ):
-        spec = measurement["specification"]
+        spec = measurement.specification
         key = unit["channel"], _owner_key(spec)
         declaration = key, PriorPreparation.key(spec.priors)
         first = declarations.setdefault(declaration, index)
@@ -857,15 +838,15 @@ def _ownership(units, measurements, unit_blocks, block_statements):
         indices = sorted(group)
         name = f"o{len(owners)}"
         owners.append(
-            dict(
+            OwnerDraft(
                 name=name,
                 channel=units[indices[0]]["channel"],
-                specification=measurements[indices[0]]["specification"],
-                units=indices,
+                specification=measurements[indices[0]].specification,
+                units=tuple(indices),
             )
         )
         for index in indices:
-            measurements[index]["owner"] = name
+            measurements[index].owner = name
     return owners
 
 
@@ -875,7 +856,7 @@ def _layout_statement_features(ds, channels, statement_index):
         if "statement_features" not in channel.tables:
             continue
         features = channel.tables["statement_features"]
-        ds.attrs["statement_features"] = []
+        records: list[StatementFeatureMetadata] = []
         for column in features.columns:
             if column == "statement_id":
                 continue
@@ -898,9 +879,11 @@ def _layout_statement_features(ds, channels, statement_index):
                 values[statement_index[("fc", label)]] = (
                     value.item() if isinstance(value, np.generic) else value
                 )
-            variable = f"statement_feature_{len(ds.attrs['statement_features'])}"
+            variable = f"statement_feature_{len(records)}"
             ds[variable] = "statement", values
-            ds.attrs["statement_features"].append(dict(name=column, variable=variable))
+            records.append(StatementFeatureMetadata(name=column, variable=variable))
+        return records
+    return None
 
 
 def _layout_fc_membership(ds, frame, units, block_index, statement_index, trait_index):
@@ -937,8 +920,7 @@ def _layout_item_traits(ds, rows, items, item_index, statement_index, trait_inde
         sides[item, trait] = getattr(row, "location_side", np.nan)
         value = getattr(row, "fix_loading", np.nan)
         if not pd.isna(value):
-            if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
-                raise ValueError("fix_loading must contain real numeric values or missing cells")
+            _validate_real(value, "fix_loading")
             fixed[item, trait] = value
     ds["item_q"] = ("item", "trait"), q
     ds["item_location_side"] = ("item", "trait"), sides
@@ -987,14 +969,11 @@ def _layout_population(
         dim = f"{kind}_trait"
         ds.add_coords({dim: labels[selected]})
         ds[f"{kind}_index"] = dim, np.flatnonzero(selected).astype(np.int64, copy=False)
-    ds.attrs["population"] = dict(
-        name="population",
+    return PopulationDraft(
         specification=population,
         recipe=recipe,
         theta_parameterization=theta_parameterization,
-        blocks=[],
-    )
-    return alignment
+    ), alignment
 
 
 def prepare_layout(
@@ -1004,11 +983,12 @@ def prepare_layout(
     person_data,
     theta_parameterization: str,
     centered_traits=None,
-) -> tuple[LayoutBuilder, tuple[np.ndarray, pd.Index] | None]:
+) -> tuple[DesignDraft, tuple[np.ndarray, pd.Index] | None]:
     """Lay out normalized entities and return the transient person-table alignment."""
     # Dict insertion order preserves first-seen axes across response channels.
     people, traits, blocks, items, statement_keys = {}, {}, {}, {}, {}
-    units, measurements, unit_ids = [], [], []
+    units: list[UnitMetadata] = []
+    measurements, unit_ids = [], []
     designs = {}
     for channel in channels:
         tables = channel.tables
@@ -1026,13 +1006,14 @@ def prepare_layout(
             unit_ids.append(row.unit_id)
             measurement = f"m{index}"
             labels = row.scale["labels"]
-            scale = dict(
-                row.scale,
+            scale = UnitScaleMetadata(
+                kind=row.scale["kind"],
+                higher_prefers=row.scale["higher_prefers"],
                 categories=list(row.scale["categories"]),
                 labels=None if labels is None else list(labels),
             )
             units.append(
-                dict(
+                UnitMetadata(
                     channel=name,
                     unit_index=index,
                     response_format=row.response_format,
@@ -1043,12 +1024,10 @@ def prepare_layout(
                 )
             )
             measurements.append(
-                dict(
+                MeasurementDraft(
                     name=measurement,
                     unit_index=index,
                     specification=row.model,
-                    blocks=[],
-                    slots=[],
                 )
             )
     people, traits, blocks, items, statement_keys = (
@@ -1070,16 +1049,15 @@ def prepare_layout(
             unit_id=("unit", _labels(unit_ids)),
             unit_channel=("unit", [unit["channel"] for unit in units]),
         ),
-        attrs=dict(units=units, measurements=measurements),
     )
     statement_index = {key: index for index, key in enumerate(statement_keys)}
-    _layout_statement_features(ds, channels, statement_index)
+    features = _layout_statement_features(ds, channels, statement_index)
     trait_index = {label: index for index, label in enumerate(traits)}
     block_index = {label: index for index, label in enumerate(blocks)}
     item_index = {label: index for index, label in enumerate(items)}
     ds["unit_model"] = (
         "unit",
-        np.asarray([type(record["specification"]).__name__ for record in measurements], dtype=str),
+        np.asarray([type(record.specification).__name__ for record in measurements], dtype=str),
     )
     ds["unit_response_format"] = (
         "unit",
@@ -1112,12 +1090,10 @@ def prepare_layout(
         )
     item_rows = designs["items"].itertuples() if "items" in designs else ()
     _layout_item_traits(ds, item_rows, items, item_index, statement_index, trait_index)
-    owners = ds.attrs["owners"] = _ownership(
-        units, measurements, ds["unit_block"].values, membership
-    )
+    owners = _ownership(units, measurements, ds["unit_block"].values, membership)
     for owner in owners:
-        indices = owner["units"]
-        if owner["channel"] == "fc":
+        indices = owner.units
+        if owner.channel == "fc":
             statements = tuple(
                 dict.fromkeys(
                     int(s)
@@ -1131,16 +1107,15 @@ def prepare_layout(
                 [ds["unit_item"].values[index] for index in indices], dtype=np.int64
             )
             statements = tuple(ds["item_statement"].values[item_indices])
-            dim = f"{owner['name']}_item"
+            dim = f"{owner.name}_item"
             ds.add_coords({dim: _labels([items[index] for index in item_indices])})
-            owner["item_indices"] = f"{owner['name']}_item_index"
-            ds[owner["item_indices"]] = dim, item_indices
-        dim = f"{owner['name']}_statement"
+            owner.item_indices = f"{owner.name}_item_index"
+            ds[owner.item_indices] = dim, item_indices
+        dim = f"{owner.name}_statement"
         ds.add_coords({dim: _labels([statement_keys[index][1] for index in statements])})
-        owner["statement_indices"] = f"{owner['name']}_statement_index"
-        ds[owner["statement_indices"]] = dim, np.asarray(statements, dtype=np.int64)
-        owner["blocks"] = []
-    alignment = _layout_population(
+        owner.statement_indices = f"{owner.name}_statement_index"
+        ds[owner.statement_indices] = dim, np.asarray(statements, dtype=np.int64)
+    population_draft, alignment = _layout_population(
         ds,
         people,
         traits,
@@ -1150,48 +1125,9 @@ def prepare_layout(
         centered_traits,
         fc_design=designs.get("fc"),
     )
-    for index, scope in enumerate(parameter_scopes(ds)):
-        scope["parameter_set_index"] = index
-    return ds, alignment
-
-
-def person_key(label):
-    """Encode a normalized respondent ID for the persisted evidence history."""
-    return hashlib.sha256(json.dumps(_semantic_identity_value(label)).encode()).hexdigest()
-
-
-def identity_digest(value):
-    encoded = json.dumps(_semantic_identity_value(value), separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
-
-
-def _semantic_identity_value(value):
-    if isinstance(value, xr.Dataset):
-        return _semantic_identity_value(value.variables)
-    if isinstance(value, xr.Variable):
-        return _semantic_identity_value((value.dims, value.values))
-    if isinstance(value, np.ndarray):
-        if value.dtype.kind in "biuf":
-            dtype = value.dtype.newbyteorder("<")
-            flat = np.asarray(value, dtype=dtype).ravel()
-            return ["array", list(value.shape), dtype.str, hashlib.sha256(flat).hexdigest()]
-        if value.dtype.kind == "U":
-            return ["text", list(value.shape), value.ravel().tolist()]
-        return ["array", list(value.shape), [_semantic_identity_value(v) for v in value.ravel()]]
-    if isinstance(value, np.generic):
-        return _semantic_identity_value(value.item())
-    if isinstance(value, Mapping):
-        entries = [
-            (_semantic_identity_value(key), _semantic_identity_value(item))
-            for key, item in value.items()
-        ]
-        return ["mapping", sorted(entries, key=lambda entry: json.dumps(entry[0], sort_keys=True))]
-    if isinstance(value, (tuple, list)):
-        return ["sequence", [_semantic_identity_value(item) for item in value]]
-    if value is None:
-        return ["none"]
-    if type(value) in {str, int, bool}:
-        return [type(value).__name__, value]
-    if isinstance(value, float):
-        return ["float", value if np.isfinite(value) else str(value)]
-    raise TypeError(f"Unsupported calibration semantic value: {type(value).__name__}")
+    draft = DesignDraft(
+        ds, tuple(owners), tuple(measurements), population_draft, tuple(units), features
+    )
+    for index, scope in enumerate(draft.scopes):
+        scope.parameter_set_index = index
+    return draft, alignment

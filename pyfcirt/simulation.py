@@ -47,13 +47,12 @@ def simulate(
     """
     from pyfcirt.analysis.prediction import jax_key, native_forward
     from pyfcirt.common.validation import validate_seed
-    from pyfcirt.data.prepare import (
-        calibration_values,
+    from pyfcirt.data.generation import (
         prepare_automatic_generation,
         prepare_generated,
         prepare_generation,
-        validate_parameters,
     )
+    from pyfcirt.data.validation import calibration_values, validate_parameters
     from pyfcirt.model import Model
     from pyfcirt.models.assembly import ModelGraph
 
@@ -156,7 +155,8 @@ def simulate(
 def _generation_point(model, source, parameters, draw, selection, *, existing_people):
     """Select and align the supplied point or one actual posterior draw."""
     from pyfcirt.analysis.output import posterior_samples, read_parameter_point
-    from pyfcirt.data.prepare import simulation_parameter_point, validate_parameters
+    from pyfcirt.data.generation import simulation_parameter_point
+    from pyfcirt.data.validation import validate_parameters
 
     point = selected_draw = None
     if source == "posterior":

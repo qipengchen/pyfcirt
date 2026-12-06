@@ -253,19 +253,25 @@ def _block_options(text, line):
         raise ValueError(f"Line {line}: invalid block options: {error}") from error
 
 
-def _direction(head, members, line, signs, sides):
+def _direction(head, members, line, *, signs=None, sides=None):
     directive = head.split()
-    if len(directive) < 2 or directive[0] not in {"sign", "side"}:
+    targets = {"sign": signs, "side": sides}
+    if len(directive) < 2 or (target := targets.get(directive[0])) is None:
         return False
     allowed = {"+": 1, "-": -1, **({"0": 0} if directive[0] == "side" else {})}
     if len(directive) != 2 or directive[1] not in allowed:
         raise ValueError(f"Line {line}: invalid {directive[0]} directive")
-    target = signs if directive[0] == "sign" else sides
     for member in members:
         if member in target:
             raise ValueError(f"Line {line}: duplicate {directive[0]} for {member!r}")
         target[member] = allowed[directive[1]], line
     return True
+
+
+def _validate_direction_targets(kind, values, known, entity):
+    for label, (_, line) in values.items():
+        if label not in known:
+            raise ValueError(f"Line {line}: {kind} refers to unknown {entity} {label!r}")
 
 
 def fc_membership_table(blocks, assignments, keying, *, sides=None):
@@ -302,7 +308,7 @@ def parse_design(text):
             setting = _block_options(separator + tail, number)
             body = members.strip()
         members = _members(body, number)
-        if _direction(head, members, number, signs, sides):
+        if _direction(head, members, number, signs=signs, sides=sides):
             if setting:
                 raise ValueError(f"Line {number}: direction declarations have no block options")
             continue
@@ -326,9 +332,7 @@ def parse_design(text):
     if not assignments or not blocks:
         raise ValueError("Design needs [traits] and [blocks] declarations")
     for kind, values in (("sign", signs), ("side", sides)):
-        for statement, (_, line) in values.items():
-            if statement not in assignments:
-                raise ValueError(f"Line {line}: {kind} refers to unknown statement {statement!r}")
+        _validate_direction_targets(kind, values, assignments, "statement")
     table = fc_membership_table(
         blocks,
         assignments,
@@ -343,9 +347,7 @@ def parse_item_design(text):
     rows, sides, traits = [], {}, set()
     for number, _, head, body in _declarations(text, sections=("traits",)):
         members = _members(body, number)
-        directive = head.split(maxsplit=1)
-        if len(directive) == 2 and directive[0] == "side":
-            _direction(head, members, number, {}, sides)
+        if _direction(head, members, number, sides=sides):
             continue
         names = _labels(head, number)
         if len(names) != 1 or names[0] in traits or names[0] == "*":
@@ -354,9 +356,7 @@ def parse_item_design(text):
         rows.extend(dict(item_id=item, trait=names[0]) for item in members)
     if sides:
         items = {row["item_id"] for row in rows}
-        for item, (_, line) in sides.items():
-            if item not in items:
-                raise ValueError(f"Line {line}: side refers to unknown item {item!r}")
+        _validate_direction_targets("side", sides, items, "item")
         for row in rows:
             row["location_side"] = sides.get(row["item_id"], (None, None))[0]
     return pd.DataFrame(rows, dtype=object)

@@ -9,8 +9,8 @@ from warnings import warn
 import numpy as np
 from scipy.cluster.hierarchy import DisjointSet
 
-from pyfcirt.data.arrays import LayoutBuilder
 from pyfcirt.data.coordinates import block_constraint, freeze_prior_groups
+from pyfcirt.data.drafts import BlockDraft, DesignDraft, SlotDraft
 from pyfcirt.models.priors import (
     PriorPreparation,
     prior_shape,
@@ -23,6 +23,15 @@ from pyfcirt.models.specification import (
     IdentificationWarning,
     prior_orientation,
     resolve_spec,
+)
+
+_ORIENTATION_ROLES = {
+    "positive": "location_positive",
+    "negative": "location_negative",
+    "free": "location_free",
+}
+_ORIENTATION_SIDES = np.array(
+    [_ORIENTATION_ROLES[side] for side in ("negative", "free", "positive")], dtype=object
 )
 
 
@@ -38,14 +47,13 @@ def parameter_block_layout(
     ordered=False,
     regression=False,
     fixed_for_scoring=True,
-    sources=None,
+    sources: str | np.ndarray = "identification",
+    binding_id: int,
     domain="real",
     kind,
     component="measurement",
     summary_default=True,
 ):
-    binding_id = ds.attrs.get("next_binding_id", 0)
-    ds.attrs["next_binding_id"] = binding_id + 1
     shape = tuple(ds.sizes[dim] for dim in dims)
     fixed = np.full(shape, np.nan) if fixed is None else np.asarray(fixed, dtype=float)
     flat = fixed.ravel()
@@ -58,55 +66,62 @@ def parameter_block_layout(
             fixed_dim: np.arange(len(bound), dtype=np.int64),
         }
     )
-    result = dict(
+    result = BlockDraft(
         key=key,
-        dims=list(dims),
-        shape=list(shape),
+        dims=tuple(dims),
+        shape=shape,
         prior_role=role,
         free_flat=f"{prefix}_free_flat",
         fixed_flat=f"{prefix}_fixed_flat",
         fixed=f"{prefix}_fixed_template",
+        fixed_source=f"{prefix}_fixed_source",
         binding_id=binding_id,
         kind=kind,
         component=component,
         summary_default=summary_default,
         fixed_for_scoring=fixed_for_scoring,
-        orientation=None,
-        orientation_strict=None,
         ordered=ordered,
         regression=regression,
         domain=domain,
-        bounds=None,
     )
-    ds[result["free_flat"]] = free_dim, free.astype(np.int64, copy=False)
-    ds[result["fixed_flat"]] = fixed_dim, bound.astype(np.int64, copy=False)
-    ds[result["fixed"]] = dims, fixed
+    ds[result.free_flat] = free_dim, free.astype(np.int64, copy=False)
+    ds[result.fixed_flat] = fixed_dim, bound.astype(np.int64, copy=False)
+    ds[result.fixed] = dims, fixed
     if orientation is not None:
-        result["orientation"] = f"{prefix}_orientation"
-        result["orientation_strict"] = dict(positive=False, negative=False)
-        result["prior_roles"] = dict(
-            positive="location_positive", negative="location_negative", free="location_free"
-        )
+        result.orientation = f"{prefix}_orientation"
+        result.orientation_strict = dict(positive=False, negative=False)
         sides = np.asarray(orientation, dtype=np.int64)
-        ds[result["orientation"]] = dims, sides
-        result["prior_role_index"] = reference = f"binding_{binding_id}_prior_role_index"
-        side_roles = np.array(
-            [result["prior_roles"][side] for side in ("negative", "free", "positive")],
-            dtype=object,
-        )
-        ds[reference] = free_dim, side_roles[np.sign(sides.ravel()[free]) + 1]
-    result["fixed_source"] = f"{prefix}_fixed_source"
-    ds[result["fixed_source"]] = (
+        ds[result.orientation] = dims, sides
+        result.prior_role_index = reference = f"binding_{binding_id}_prior_role_index"
+        ds[reference] = free_dim, _ORIENTATION_SIDES[np.sign(sides.ravel()[free]) + 1]
+    ds[result.fixed_source] = (
         fixed_dim,
-        np.full(len(bound), "identification", dtype="U16")
-        if sources is None
+        np.full(len(bound), sources, dtype="U16")
+        if isinstance(sources, str)
         else np.asarray(sources).ravel()[bound],
     )
     return result
 
 
-def _declared_layouts(ds, name, declarations, axes, overrides=None, *, reference_group=None):
+def _design_fixed(declaration, shape, reference_group):
+    fixed = np.full(shape, declaration.fixed)
+    match declaration.reference:
+        case "first":
+            fixed.flat[0] = declaration.reference_value
+        case "diagonal":
+            diagonal = np.arange(shape[-1])
+            fixed[..., diagonal, diagonal] = declaration.reference_value
+        case "group":
+            fixed[reference_group] = declaration.reference_value
+        case "group_diagonal":
+            diagonal = np.arange(shape[-1])
+            fixed[reference_group, diagonal, diagonal] = declaration.reference_value
+    return fixed
+
+
+def _declared_layouts(draft, name, declarations, axes, overrides=None, *, reference_group=None):
     """Resolve model-owned construction facts onto the actual prepared coordinates."""
+    ds = draft.arrays
     layouts = []
     for declaration in declarations:
         dims = tuple(axes.get(axis, axis) for axis in declaration.axes)
@@ -120,42 +135,35 @@ def _declared_layouts(ds, name, declarations, axes, overrides=None, *, reference
             summary_default=declaration.summary_default,
         )
         if not np.isnan(declaration.fixed) or declaration.reference is not None:
-            fixed = np.full(tuple(ds.sizes[dim] for dim in dims), declaration.fixed)
-            if declaration.reference == "first":
-                fixed.flat[0] = declaration.reference_value
-            elif declaration.reference == "diagonal":
-                diagonal = np.arange(fixed.shape[-1])
-                fixed[..., diagonal, diagonal] = declaration.reference_value
-            elif declaration.reference == "group":
-                fixed[reference_group] = declaration.reference_value
-            elif declaration.reference == "group_diagonal":
-                diagonal = np.arange(fixed.shape[-1])
-                fixed[reference_group, diagonal, diagonal] = declaration.reference_value
-            options["fixed"] = fixed
-            options["sources"] = np.full(fixed.shape, declaration.fixed_source, dtype="U16")
+            options["fixed"] = _design_fixed(
+                declaration, tuple(ds.sizes[dim] for dim in dims), reference_group
+            )
+            options["sources"] = declaration.fixed_source
         options.update((overrides or {}).get(declaration.key, {}))
         role = options.pop(
             "role", None if declaration.derived else declaration.role or declaration.key
         )
-        layout = parameter_block_layout(ds, name, declaration.key, dims, role, **options)
+        layout = parameter_block_layout(
+            ds, name, declaration.key, dims, role, binding_id=draft.allocate_binding(), **options
+        )
         if declaration.person_link is not None:
-            layout["person_link"] = declaration.person_link
+            layout.person_link = declaration.person_link
         if declaration.shared:
-            layout["shared"] = True
+            layout.shared = True
         layouts.append(layout)
-    nodes = {layout["key"]: layout["binding_id"] for layout in layouts}
+    nodes = {layout.key: layout.binding_id for layout in layouts}
     for declaration, layout in zip(declarations, layouts, strict=True):
         if declaration.bounds is not None:
             lower, upper = declaration.bounds
-            layout["bounds"] = (nodes[lower], upper)
+            layout.bounds = (nodes[lower], upper)
     return layouts
 
 
 def freeze_prior_shapes(ds, layout, priors, *, only_roles=None):
     """Validate free-block shapes and retain their native templates before construction."""
-    shapes = {} if only_roles is None else dict(layout["prior_shapes"])
+    shapes = {} if only_roles is None else dict(layout.prior_shapes)
     records = {}
-    layout_shape = tuple(layout["shape"])
+    layout_shape = tuple(layout.shape)
     for role, positions in freeze_prior_groups(ds, layout).items():
         if only_roles is not None and role not in only_roles:
             continue
@@ -164,19 +172,19 @@ def freeze_prior_shapes(ds, layout, priors, *, only_roles=None):
         prior = priors[role]
         batch, event = prior_shape(prior)
         count = len(positions)
-        if layout["domain"] == "correlation":
+        if layout.domain == "correlation":
             shape = layout_shape
-        elif layout.get("shared"):
+        elif layout.shared:
             shape = ()
-        elif layout["ordered"]:
+        elif layout.ordered:
             if event:
                 raise ValueError(
-                    f"{layout['binding_id']}: a joint ordered prior needs a user-owned pm.Model; "
+                    f"{layout.binding_id}: a joint ordered prior needs a user-owned pm.Model; "
                     "the iid permutation factor does not normalize a joint event"
                 )
             threshold_count = layout_shape[-1]
             shape = (count // threshold_count,)
-        elif layout.get("joint_per_pool"):
+        elif layout.joint_per_pool:
             width = layout_shape[-1]
             if event != (width,) or count % width:
                 raise ValueError(f"{role}: a joint DIF prior must cover each full coefficient pool")
@@ -184,7 +192,7 @@ def freeze_prior_shapes(ds, layout, priors, *, only_roles=None):
         elif event:
             if int(np.prod(event)) != count:
                 raise ValueError(
-                    f"{layout['binding_id']} {role}: replace the whole joint free block; "
+                    f"{layout.binding_id} {role}: replace the whole joint free block; "
                     "fixed entries or partial event components cannot be discarded"
                 )
             shape = event
@@ -192,29 +200,29 @@ def freeze_prior_shapes(ds, layout, priors, *, only_roles=None):
             shape = layout_shape
         else:
             shape = (count,)
-        validate_prior(prior, shape=shape, role=str(role), domain=layout["domain"])
+        validate_prior(prior, shape=shape, role=str(role), domain=layout.domain)
         records[str(role)] = prior
         strict = prior_orientation(prior, role=str(role))
         if role in {"response_precision", "block_effect_scale"}:
             require_proper(prior, role=str(role))
         shapes[str(role)] = list(shape)
-        if layout.get("orientation") is not None and role in {
+        if layout.orientation is not None and role in {
             "location_positive",
             "location_negative",
         }:
-            layout["orientation_strict"][str(role).removeprefix("location_")] = strict
-    layout["prior_shapes"] = shapes
+            layout.orientation_strict[str(role).removeprefix("location_")] = strict
+    layout.prior_shapes = shapes
     return records
 
 
 def check_asymptote_priors(layouts, priors):
     """Reject native prior pairs that can leave an empty conditional interval."""
-    roles = {layout["binding_id"]: layout["prior_role"] for layout in layouts}
+    roles = {layout.binding_id: layout.prior_role for layout in layouts}
     for layout in layouts:
-        if layout["bounds"] is None or layout["prior_role"] not in priors:
+        if layout.bounds is None or layout.prior_role not in priors:
             continue
-        lower, _ = layout["bounds"]
-        lower_role, upper_role = roles[lower], layout["prior_role"]
+        lower, _ = layout.bounds
+        lower_role, upper_role = roles[lower], layout.prior_role
         upper_prior = priors[upper_role]
         if upper_prior.owner.op.ndim_supp:
             raise ValueError(f"A joint {upper_role} law requires a user-owned pm.Model")
@@ -274,29 +282,32 @@ def _merge_anchors(labels, declared, specs):
 
 
 def _slot(layout, positions, axis=None):
-    return dict(
-        binding_id=layout["binding_id"],
-        key=layout["key"],
-        kind=layout["kind"],
+    return SlotDraft(
+        binding_id=layout.binding_id,
+        key=layout.key,
         positions=positions,
         axis=axis,
     )
 
 
-def _fc_owner(ds, owner, measurements):
-    name = owner["name"]
-    indices = ds[owner["statement_indices"]].values
+def _fc_owner(draft, owner):
+    ds, measurements = draft.arrays, draft.measurements
+    name = owner.name
+    indices = ds[owner.statement_indices].values
     labels = ds["statement_label"].values[indices]
     local = {int(index): position for position, index in enumerate(indices)}
-    unit_indices = owner["units"]
-    specs = [measurements[index]["specification"] for index in unit_indices]
+    unit_indices = owner.units
+    specs = [measurements[index].specification for index in unit_indices]
     model = type(specs[0]).__name__
     loading_policy = specs[0].loading_identification
     declarations = {p.key: p for p in specs[0].parameter_declarations() if p.scope == "owner"}
     overrides = {}
     dim = f"{name}_statement"
-    units = [ds.attrs["units"][index] for index in unit_indices]
-    membership, block_indices = ds["fc_statement"].values, ds["unit_block"].values[unit_indices]
+    units = [draft.units[index] for index in unit_indices]
+    membership, block_indices = (
+        ds["fc_statement"].values,
+        ds["unit_block"].values.take(unit_indices),
+    )
     rows = [
         np.fromiter(
             map(local.__getitem__, membership[block, : unit["size"]]),
@@ -310,7 +321,7 @@ def _fc_owner(ds, owner, measurements):
     for index, component in enumerate(components):
         component_index[component] = index
     ds[f"{name}_component"] = dim, component_index
-    owner["component"] = f"{name}_component"
+    owner.component = f"{name}_component"
     loading = ds["statement_fix_loading"].values[indices].copy()
     loading_sources = np.where(np.isnan(loading), "", "design").astype("U16")
     if np.any(~np.isnan(loading) & (~np.isfinite(loading) | (loading < 0))):
@@ -402,9 +413,9 @@ def _fc_owner(ds, owner, measurements):
         if not np.isin(sides, (-1, 0, 1)).all():
             raise ValueError(f"{model} requires location_side -1, 0 or +1 for every statement")
         overrides["location"] = dict(orientation=sides)
-    layouts = _declared_layouts(ds, name, declarations.values(), {"statement": dim}, overrides)
+    layouts = _declared_layouts(draft, name, declarations.values(), {"statement": dim}, overrides)
     if offset in declarations and graded_role is not None and ranking_rows:
-        layout = next(layout for layout in layouts if layout["key"] == offset)
+        layout = next(layout for layout in layouts if layout.key == offset)
         graded_rows = [
             row
             for unit, row in zip(units, rows, strict=True)
@@ -413,28 +424,29 @@ def _fc_owner(ds, owner, measurements):
         if graded_rows:
             ranking = {int(index) for row in ranking_rows for index in row}
             graded = {int(index) for row in graded_rows for index in row}
-            free = ds[layout["free_flat"]].values
+            free = ds[layout.free_flat].values
             roles = np.array([role if index in ranking else graded_role for index in free])
             reference = f"{name}_intercept_prior_role_index"
-            ds[reference] = ds[layout["free_flat"]].dims, roles
-            layout["prior_role_index"] = reference
+            ds[reference] = ds[layout.free_flat].dims, roles
+            layout.prior_role_index = reference
             if any(index in ranking & graded for index in free):
-                owner["_overlap_roles"] = (role, graded_role)
-    owner["blocks"] = layouts
+                owner.overlap_roles = (role, graded_role)
+    owner.blocks = layouts
     for index, row in zip(unit_indices, rows, strict=True):
         measurement = measurements[index]
-        position_dim = f"{measurement['name']}_position"
+        position_dim = f"{measurement.name}_position"
         ds.add_coords({position_dim: np.arange(len(row), dtype=np.int64)})
-        reference = f"{measurement['name']}_statement_positions"
+        reference = f"{measurement.name}_statement_positions"
         ds[reference] = position_dim, row
-        measurement["slots"] = [_slot(layout, reference, "position") for layout in layouts]
+        measurement.slots = [_slot(layout, reference, "position") for layout in layouts]
 
 
-def _item_owner(ds, owner, measurements):
-    name = owner["name"]
-    indices = ds[owner["item_indices"]].values
+def _item_owner(draft, owner):
+    ds, measurements = draft.arrays, draft.measurements
+    name = owner.name
+    indices = ds[owner.item_indices].values
     dim = f"{name}_item"
-    spec = owner["specification"]
+    spec = owner.specification
     declarations = tuple(p for p in spec.parameter_declarations() if p.scope == "owner")
     q = ds["item_q"].values[indices]
     loading = ds["item_fix_loading"].values[indices].copy()
@@ -464,11 +476,11 @@ def _item_owner(ds, owner, measurements):
             orientation=sides,
             sources=np.where(q, "", "inactive"),
         )
-    layouts = _declared_layouts(ds, name, declarations, {"item": dim}, overrides)
-    owner["blocks"] = layouts
-    for item, index in enumerate(owner["units"]):
+    layouts = _declared_layouts(draft, name, declarations, {"item": dim}, overrides)
+    owner.blocks = layouts
+    for item, index in enumerate(owner.units):
         measurement = measurements[index]
-        prefix = measurement["name"]
+        prefix = measurement.name
         scalar = f"{prefix}_item_positions"
         matrix = f"{prefix}_item_trait_positions"
         ds[scalar] = (), np.int64(item)
@@ -476,20 +488,21 @@ def _item_owner(ds, owner, measurements):
             "trait",
             item * ds.sizes["trait"] + np.arange(ds.sizes["trait"], dtype=np.int64),
         )
-        measurement["slots"] = [
+        measurement.slots = [
             _slot(layout, matrix, "trait_position")
-            if len(layout["dims"]) == 2
+            if len(layout.dims) == 2
             else _slot(layout, scalar)
             for layout in layouts
         ]
 
 
-def _measurement(ds, measurement, pair_rows):
-    name = measurement["name"]
-    index = measurement["unit_index"]
-    unit = ds.attrs["units"][index]
+def _measurement(draft, measurement, pair_rows):
+    ds = draft.arrays
+    name = measurement.name
+    index = measurement.unit_index
+    unit = draft.units[index]
     scale = unit["scale"]
-    spec = measurement["specification"]
+    spec = measurement.specification
     declarations = tuple(
         p for p in spec.parameter_declarations(block_size=unit["size"]) if p.scope == "measurement"
     )
@@ -510,72 +523,74 @@ def _measurement(ds, measurement, pair_rows):
         pair_rows.extend(
             zip(repeat(index, n_pairs), first, second, members[first], members[second], strict=True)
         )
-        measurement["pair_indices"] = f"{name}_pair_index"
-        ds[measurement["pair_indices"]] = (
+        measurement.pair_indices = f"{name}_pair_index"
+        ds[measurement.pair_indices] = (
             pair_dim,
             np.arange(offset, offset + n_pairs, dtype=np.int64),
         )
         axes.update(pair=pair_dim, threshold=threshold_dim)
     if any("category" in p.axes for p in declarations):
-        axes["category"] = measurement["category_dim"] = f"{name}_category"
+        axes["category"] = measurement.category_dim = f"{name}_category"
         ds.add_coords({axes["category"]: np.asarray(scale["categories"], dtype=object)})
-    layouts = _declared_layouts(ds, name, declarations, axes)
-    measurement["blocks"] = layouts
+    layouts = _declared_layouts(draft, name, declarations, axes)
+    measurement.blocks = layouts
     for declaration, layout in zip(declarations, layouts, strict=True):
-        positions = f"{name}_{layout['key']}_positions"
-        dims, shape = tuple(layout["dims"]), tuple(layout["shape"])
+        positions = f"{name}_{layout.key}_positions"
+        dims, shape = tuple(layout.dims), tuple(layout.shape)
         ds[positions] = dims, np.arange(np.prod(shape, dtype=int), dtype=np.int64).reshape(shape)
         axis = declaration.axes[-1] if dims else None
-        measurement["slots"].append(_slot(layout, positions, axis))
+        measurement.slots.append(_slot(layout, positions, axis))
 
 
 def _roles(ds, layouts):
     return frozenset(role for layout in layouts for role in freeze_prior_groups(ds, layout))
 
 
-def _population(ds):
-    record = ds.attrs["population"]
-    spec, recipe = record["specification"], record["recipe"]
+def _population(draft):
+    ds = draft.arrays
+    record = draft.population
+    spec, recipe = record.specification, record.recipe
     reference = recipe["groups"].index(recipe["reference_group"]) if recipe["groups"] else 0
     layouts = _declared_layouts(
-        ds,
+        draft,
         "population",
         spec.parameter_declarations(grouped=bool(recipe["groups"])),
         {},
         reference_group=reference,
     )
-    record["blocks"] = layouts
+    record.blocks = layouts
     resolved = resolve_spec(spec, active_roles=_roles(ds, layouts), n=ds.sizes["trait"])
-    record["specification"] = resolved
+    record.specification = resolved
     for layout in layouts:
         freeze_prior_shapes(ds, layout, resolved.priors)
 
 
-def check_population_directions(ds):
+def check_population_directions(draft):
     """Reject exact axis/pair mean directions invisible to every measurement law."""
-    recipe = ds.attrs["population"]["recipe"]
+    ds = draft.arrays
+    recipe = draft.population.recipe
     if recipe["regression"] is None and len(recipe["groups"]) <= 1:
         return
     size = ds.sizes["trait"]
     touched = np.zeros(size, dtype=bool)
     common_loadings, anchored = [], []
-    for owner in ds.attrs["owners"]:
-        if owner["channel"] == "items":
-            q = ds["item_q"].values[ds[owner["item_indices"]].values]
-            layout = next(block for block in owner["blocks"] if block["key"] == "loading_magnitude")
-            if layout.get("shared"):
+    for owner in draft.owners:
+        if owner.channel == "items":
+            q = ds["item_q"].values[ds[owner.item_indices].values]
+            layout = next(block for block in owner.blocks if block.key == "loading_magnitude")
+            if layout.shared:
                 common_loadings.append(q.astype(np.int64))
             else:
                 touched |= q.any(axis=0)
             continue
-        indices = ds[owner["statement_indices"]].values
+        indices = ds[owner.statement_indices].values
         traits = ds["statement_trait"].values[indices]
-        layout = next(block for block in owner["blocks"] if block["key"] == "loading_magnitude")
-        if owner["specification"].loading_identification in {"automatic", "required"} and not len(
-            ds[layout["free_flat"]]
+        layout = next(block for block in owner.blocks if block.key == "loading_magnitude")
+        if owner.specification.loading_identification in {"automatic", "required"} and not len(
+            ds[layout.free_flat]
         ):
             # A common shift within a connected component cancels in every block.
-            groups = ds[owner["component"]].values
+            groups = ds[owner.component].values
             _, first = np.unique(groups, return_index=True)
             weights = block_constraint(ds, layout) * ds["statement_keying"].values[indices]
             anchored.append((weights, traits, first[groups]))
@@ -607,48 +622,48 @@ def check_population_directions(ds):
 def _resolve_measurement_priors(ds, owners, measurements):
     """Resolve priors from active roles, then check sharing and each concrete shape."""
     scopes = (*owners, *measurements)
-    active_roles = {scope["name"]: _roles(ds, scope["blocks"]) for scope in scopes}
+    active_roles = {scope.name: _roles(ds, scope.blocks) for scope in scopes}
     requests, owner_roles, declaration_keys = {}, {}, {}
     for owner in owners:
-        overlap_roles = owner.pop("_overlap_roles", ())
-        shared_roles = active_roles[owner["name"]] | frozenset(overlap_roles)
-        owner_roles[owner["name"]] = overlap_roles, shared_roles
-        for index in owner["units"]:
+        overlap_roles = owner.overlap_roles
+        shared_roles = active_roles[owner.name] | frozenset(overlap_roles)
+        owner_roles[owner.name] = overlap_roles, shared_roles
+        for index in owner.units:
             measurement = measurements[index]
-            spec = measurement["specification"]
+            spec = measurement.specification
             key = (
                 type(spec),
                 PriorPreparation.key(tuple(getattr(spec, f.name) for f in fields(spec))),
             )
             declaration_keys[index] = key
             _, roles = requests.setdefault(key, (spec, set()))
-            roles.update(shared_roles | active_roles[measurement["name"]])
+            roles.update(shared_roles | active_roles[measurement.name])
     resolved_specs = {
         key: resolve_spec(spec, active_roles=frozenset(roles))
         for key, (spec, roles) in requests.items()
     }
     for owner in owners:
-        overlap_roles, shared_roles = owner_roles[owner["name"]]
-        resolved = [resolved_specs[declaration_keys[index]] for index in owner["units"]]
-        for index, spec in zip(owner["units"], resolved, strict=True):
-            measurements[index]["specification"] = spec
+        overlap_roles, shared_roles = owner_roles[owner.name]
+        resolved = [resolved_specs[declaration_keys[index]] for index in owner.units]
+        for index, spec in zip(owner.units, resolved, strict=True):
+            measurements[index].specification = spec
         for role in shared_roles:
             first = resolved[0].priors[role]
             if any(not same_prior(spec.priors[role], first) for spec in resolved[1:]):
-                raise ValueError(f"Shared owner {owner['name']} has incompatible {role} priors")
+                raise ValueError(f"Shared owner {owner.name} has incompatible {role} priors")
         if overlap_roles and not same_prior(
             resolved[0].priors[overlap_roles[0]], resolved[0].priors[overlap_roles[1]]
         ):
             raise ValueError("Shared ranking/graded statements require matching intercept priors")
-        owner["specification"] = resolved[0]
-        for layout in owner["blocks"]:
-            if layout["orientation"] is not None:
-                sides = ds[layout["orientation"]].values
-                if owner["channel"] == "fc":
-                    traits = ds["statement_trait"].values[ds[owner["statement_indices"]].values]
+        owner.specification = resolved[0]
+        for layout in owner.blocks:
+            if layout.orientation is not None:
+                sides = ds[layout.orientation].values
+                if owner.channel == "fc":
+                    traits = ds["statement_trait"].values[ds[owner.statement_indices].values]
                     missing = set(traits) - set(traits[sides != 0])
                 else:
-                    q = ds["item_q"].values[ds[owner["item_indices"]].values]
+                    q = ds["item_q"].values[ds[owner.item_indices].values]
                     missing = set(np.flatnonzero(q.any(axis=0))) - set(np.nonzero(sides)[1])
                 if missing:
                     warn(
@@ -658,30 +673,30 @@ def _resolve_measurement_priors(ds, owners, measurements):
                         stacklevel=3,
                     )
     for scope in scopes:
-        resolved = scope["specification"]
-        roles = active_roles[scope["name"]]
+        resolved = scope.specification
+        roles = active_roles[scope.name]
         if roles != resolved.priors.keys():
-            scope["specification"] = replace(
+            scope.specification = replace(
                 resolved,
                 priors={role: prior for role, prior in resolved.priors.items() if role in roles},
             )
-        for layout in scope["blocks"]:
+        for layout in scope.blocks:
             freeze_prior_shapes(ds, layout, resolved.priors)
-        check_asymptote_priors(scope["blocks"], resolved.priors)
+        check_asymptote_priors(scope.blocks, resolved.priors)
 
 
-def freeze_layout(constant_data: LayoutBuilder) -> LayoutBuilder:
+def freeze_layout(draft: DesignDraft) -> None:
     """Select identification once and retain native declarations and index arrays."""
-    ds = constant_data
-    owners, measurements = ds.attrs["owners"], ds.attrs["measurements"]
+    ds = draft.arrays
+    owners, measurements = draft.owners, draft.measurements
     for owner in owners:
-        if owner["channel"] == "fc":
-            _fc_owner(ds, owner, measurements)
+        if owner.channel == "fc":
+            _fc_owner(draft, owner)
         else:
-            _item_owner(ds, owner, measurements)
+            _item_owner(draft, owner)
     pair_rows = []
     for measurement in measurements:
-        _measurement(ds, measurement, pair_rows)
+        _measurement(draft, measurement, pair_rows)
     pairs = np.asarray(pair_rows, dtype=np.int64).reshape(-1, 5)
     ds.add_coords({"pair": np.arange(len(pairs), dtype=np.int64)})
     ds["pair_positions"] = ("pair", "pair_member"), pairs[:, 1:3]
@@ -689,9 +704,5 @@ def freeze_layout(constant_data: LayoutBuilder) -> LayoutBuilder:
     ds["pair_statement_1"] = "pair", pairs[:, 3]
     ds["pair_statement_2"] = "pair", pairs[:, 4]
     _resolve_measurement_priors(ds, owners, measurements)
-    _population(ds)
-    for owner in owners:
-        del owner["units"]
-    check_population_directions(ds)
-    ds.attrs["next_regression_id"] = 0
-    return ds
+    _population(draft)
+    check_population_directions(draft)

@@ -13,7 +13,13 @@ import xarray as xr
 
 from pyfcirt.common.validation import fixed_values_match, has_labelled_axes, identifiers
 from pyfcirt.data.coordinates import select_units
-from pyfcirt.data.prepare import align_ability, align_point_axes, validate_parameter_support
+from pyfcirt.data.prepare import PreparedInputs
+from pyfcirt.data.validation import (
+    _require_finite_real,
+    align_ability,
+    align_point_axes,
+    validate_parameter_support,
+)
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -369,8 +375,7 @@ def read_parameter_point(
                 value = value.mean(sample_dims, skipna=False)
                 if fixed_entries:
                     value = value.where(np.isnan(layout.fixed), layout.fixed.astype(value.dtype))
-            if not np.isfinite(value.values).all():
-                raise ValueError(f"{name}: final values must be finite real numbers")
+            _require_finite_real(value, f"{name}: final values must be finite real numbers")
             result[name] = value
 
     result = {name: result[name] for name in layouts}
@@ -406,10 +411,12 @@ def validate_attached_samples(prepared, idata, *, fixed=None):
         if canonical and value.dims != ("chain", "draw", *dimensions[name]):
             raise ValueError(f"{name}: sample dimensions differ from the current model")
         kind = value.dtype.kind
-        numeric = "iuf" if canonical else "biufc"
-        if kind not in numeric or (kind in "fc" and not np.isfinite(value.data).all()):
-            expected = "real" if canonical else "numeric"
-            raise ValueError(f"{name}: posterior draws must contain only finite {expected} values")
+        if canonical:
+            _require_finite_real(
+                value, f"{name}: posterior draws must contain only finite real values"
+            )
+        elif kind not in "biufc" or (kind in "fc" and not np.isfinite(value.data).all()):
+            raise ValueError(f"{name}: posterior draws must contain only finite numeric values")
     posterior = prepare_output(prepared, posterior, "posterior", attached=True)
     for name in posterior.data_vars.keys() & layouts.keys():
         layout = layouts[name]
@@ -554,3 +561,13 @@ def finalize_samples(
         posterior_batch_verified=True,
         variable_attrs=variable_attrs,
     )
+
+
+def resolve_prepared_inputs(data: Model | PreparedInputs) -> PreparedInputs:
+    """Resolve prepared data from a model or an already prepared input."""
+    from pyfcirt.model import Model
+
+    prepared = data.prepared if isinstance(data, Model) else data
+    if not isinstance(prepared, PreparedInputs):
+        raise TypeError("Supply a Model or PreparedInputs; use native ArviZ for bare traces")
+    return prepared

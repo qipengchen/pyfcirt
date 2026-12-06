@@ -10,11 +10,8 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.data.encoding import generated_rows
-from pyfcirt.data.prepare import (
-    prepare_generated,
-    prepare_generation,
-    validate_parameters,
-)
+from pyfcirt.data.generation import prepare_generated, prepare_generation
+from pyfcirt.data.validation import validate_parameters
 from tests.data.test_schema import fixed_tirt_design, graded_input, pair_input
 from tests.helpers import (
     generated_pair_frame,
@@ -319,22 +316,22 @@ def test_presentation_fields_are_independent_of_frozen_measurement_identity():
     assert prepared.scoring_batch_identity == original.scoring_batch_identity
 
 
-def test_runtime_does_not_read_parameter_or_batch_projection_records():
+def test_runtime_publishes_typed_parameters_and_batches_without_projection_records():
     model = mixed_model()
     features = pd.DataFrame({"person_id": [1, 2], "age": [20, 30]})
     model.add_regressions("theta ~ age", person_data=features)
     prepared = model.prepared
     tree = prepared.data.copy(deep=False)
-    for name in (
+    assert not tree["constant_data"].attrs.keys() & {
         "parameters",
         "owners",
         "measurements",
         "population",
         "regression_scopes",
-        "marginal_correlation",
         "batches",
-    ):
-        del tree["constant_data"].attrs[name]
+        "next_binding_id",
+        "next_regression_id",
+    }
     runtime = fc.PreparedInputs(tree)
     assert runtime.parameter_layouts is prepared.parameter_layouts
     assert runtime.population is prepared.population
@@ -516,11 +513,11 @@ def test_complete_mixed_schedule_roundtrip_preserves_frozen_design(reference):
     assert state.data["observed_data"].data_vars.keys() >= {"response_status"}
     values = xr.Dataset(
         {
-            b["response_name"]: (
-                b["obs_dim"],
-                np.zeros(state.data["constant_data"].sizes[b["obs_dim"]], dtype=int),
+            b.response_name: (
+                b.obs_dim,
+                np.zeros(state.data["constant_data"].sizes[b.obs_dim], dtype=int),
             )
-            for b in state.data["constant_data"].attrs["batches"]
+            for b in state.batches
         }
     )
     result = prepare_generated(state, values)
@@ -541,9 +538,11 @@ def test_complete_mixed_schedule_roundtrip_preserves_frozen_design(reference):
         )
     assert "parameters" not in result.data
     xr.testing.assert_identical(model.idata, before)
-    item = next(b for b in state.constant_data.attrs["batches"] if b["channel"] == "items")
+    item = next(
+        b for b in state.batches if state.constant_data.unit_channel.values[b.unit_index] == "items"
+    )
     with pytest.raises(ValueError, match="Generated values are missing"):
-        prepare_generated(state, values.drop_vars(item["response_name"]))
+        prepare_generated(state, values.drop_vars(item.response_name))
 
 
 @pytest.mark.parametrize("regression", [False, True])
@@ -563,7 +562,7 @@ def test_generation_schedule_detaches_borrowed_state(regression, same_people):
         else None
     )
     schedule = fc.generation_schedule(model, people, person_data=person_data)
-    recipe = constant.attrs["population"]["recipe"]
+    recipe = model.prepared.population.recipe
     assert schedule.attrs["population_recipe"] is not recipe
     assert schedule.attrs["population_recipe"]["groups"] is not recipe["groups"]
     for name in ("unit", "unit_id", "unit_channel", "theta_predictor", "person_group"):
@@ -623,12 +622,12 @@ def test_mixed_native_and_comparison_schedules_preserve_full_event_support():
     constant = state.data["constant_data"]
     expected_support = {"rank": 6, "pick": 3, "mole": 12, "pair": 2}
     values = {}
-    for batch in constant.attrs["batches"]:
-        unit = constant.unit_id.values[batch["unit_index"]]
-        assert len(batch["events"]["labels"]) == expected_support[unit]
+    for batch in state.batches:
+        unit = constant.unit_id.values[batch.unit_index]
+        assert len(batch.events.labels) == expected_support[unit]
         if unit != "pair":
-            assert "pairs" not in batch["events"]
-        values[batch["response_name"]] = (batch["obs_dim"], np.zeros(2, dtype=int))
+            assert batch.projected_pairs is None
+        values[batch.response_name] = (batch.obs_dim, np.zeros(2, dtype=int))
     decoded = generated_pair_frame(state, xr.Dataset(values)).rename(
         columns={"unit_id": "block_id"}
     )
@@ -1403,7 +1402,7 @@ def test_comparison_generation_schedules_keep_all_pairs_and_fresh_person_layouts
     np.testing.assert_array_equal(schedule.schedule_statement_2, [1, 2, 2, 1, 2, 2])
     state = prepare_generation(model.prepared, schedule)
     assert state.data["constant_data"].sizes["obs"] == 6
-    assert len(state.data["constant_data"].attrs["batches"]) == 1
+    assert len(state.batches) == 1
     if isinstance(source.model, fc.GTUM):
         (effect,) = state.blocks_by_kind["person_block_effect"]
         assert effect.free_flat.size == 2
@@ -1449,14 +1448,14 @@ def test_generated_response_values_must_match_frozen_event_arrays(reference, pro
     state = reference[0].prepared
     values = xr.Dataset(
         {
-            batch["response_name"]: (
-                batch["obs_dim"],
-                np.zeros(state.data["constant_data"].sizes[batch["obs_dim"]], dtype=int),
+            batch.response_name: (
+                batch.obs_dim,
+                np.zeros(state.data["constant_data"].sizes[batch.obs_dim], dtype=int),
             )
-            for batch in state.data["constant_data"].attrs["batches"]
+            for batch in state.batches
         }
     )
-    first = state.data["constant_data"].attrs["batches"][0]["response_name"]
+    first = state.batches[0].response_name
     if problem == "missing":
         values = values.drop_vars(first)
     elif problem == "extra_dimension":
@@ -1528,9 +1527,9 @@ def test_generated_rows_keep_canonical_values_and_original_pair_direction(contin
     state = fc.PreparedInputs.from_inputs(
         replace(source, responses=fc.ResponseTable(table, format="comparison_long"))
     )
-    batch = state.data["constant_data"].attrs["batches"][0]
+    batch = state.batches[0]
     raw = [0.25] if continuous else [0]
-    values = xr.Dataset({batch["response_name"]: (batch["obs_dim"], raw)})
+    values = xr.Dataset({batch.response_name: (batch.obs_dim, raw)})
     _, rows = generated_rows(state, values)
     assert rows.native_response.tolist() == [direct]
     assert rows.response.tolist() == (raw if direct else ["low"])
@@ -1548,7 +1547,7 @@ def test_generated_rows_keep_canonical_values_and_original_pair_direction(contin
             with pytest.raises(ValueError, match="outside"):
                 generated_rows(
                     state,
-                    xr.Dataset({batch["response_name"]: (batch["obs_dim"], raw)}),
+                    xr.Dataset({batch.response_name: (batch.obs_dim, raw)}),
                 )
 
 
@@ -1631,10 +1630,7 @@ def test_shared_statements_keep_each_blocks_presentation_order():
     observed = state.observed_data
     assert observed.response_statement_1.values.tolist() == [0, 1]
     assert observed.response_source_statement_1.values.tolist() == [0, 0]
-    values = {
-        batch["response_name"]: observed[batch["response_name"]]
-        for batch in state.constant_data.attrs["batches"]
-    }
+    values = {batch.response_name: observed[batch.response_name] for batch in state.batches}
     decoded = generated_pair_frame(state, xr.Dataset(values))
     assert decoded[["statement_1", "statement_2", "response"]].values.tolist() == [
         ["a", "b", 1],
@@ -1667,9 +1663,9 @@ def test_partial_comparison_schedule_retains_only_its_actual_edge():
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
     existing = model.prepared
-    batch = model.prepared.data["constant_data"].attrs["batches"][0]
+    batch = model.prepared.batches[0]
     decoded = generated_pair_frame(
-        existing, xr.Dataset({batch["response_name"]: (batch["obs_dim"], [1])})
+        existing, xr.Dataset({batch.response_name: (batch.obs_dim, [1])})
     )
     assert list(
         decoded[["statement_1", "statement_2", "response"]].itertuples(index=False, name=None)
@@ -1679,11 +1675,9 @@ def test_partial_comparison_schedule_retains_only_its_actual_edge():
     schedule.schedule_statement_1.values[0] = 2
     schedule.schedule_statement_2.values[0] = 0
     state = prepare_generation(model.prepared, schedule)
-    batch = state.data["constant_data"].attrs["batches"][0]
-    assert len(batch["events"]["labels"]) == 2
-    answers = generated_pair_frame(
-        state, xr.Dataset({batch["response_name"]: (batch["obs_dim"], [0])})
-    )
+    batch = state.batches[0]
+    assert len(batch.events.labels) == 2
+    answers = generated_pair_frame(state, xr.Dataset({batch.response_name: (batch.obs_dim, [0])}))
     assert list(
         answers[["statement_1", "statement_2", "response"]].itertuples(index=False, name=None)
     ) == [("a", "c", 0)]
@@ -1742,11 +1736,12 @@ def test_tirt_rank_supports_heterogeneous_fc_with_component_identification():
         model=fc.TIRTRank(loading_anchors={"a": 1}),
         blocks=(fc.BlockSpec("other", model=fc.MGPPM()),),
     )
-    constant = fc.PreparedInputs.from_inputs(source).data["constant_data"]
-    assert [type(owner["specification"]).__name__ for owner in constant.attrs["owners"]] == [
+    prepared = fc.PreparedInputs.from_inputs(source)
+    assert [type(spec).__name__ for spec in prepared.measurement_specs] == [
         "TIRTRank",
         "MGPPM",
     ]
+    assert len(prepared.blocks_by_kind["loading"]) == 2
     with pytest.raises(ValueError, match="loading anchor"):
         fc.PreparedInputs.from_inputs(replace(source, model=fc.TIRTRank()))
 

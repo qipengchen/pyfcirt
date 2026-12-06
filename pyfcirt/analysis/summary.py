@@ -23,11 +23,11 @@ from pyfcirt.analysis.output import (
     fixed_entries,
     measurement_pair_labels,
     posterior_samples,
+    resolve_prepared_inputs,
     response_label,
     response_labels,
 )
 from pyfcirt.data.coordinates import select_units
-from pyfcirt.data.prepare import resolve_prepared_inputs
 
 if TYPE_CHECKING:
     from pyfcirt.data.prepare import PreparedInputs

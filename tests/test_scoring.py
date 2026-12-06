@@ -409,7 +409,7 @@ def test_scoring_parameter_selection_prioritizes_explicit_then_fixed_then_poster
 def test_published_fixed_group_cannot_replace_runtime_calibration(monkeypatch):
     import pymc as pm
 
-    from pyfcirt.data import prepare
+    from pyfcirt.data import validation
 
     reference = mixed_model()
     point = workflow_point(reference).drop_dims("person")
@@ -432,7 +432,7 @@ def test_published_fixed_group_cannot_replace_runtime_calibration(monkeypatch):
     def duplicate_validation(*args, **kwargs):
         pytest.fail("The prepared fixed snapshot has already been validated")
 
-    monkeypatch.setattr(prepare, "calibration_values", duplicate_validation)
+    monkeypatch.setattr(validation, "calibration_values", duplicate_validation)
     replayed = fc.score_model(scored, responses)
     xr.testing.assert_identical(replayed.idata["fixed_parameters"].to_dataset(), saved)
 
@@ -445,17 +445,13 @@ def test_setting_reference_priors_preserves_an_existing_scoring_layout():
     scored = fc.score_model(
         reference, responses, parameters=workflow_point(reference).drop_dims("person")
     )
-    original_layout = scored.prepared.constant_data
-    item_owner = next(
-        owner
-        for owner in original_layout.attrs["owners"]
-        if type(owner["specification"]) is fc.DichotomousIRT
-    )
-    original_prior = item_owner["specification"].priors["intercept"]
+    original_prepared = scored.prepared
+    (intercept,) = original_prepared.blocks_by_kind["item_intercept"]
+    original_prior = intercept.priors["intercept"]
 
     reference.set_priors({"items.intercept": pm.Normal.dist(mu=3, sigma=1)})
 
-    assert item_owner["specification"].priors["intercept"] is original_prior
+    assert scored.prepared.blocks_by_kind["item_intercept"][0].priors["intercept"] is original_prior
     assert np.isfinite(scored.build().compile_logp()(scored.build().initial_point()))
 
 
@@ -498,10 +494,7 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     with xr.open_datatree(tmp_path / "optional-noncentered.nc", engine="h5netcdf") as stored:
         if "posterior" in stored:
             restored.attach_samples(stored.load())
-    assert (
-        restored.prepared.data["constant_data"].attrs["population"]["theta_parameterization"]
-        == "noncentered"
-    )
+    assert restored.prepared.population.theta_parameterization == "noncentered"
     assert restored.build()["theta_raw"] in restored.build().free_RVs
     xr.testing.assert_allclose(fc.parameter_point(restored).theta, point.theta)
     likelihood = fc.log_likelihood(restored, store=False, progressbar=False)
@@ -516,10 +509,7 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     people = pd.DataFrame({"person_id": [7, 8], "age": [50.0, 70.0]})
     scored = fc.score_model(restored, responses, person_data=people)
     graph = scored.build()
-    assert (
-        scored.prepared.data["constant_data"].attrs["population"]["theta_parameterization"]
-        == "noncentered"
-    )
+    assert scored.prepared.population.theta_parameterization == "noncentered"
     assert {rv.name for rv in graph.free_RVs} == {"theta_raw"}
     for layout in scored.prepared.parameters:
         if layout.point_parameter:
@@ -541,10 +531,7 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     ) as stored:
         if "posterior" in stored:
             rescored.attach_samples(stored.load())
-    assert (
-        rescored.prepared.data["constant_data"].attrs["population"]["theta_parameterization"]
-        == "noncentered"
-    )
+    assert rescored.prepared.population.theta_parameterization == "noncentered"
     assert {rv.name for rv in rescored.build().free_RVs} == {"theta_raw"}
 
 

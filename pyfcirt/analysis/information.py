@@ -142,7 +142,7 @@ def _aggregate_information(matrices, person, unit, *, n_persons, n_units):
 
 
 def parameter_point_for_information(model, parameters, draw, theta, *, posterior=None):
-    from pyfcirt.data.prepare import constrain_parameter_point, validate_parameters
+    from pyfcirt.data.validation import constrain_parameter_point, validate_parameters
 
     if parameters is not None and draw is not None:
         raise ValueError("parameters and draw are mutually exclusive")

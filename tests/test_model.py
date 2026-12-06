@@ -264,6 +264,12 @@ def test_incremental_updates_scope_existing_prior_cache_and_restore_it_after_fai
     assert template() is not template()
 
 
+def _subprocess_pythonpath():
+    root = str(Path(__file__).resolve().parents[1])
+    entries = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    return os.pathsep.join(dict.fromkeys([root, *(entry for entry in entries if entry)]))
+
+
 @pytest.mark.parametrize("precision", ["float32", "float64"])
 @pytest.mark.parametrize("offset", [-8, -2, 2, 8])
 @pytest.mark.parametrize("point_scoring", [False, True], ids=["structural", "point"])
@@ -432,7 +438,7 @@ def test_platform_configures_real_jax_and_pytensor_precision_in_a_fresh_session(
 ):
     environment = dict(
         os.environ,
-        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        PYTHONPATH=_subprocess_pythonpath(),
         JAX_PLATFORMS="cpu",
         JAX_ENABLE_X64="false",
         PYTENSOR_FLAGS="floatX=float32,cxx=,mode=FAST_COMPILE",
@@ -512,7 +518,7 @@ def test_platform_preserves_native_device_selection_and_keeps_cpu_for_accelerato
 def test_platform_native_backend_initialization_and_parallel_devices(tmp_path, platform, available):
     environment = dict(
         os.environ,
-        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        PYTHONPATH=_subprocess_pythonpath(),
         JAX_PLATFORMS="",
         JAX_PLATFORM_NAME="",
         PYTENSOR_FLAGS="cxx=,mode=FAST_COMPILE",
@@ -602,7 +608,7 @@ with patch.dict(xb._backend_factories, {{}}, clear=True), patch.object(
 def test_platform_validates_cuda_with_native_hardware_visibility(tmp_path):
     environment = dict(
         os.environ,
-        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        PYTHONPATH=_subprocess_pythonpath(),
         JAX_PLATFORMS="",
         JAX_PLATFORM_NAME="",
         PYTENSOR_FLAGS="cxx=,mode=FAST_COMPILE",
@@ -718,7 +724,7 @@ def test_native_response_axes_and_plates_preserve_observed_forward_lifecycles(ra
     import pandas as pd
     from pymc.model_graph import ModelGraph
 
-    from pyfcirt.data.prepare import prepare_generation
+    from pyfcirt.data.generation import prepare_generation
 
     model = mixed_model()
     if ranking:

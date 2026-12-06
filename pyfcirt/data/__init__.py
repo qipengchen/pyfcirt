@@ -13,7 +13,8 @@ from pyfcirt.data.design import (
     UnitIntervalScale,
 )
 from pyfcirt.data.examples import ExampleData, load_example
-from pyfcirt.data.prepare import PreparedInputs, generation_schedule
+from pyfcirt.data.generation import generation_schedule
+from pyfcirt.data.prepare import PreparedInputs
 
 __all__ = [
     "PreparedInputs",

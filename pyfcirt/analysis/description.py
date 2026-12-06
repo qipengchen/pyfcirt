@@ -8,8 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pandas as pd
 
-from pyfcirt.analysis.output import fixed_entries, fixed_reference
-from pyfcirt.data.prepare import resolve_prepared_inputs
+from pyfcirt.analysis.output import fixed_entries, fixed_reference, resolve_prepared_inputs
 from pyfcirt.models.priors import PriorPreparation
 
 if TYPE_CHECKING:

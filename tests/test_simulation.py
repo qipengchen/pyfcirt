@@ -208,7 +208,7 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
 def test_fixed_generation_rejects_changing_existing_calibration_conditions(
     scheduled, parameter, monkeypatch
 ):
-    from pyfcirt.data import prepare
+    from pyfcirt.data import generation
     from tests.helpers import mixed_inputs
 
     point = workflow_point(mixed_model())
@@ -223,7 +223,7 @@ def test_fixed_generation_rejects_changing_existing_calibration_conditions(
     def forbidden(*args, **kwargs):
         pytest.fail("Conflicting calibration values reached generation preparation")
 
-    monkeypatch.setattr(prepare, "prepare_generation", forbidden)
+    monkeypatch.setattr(generation, "prepare_generation", forbidden)
     with pytest.raises(ValueError, match="conflict"):
         fc.simulate(
             fixed, source="fixed", parameters=conflict, administration=schedule, random_seed=19
@@ -348,17 +348,17 @@ def test_posterior_generation_uses_one_actual_joint_state_and_records_labels(
 def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     supplied_model, source, monkeypatch
 ):
-    from pyfcirt.data import prepare
+    from pyfcirt.data import generation
     from tests.helpers import mixed_inputs, runtime_snapshot
 
-    replace_people = prepare._replace_people
+    replace_people = generation._replace_people
     replacements = []
 
     def counted_replace(*args, **kwargs):
         replacements.append(1)
         return replace_people(*args, **kwargs)
 
-    monkeypatch.setattr(prepare, "_replace_people", counted_replace)
+    monkeypatch.setattr(generation, "_replace_people", counted_replace)
 
     if source == "conditioned_prior":
         point = fc.parameter_point(supplied_model, include_person=False)

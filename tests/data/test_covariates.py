@@ -19,7 +19,7 @@ import pyfcirt as fc
 from pyfcirt.covariates.design import apply_design, fit_design
 from pyfcirt.covariates.model import RegressionBinding, build_regressions
 from pyfcirt.data.coordinates import ParameterBlock
-from pyfcirt.data.regressions import _resolve_coefficients, prepare_regressions
+from pyfcirt.data.regressions import _coefficient_law, prepare_regressions
 from pyfcirt.models.graph import ParameterFactory
 from pyfcirt.models.priors import same_prior
 from tests.helpers import replay_design, runtime_snapshot, supplied_posterior
@@ -253,13 +253,17 @@ def test_default_prior_unit_changes_preserve_predictions_and_jacobian_adjusted_d
     log_densities, predictions = [], []
     for design in (raw, changed, standardized):
         factors = np.array([design.attrs["prior_scale_divisors"][t] for t in design.term.values])
-        records, roles, _, _ = _resolve_coefficients(spec, design, base)
-        scales = np.array(
-            [
-                _normal_arguments(records[int(role.removeprefix("prior_"))])[1].eval()
-                for role in roles[0]
-            ]
+        law = _coefficient_law(
+            spec,
+            design,
+            base,
+            None,
+            theta=False,
+            person_effects=False,
+            joint_prior=None,
+            laplace=False,
         )
+        scales = np.array([_normal_arguments(law.priors[role])[1].eval() for role in law.roles[0]])
         beta = normalized_beta / factors
         predictions.append(design.X.values @ beta)
         log_densities.append(stats.norm.logpdf(beta, scale=scales).sum() - np.log(factors).sum())
@@ -307,13 +311,29 @@ def test_only_automatic_priors_convert_the_coefficient_sd(formulae, override):
     design.attrs["prior_scale_divisors"]["x"] = 1e-310
     base = [(fc.MGPPM(), "loading_magnitude")]
     with pytest.raises(ValueError, match="automatic prior SD"):
-        _resolve_coefficients(spec, design, base)
+        _coefficient_law(
+            spec,
+            design,
+            base,
+            None,
+            theta=False,
+            person_effects=False,
+            joint_prior=None,
+            laplace=False,
+        )
     prior = pm.Normal.dist(mu=0.2, sigma=0.7)
-    records, roles, _, _ = _resolve_coefficients(
-        replace(spec, priors={override: prior}), design, base
+    law = _coefficient_law(
+        replace(spec, priors={override: prior}),
+        design,
+        base,
+        None,
+        theta=False,
+        person_effects=False,
+        joint_prior=None,
+        laplace=False,
     )
     slope = list(design.term.values).index("x")
-    assert same_prior(records[int(roles[0, slope].removeprefix("prior_"))], prior)
+    assert same_prior(law.priors[law.roles[0, slope]], prior)
 
 
 def item_input(design, *, model=None, categories=(0, 1)):
@@ -553,7 +573,7 @@ def test_residual_priors_and_fixed_values_apply_to_all_pools(formulae, residual_
             else residual_sd
         )
         assert same_prior(plan.priors[residual.prior_role], expected)
-        from pyfcirt.data.prepare import validate_parameters
+        from pyfcirt.data.validation import validate_parameters
 
         point = xr.Dataset(
             {"regression_sd": (canonical.dims, [0.2, 0.3])},
@@ -690,7 +710,8 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
     add_effect(replace(effect, parameter_residual_sd=0.25))
     assert len(model.prepared.regressions) == 2
 
-    from pyfcirt.data.prepare import prepare_generation, prepare_scoring
+    from pyfcirt.data.generation import prepare_generation
+    from pyfcirt.data.prepare import prepare_scoring
 
     new = pd.DataFrame({"person_id": ["new2", "new1"], "site": ["A", "B"]})
     schedule = fc.generation_schedule(model, ["new1", "new2"], person_data=new)
@@ -727,7 +748,7 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
 def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cutoff):
     from scipy.linalg import helmert
 
-    from pyfcirt.data.prepare import prepare_generation
+    from pyfcirt.data.generation import prepare_generation
 
     source, _ = threshold_input()
     categories = pd.Categorical(["north", "west", "east"], categories=["east", "north", "west"])
@@ -1281,16 +1302,23 @@ def test_person_effect_slopes_scale_with_training_units_and_keep_explicit_priors
     )
     spec = fc.Regression("x * site", people, id="pid", priors={"site[B]": pm.Normal.dist(sigma=2)})
     matrix = fit_design(spec, people[["pid"]], include_intercept=False)
-    priors, roles, _, standardized = _resolve_coefficients(
-        spec, matrix, [(fc.TIRT(), "thresholds")], person_effects=True
+    law = _coefficient_law(
+        spec,
+        matrix,
+        [(fc.TIRT(), "thresholds")],
+        None,
+        theta=False,
+        person_effects=True,
+        joint_prior=None,
+        laplace=False,
     )
     terms = matrix.term.values.tolist()
     assert terms == ["x", "site[B]", "x:site[B]"]
-    assert_array_equal(standardized[0], [True, False, True])
+    assert_array_equal(law.standardized[0], [True, False, True])
     effects = np.column_stack(
         [
-            matrix.X[:, i] * _normal_arguments(priors[int(role.split("_")[1])])[1].eval()
-            for i, role in enumerate(roles[0])
+            matrix.X[:, i] * _normal_arguments(law.priors[role])[1].eval()
+            for i, role in enumerate(law.roles[0])
         ]
     )
     x = np.array([-2.0, 0.0, 1.0, 3.0])
@@ -1967,12 +1995,9 @@ def test_regression_preparation_appends_without_refitting_existing_records(formu
         assert old.binding_id == new.binding_id
         assert_array_equal(old.row_index, new.row_index)
         assert_array_equal(old.pool_index, new.pool_index)
-    assert (
-        appended.data["constant_data"].attrs["regression_scopes"][0]
-        == snapshot["constant_data"].attrs["regression_scopes"][0]
-    )
+    assert appended.regressions[0].name == frozen.regressions[0].name
     changed = prepare_regressions(appended, marginal_correlation=True)
-    assert changed.data["constant_data"].attrs["marginal_correlation"] is True
+    assert changed.marginal_correlation is True
     assert changed.data["covariates/r0"].identical(snapshot["covariates/r0"])
     replaced = prepare_regressions(frozen, {("items", "intercept"): spec})
     assert [plan.name for plan in replaced.regressions] == ["r1"]
@@ -2412,7 +2437,6 @@ def test_location_multiline_order_and_partial_replacement_keep_sparse_monotonic_
     constant = model.prepared.data["constant_data"]
     assert not any(name.startswith("r") and name[1:2].isdigit() for name in constant.variables)
     expected_id = 1 if generic_last else 2
-    assert constant.attrs["next_regression_id"] == expected_id
     model.add_regressions("items.location_free ~ x", item_data=features)
     assert [p.name for p in model.prepared.regressions] == [f"r{expected_id}"]
     fc.Model(model.prepared)  # Sparse IDs are valid external records.
@@ -2700,7 +2724,7 @@ def test_factory_mapping_retains_population_groups_and_final_fixed_coefficients(
 def test_theta_pool_order_replays_distinct_terms_traits_and_an_omitted_training_group(
     formulae, by_group
 ):
-    from pyfcirt.data.prepare import prepare_generation
+    from pyfcirt.data.generation import prepare_generation
 
     source = item_input(pd.DataFrame({"item_id": list("ab"), "trait": ["A", "B"]}))
     source = replace(

@@ -101,10 +101,7 @@ def test_statement_ranks_preserve_only_the_declared_response_format(response_for
         replace(source, responses=fc.ResponseTable(rows, format="statement_rank"))
     )
     assert state.data["constant_data"].sizes["obs"] == 1
-    assert (
-        state.data["constant_data"].attrs["batches"][0]["events"]["response_format"]
-        == response_format
-    )
+    assert state.batches[0].events.response_format == response_format
 
 
 @pytest.mark.parametrize(
@@ -245,9 +242,9 @@ def test_nonleading_choices_keep_the_correct_known_pair_directions(response_form
     source = input_case(response_format)
     source.responses.frame.at[0, "response"] = response
     state = fc.PreparedInputs.from_inputs(source)
-    batch = state.data["constant_data"].attrs["batches"][0]
-    code = state.data["observed_data"][batch["response_name"]].item()
-    assert batch["events"]["labels"][code] == tuple(response)
+    batch = state.batches[0]
+    code = state.data["observed_data"][batch.response_name].item()
+    assert batch.events.labels[code] == tuple(response)
     expected = (
         [(0, 2, 0), (1, 2, 0)] if response_format == "pick" else [(0, 1, 0), (0, 2, 0), (1, 2, 0)]
     )
@@ -283,7 +280,7 @@ def test_block_and_comparison_encodings_keep_the_original_response_format(respon
     for state in states:
         c = state.data["constant_data"]
         assert c.attrs["units"][0]["response_format"] == response_format
-        assert all(b["events"]["response_format"] == response_format for b in c.attrs["batches"])
+        assert all(b.events.response_format == response_format for b in state.batches)
         assert fc.data_coverage(state).index[0].endswith(" / " + response_format)
     assert (
         states[0].data["constant_data"].sizes["obs"] == states[1].data["constant_data"].sizes["obs"]
@@ -349,10 +346,11 @@ def test_triplet_intensity_comparisons_keep_all_rated_pairs_and_declared_support
     )
     state = fc.PreparedInputs.from_inputs(source)
     constant = state.data["constant_data"]
-    batch = constant.attrs["batches"][0]
+    batch = state.batches[0]
     assert constant.sizes["obs"] == 3
     assert constant.attrs["units"][0]["response_format"] is None
-    assert batch["events"] == {"response_format": None, "labels": (0, 1, 2)}
+    assert batch.events.response_format is None
+    assert batch.events.labels == (0, 1, 2)
     # Public pair checks must select the same named comparisons for both families.
     from pyfcirt.analysis.checks import _grouping
 
@@ -364,9 +362,7 @@ def test_triplet_intensity_comparisons_keep_all_rated_pairs_and_declared_support
         ("a", "c"),
         ("b", "c"),
     ]
-    values = xr.Dataset(
-        {batch["response_name"]: state.data["observed_data"][batch["response_name"]]}
-    )
+    values = xr.Dataset({batch.response_name: state.data["observed_data"][batch.response_name]})
     decoded = generated_pair_frame(state, values)
     assert list(
         decoded[["statement_1", "statement_2", "response"]].itertuples(index=False, name=None)
@@ -407,9 +403,7 @@ def test_comparison_likelihoods_keep_original_response_format_after_pair_project
     )
     constant = state.data["constant_data"]
     assert constant.attrs["units"][0]["response_format"] == response_format
-    assert all(
-        batch["events"]["response_format"] == response_format for batch in constant.attrs["batches"]
-    )
+    assert all(batch.events.response_format == response_format for batch in state.batches)
     count = 2 if response_format == "pick" else 3
     assert constant.sizes["obs"] == 3 * count
     expected_pairs = [0, 1, 1, 2, 0, 1] if response_format == "pick" else [0, 1, 2] * 3
@@ -487,14 +481,11 @@ def test_graded_mgppm_stays_an_ordinary_category_law(format):
             scale=fc.CategoryScale((0, 1, 2, 3)),
         )
     )
-    constant = state.data["constant_data"]
-    batch = constant.attrs["batches"][0]
-    assert batch["events"]["response_format"] is None
-    assert "orders" not in batch["events"]
-    np.testing.assert_array_equal(state.data["observed_data"][batch["response_name"]], [0, 1, 2, 3])
-    np.testing.assert_array_equal(
-        constant[batch["events"]["scores"]], [[0, 2], [0, 1], [1, 0], [2, 0]]
-    )
+    batch = state.batches[0]
+    assert batch.events.response_format is None
+    assert batch.events.orders is None
+    np.testing.assert_array_equal(state.data["observed_data"][batch.response_name], [0, 1, 2, 3])
+    np.testing.assert_array_equal(batch.events.scores, [[0, 2], [0, 1], [1, 0], [2, 0]])
 
 
 @pytest.mark.parametrize(
@@ -520,20 +511,16 @@ def test_equal_ranking_catalogs_share_frozen_geometry(response_format, response)
     state = fc.PreparedInputs.from_inputs(
         fc.FCInput(design, responses, model=fc.TIRTRank(), response_format=response_format)
     )
-    constant = state.data["constant_data"]
-    first, second = constant.attrs["batches"]
+    first, second = state.batches
     for field in ("orders", "scores", "membership", "contrasts"):
+        left, right = getattr(first.events, field), getattr(second.events, field)
         if field == "membership" and response_format == "rank":
-            assert field not in first["events"] and field not in second["events"]
+            assert left is None and right is None
             continue
-        left, right = (
-            constant[first["events"][field]].values,
-            constant[second["events"][field]].values,
-        )
         np.testing.assert_array_equal(left, right)
         assert np.shares_memory(left, right)
         assert not left.flags.writeable and not right.flags.writeable
-        detached = constant[first["events"][field]].copy(deep=True).values
+        detached = left.copy()
         assert detached.flags.writeable and not np.shares_memory(left, detached)
 
 
@@ -613,8 +600,8 @@ def test_shuffled_reversed_rank_comparisons_decode_to_the_original_typed_rows(bl
     assert constant.statement_label.values.tolist() == list(statements)
     samples = xr.Dataset(
         {
-            batch["response_name"]: state.data["observed_data"][batch["response_name"]]
-            for batch in constant.attrs["batches"]
+            batch.response_name: state.data["observed_data"][batch.response_name]
+            for batch in state.batches
         }
     )
     decoded = generated_pair_frame(state, samples).assign(block_id=lambda rows: rows.unit_id)
