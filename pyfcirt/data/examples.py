@@ -51,10 +51,14 @@ def _select_people(frame, selected):
 
 def _companion(root, path, selected):
     with root.joinpath(path).open("r", encoding="utf-8", newline="") as stream:
-        # CSV identifiers are literal strings; only measurement columns are inferred.
         frame = pd.read_csv(
             stream, dtype={"person_id": str, "block_id": str}, keep_default_na=False
         )
+    # Match the response ID type while preserving literal string IDs.
+    if selected and all(
+        isinstance(person, Integral) and not isinstance(person, bool) for person in selected
+    ):
+        frame["person_id"] = frame.person_id.map(int)
     return _select_people(frame, selected)
 
 

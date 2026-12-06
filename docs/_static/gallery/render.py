@@ -1,7 +1,6 @@
 """Render gallery previews from saved summaries; this script does not fit models."""
 
 import argparse
-import json
 from pathlib import Path
 
 import matplotlib
@@ -36,7 +35,6 @@ def finish(fig, folder, name):
 
 def render(data, output):
     output.mkdir(parents=True, exist_ok=True)
-    provenance = json.loads((data / "provenance.json").read_text())
 
     frame = pd.read_csv(data / "tirt_rank_variances.csv")
     fig, ax = canvas()
@@ -130,28 +128,6 @@ def render(data, output):
     )
     ax.invert_yaxis()
     finish(fig, output, "gtum_locations")
-
-    frame = pd.read_csv(data / "loading_covariate_density.csv")
-    summary = provenance["covariates"]["summary"]
-    fig, ax = canvas()
-    ax.plot(frame.coefficient, frame.density, color=PURPLE, lw=2)
-    ax.fill_between(
-        frame.coefficient,
-        0,
-        frame.density,
-        where=frame.coefficient.between(summary["low"], summary["high"]),
-        color=PURPLE,
-        alpha=0.25,
-        label="95% HDI",
-    )
-    ax.axvline(summary["mean"], color=PURPLE, ls="--", lw=1.5, label="Posterior mean")
-    ax.set(
-        xlabel="Feature coefficient (log-loading scale)",
-        ylabel="Posterior density",
-        title="Statement-feature association",
-    )
-    ax.legend(frameon=False, fontsize=10)
-    finish(fig, output, "tirt_covariates_analysis")
 
     effect = pd.read_csv(data / "covariate_loading_effect.csv")
     fig, ax = canvas()

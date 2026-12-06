@@ -9,7 +9,7 @@ For R, see the [R API reference](reference/r_api.md).
 | API | Purpose |
 | --- | --- |
 | [`fc.Model()`](reference/generated/pyfcirt.Model.md) | Start an analysis. |
-| [`fc.load_example()`](reference/generated/pyfcirt.load_example.md) | Load bundled data for an example or practice analysis. |
+| [`fc.load_example()`](reference/generated/pyfcirt.load_example.md) | Load bundled responses, design and available companion data matched by ID. |
 | [`model.add_fc()`](reference/generated/pyfcirt.Model.md#add-a-forced-choice-response-table) | Register a forced-choice design and its responses. |
 | [`model.add_items()`](reference/generated/pyfcirt.Model.md#add-an-individual-item-response-table) | Register a design and responses for binary or rating items. |
 | [`model.prepare()`](reference/generated/pyfcirt.Model.md#prepare-data) | Validate the design and responses and prepare the model for fitting. |

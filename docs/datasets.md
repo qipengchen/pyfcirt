@@ -35,11 +35,16 @@ example = fc.load_example("hexaco_fc3", model="TwoPLRank")
 ```
 
 The example includes 200 first-occasion respondents, 20 triplets, and independent
-statement desirability ratings. The authors gave permission to distribute this
-prepared example. Each triplet records the most and least
-preferred statements. The [2PLM-RANK](tutorials/two_pl_rank_workflow.ipynb) and
+statement desirability ratings. `example.person_data` contains one row per
+respondent with `person_id`, `age`, `gender` (`female`, `male`, or `non_binary`),
+and `tenure` from the original response file. The authors gave permission to
+distribute the prepared FC3 response, design and desirability extract. Each
+triplet records the most and least preferred statements.
+The [2PLM-RANK](tutorials/two_pl_rank_workflow.ipynb) and
 [MGPPM](tutorials/mgppm_workflow.ipynb) examples use these FC3 responses.
 The [prior comparison](tutorials/prior_comparison.ipynb) uses the desirability ratings.
+The [explanatory 2PLM-RANK tutorial](tutorials/two_pl_rank_covariates.ipynb)
+uses age, gender and statement desirability.
 
 The original [OSF project](https://osf.io/yvpz3/) provides the full FC3 and FC4
 forms and the 1–5 Likert ratings for both occasions. Each form contains 20

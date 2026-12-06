@@ -118,6 +118,20 @@ def test_bundled_fc3_supplies_complete_mole_inputs_and_desirability(monkeypatch,
     assert len(inputs.statement_features) == 60
     assert inputs.statement_features.statement_id.tolist() == inputs.design.statement_id.tolist()
     assert np.isfinite(inputs.statement_features.desirability).all()
+    people = example.person_data
+    assert people.columns.tolist() == ["person_id", "age", "gender", "tenure"]
+    assert people.person_id.tolist() == inputs.responses.frame.person_id.unique().tolist()
+    assert people.person_id.tolist() == list(range(1, 201))
+    assert np.isfinite(people[["age", "tenure"]]).all().all()
+    assert people.gender.value_counts().to_dict() == {"male": 101, "female": 97, "non_binary": 2}
+
+    subset = fc.load_example("hexaco_fc3", model="TwoPLRank", n_persons=10, random_seed=42)
+    selected = subset.data.responses.frame.person_id.unique().tolist()
+    assert len(selected) == 10
+    assert subset.person_data.person_id.tolist() == selected
+    pd.testing.assert_frame_equal(
+        subset.person_data, people[people.person_id.isin(selected)].reset_index(drop=True)
+    )
     assert example.truth is None
 
 

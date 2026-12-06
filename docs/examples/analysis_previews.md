@@ -21,7 +21,7 @@ replacement workflow is being completed.
 | [GTUM](../tutorials/gtum_workflow.ipynb) | 100 simulated respondents; statement locations and 95% HDIs |
 | [Block and item assignments](../tutorials/joint_workflow.ipynb) | 80 simulated respondents, four triplets and four items; agency scores under shared and separate trait assignments |
 | [Binary and ordinal responses](../tutorials/binary_ordinal_workflow.ipynb) | 50 simulated respondents and 12 GPCM items; information across fitted trait scores |
-| [TIRT with covariates](../tutorials/tirt_covariates.ipynb) | 80 source respondents; person and item-loading regression estimates, with an explicitly generated teaching covariate |
+| [Explanatory 2PLM-RANK](../tutorials/two_pl_rank_covariates.ipynb) | Trait associations with age and gender and statement associations with desirability, fitted to 198 FC3 respondents |
 | [JRT–TIRT](../tutorials/jrt_tirt_native.ipynb) | 100 synthetic respondents; observed and posterior-predictive response-time distributions |
 
 | [M-TCIR](../tutorials/m_tcir_native.ipynb) | 100 synthetic respondents; matched TIRT and M-TCIR trait scores |

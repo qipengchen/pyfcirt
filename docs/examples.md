@@ -142,14 +142,14 @@ preparation, fitting, diagnostics and model-checking workflow.
 :::
 
 :::{grid-item-card}
-:link: tutorials/tirt_covariates
+:link: tutorials/two_pl_rank_covariates
 :link-type: doc
 :shadow: none
-:header: **Explanatory TIRT with person and statement covariates**
-:footer: Compare a baseline fit with regressions on trait means and statement loadings.
+:header: **Explanatory 2PLM-RANK with person and statement covariates**
+:footer: Model HEXACO traits with age and gender and statement parameters with social desirability.
 
-```{image} _static/thumbnails/tirt_covariates_analysis.png
-:alt: Posterior regression coefficient estimates and intervals for the explanatory TIRT fit.
+```{image} _static/thumbnails/two_pl_rank_covariates.png
+:alt: Statement intercepts and the fitted desirability regression, with posterior intervals for both desirability slopes.
 ```
 :::
 
@@ -314,7 +314,7 @@ GTUM <tutorials/gtum_workflow>
 Binary and ordinal responses <tutorials/binary_ordinal_workflow>
 Models by block and item <tutorials/joint_workflow>
 Multiple groups with MGPPM <tutorials/mgppm_groups>
-Explanatory TIRT with covariates <tutorials/tirt_covariates>
+Explanatory 2PLM-RANK with person and statement covariates <tutorials/two_pl_rank_covariates>
 Differential item functioning with TIRT <tutorials/tirt_dif>
 JRT–TIRT <tutorials/jrt_tirt_native>
 M-TCIR <tutorials/m_tcir_native>

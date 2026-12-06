@@ -35,14 +35,16 @@ ExampleData
   provenance `metadata` and optional `truth`. The selected cohort filename
   is recorded in `metadata["selection"]["resource"]` as `n<N>.json.gz` (for
   example, `n100.json.gz`). Pass `bundle.data` to
-  `Model.prepare()`. Companion tables retain source row order, so match by ID.
+  `Model.prepare()`. Companion tables retain source row order and use the
+  response cohort's person ID type for integer and string IDs. Match by ID.
 
 ## Notes
 
 Generating values use the source model's parameter names and scale. Empirical
 resources return `truth=None`. The `hexaco_fc3` resource also provides
 one independent desirability score per statement in
-`bundle.data.statement_features`, matched by `statement_id`. The
+`bundle.data.statement_features`, matched by `statement_id`, and respondent
+age, gender and tenure in `bundle.person_data`, matched by `person_id`. The
 `mgppm_groups` resource provides respondent group labels in `bundle.person_data`.
 
 ## Examples
