@@ -21,7 +21,7 @@ from pytensor.graph.traversal import ancestors, graph_inputs
 from pytensor.tensor.variable import TensorVariable
 
 from pyfcirt.covariates.model import build_regressions
-from pyfcirt.data.coordinates import identity_digest
+from pyfcirt.data.metadata import identity_digest
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.graph import ParameterFactory, ResponseBinding, register_response, slot_values
 from pyfcirt.models.population import MARGINAL_CORRELATION, PopulationFactory

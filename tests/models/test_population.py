@@ -75,15 +75,12 @@ def test_conditional_parameterization_tracks_fc_and_noncentered_traits():
     c = state.data["constant_data"]
     assert c.centered_trait.values.tolist() == ["A", "B"]
     assert c.noncentered_trait.size == 0
-    assert c.attrs["population"]["theta_parameterization"] == "conditional"
+    assert state.population.theta_parameterization == "conditional"
 
 
 def test_centered_ability_parameterization_remains_the_default():
     model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()))
-    assert (
-        model.prepared.data["constant_data"].attrs["population"]["theta_parameterization"]
-        == "centered"
-    )
+    assert model.prepared.population.theta_parameterization == "centered"
     graph = model.build()
     assert graph["theta"] in graph.free_RVs
     assert "theta_raw" not in graph

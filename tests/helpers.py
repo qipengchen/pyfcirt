@@ -162,12 +162,10 @@ def assert_same_preparation(actual, expected):
     xr.testing.assert_equal(actual.observed_data, expected.observed_data)
     for a, b in zip(
         (
-            *(scope["specification"] for scope in actual.constant_data.attrs["owners"]),
             *actual.measurement_specs,
             actual.population.specification,
         ),
         (
-            *(scope["specification"] for scope in expected.constant_data.attrs["owners"]),
             *expected.measurement_specs,
             expected.population.specification,
         ),
@@ -175,6 +173,9 @@ def assert_same_preparation(actual, expected):
     ):
         assert type(a) is type(b)
         assert PriorPreparation.key(vars(a)) == PriorPreparation.key(vars(b))
+    for left, right in zip(actual.blocks, expected.blocks, strict=True):
+        assert left.binding_id == right.binding_id
+        assert PriorPreparation.key(dict(left.priors)) == PriorPreparation.key(dict(right.priors))
     assert actual.population.theta_parameterization == expected.population.theta_parameterization
     assert actual.data.attrs["purpose"] == expected.data.attrs["purpose"]
     assert [(b.events.response_format, b.events.labels) for b in actual.batches] == [

@@ -241,9 +241,9 @@ def test_mixed_catalog_is_typed_complete_and_detached():
     assert c.item.values.tolist() == ["pair", "ordinal"]
     assert [u["response_format"] for u in c.attrs["units"]] == ["rank", "pick", "mole", None, None]
     assert all(
-        batch["events"]["response_format"] is None
-        for batch in c.attrs["batches"]
-        if batch["channel"] == "items"
+        batch.events.response_format is None
+        for batch in state.batches
+        if c.unit_channel.values[batch.unit_index] == "items"
     )
     assert "posterior" not in state.data
     assert fc.Model(state).prepared is state
@@ -823,7 +823,7 @@ def test_explicit_none_clears_inherited_response_format_fieldwise(override):
     unit = state.data["constant_data"].attrs["units"][0]
     assert unit["response_format"] is None
     assert unit["scale"]["categories"] == ["low", "equal", "high"]
-    assert state.data["constant_data"].attrs["batches"][0]["events"]["response_format"] is None
+    assert state.batches[0].events.response_format is None
 
 
 @pytest.mark.parametrize(

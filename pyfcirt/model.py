@@ -30,7 +30,7 @@ from pyfcirt.analysis.output import (
     replace_output_groups,
     validate_attached_samples,
 )
-from pyfcirt.data import prepare as preparation
+from pyfcirt.data import generation
 from pyfcirt.data.design import (
     ComparisonColumn,
     FCDesignMapping,
@@ -652,7 +652,7 @@ class Model:
     information_reliability = reliability.information_reliability
     information = information.information
     reliability = reliability.reliability
-    generation_schedule = preparation.generation_schedule
+    generation_schedule = generation.generation_schedule
     simulate = simulation.simulate
     posterior_approximation = scoring.posterior_approximation
     score_model = scoring.score_model

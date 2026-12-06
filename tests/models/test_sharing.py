@@ -30,23 +30,16 @@ def shared_input(spec=None):
 def test_shared_statement_owner_and_reference_are_frozen_once():
     state = fc.PreparedInputs.from_inputs(shared_input())
     c = state.data["constant_data"]
-    assert len(c.attrs["owners"]) == 1
-    owner = c.attrs["owners"][0]
     assert c.sizes["statement"] == 4
-    offset = next(v for v in owner["blocks"] if v["key"] == "intercept")
-    np.testing.assert_array_equal(c[offset["fixed_flat"]], [0])
-    np.testing.assert_array_equal(
-        next(p.fixed for p in state.parameters if p.kind == "statement_intercept"),
-        [0.0, np.nan, np.nan, np.nan],
-    )
+    (offset,) = state.blocks_by_kind["statement_intercept"]
+    layout = state.parameter_layouts[offset.kind]
+    np.testing.assert_array_equal(layout.fixed_flat, [0])
+    np.testing.assert_array_equal(layout.fixed, [0.0, np.nan, np.nan, np.nan])
     slots = [
-        next(v for v in m["slots"] if v["key"] == "intercept") for m in c.attrs["measurements"]
+        next(slot for slot in batch.slots if slot.key == "intercept") for batch in state.batches
     ]
-    left, right = [c[s["entry_index"]].values for s in slots[:2]]
+    left, right = (slot.entry_index[0] for slot in slots[:2])
     assert left[1] == right[0]
-    assert {block.binding_id for block in state.blocks} >= {
-        block["binding_id"] for block in owner["blocks"]
-    }
     model = fc.Model(state)
     assert model.build() is model.build()
     assert "statement_intercept" in model.build().named_vars
@@ -63,12 +56,11 @@ def test_ranking_reference_components_do_not_include_graded_bridges():
         responses=fc.ResponseTable(answers, format="block_long"),
         blocks=(fc.BlockSpec("right", response_format=None, scale=fc.CategoryScale((0, 1, 2))),),
     )
-    constant = fc.PreparedInputs.from_inputs(source).constant_data
-    owner = constant.attrs["owners"][0]
+    prepared = fc.PreparedInputs.from_inputs(source)
     # The graded bridge joins parameter ownership but not ranking-offset invariance.
-    np.testing.assert_array_equal(np.unique(constant[owner["component"]]), [0])
+    assert len(prepared.blocks_by_kind["statement_intercept"]) == 1
     np.testing.assert_array_equal(
-        constant["statement_intercept_fixed_value"], [0.0, np.nan, 0.0, np.nan]
+        prepared.parameter_layouts["statement_intercept"].fixed, [0.0, np.nan, 0.0, np.nan]
     )
 
 
@@ -79,11 +71,10 @@ def test_declared_reference_replaces_default_without_zero_sum_centering(referenc
     prepared = fc.PreparedInputs.from_inputs(shared_input(spec))
     canonical = fc.PreparedInputs.from_inputs(shared_input(fc.MGPPM(reference_statements=("c",))))
     assert prepared.calibration_identity == canonical.calibration_identity
-    c = prepared.constant_data
-    layout = c.attrs["owners"][0]["blocks"][1]
-    labels = c[c.attrs["owners"][0]["statement_indices"]].values
-    assert c.statement_label.values[labels[c[layout["fixed_flat"]].values]].tolist() == ["c"]
-    assert c[layout["free_flat"]].size == 3
+    layout = prepared.parameter_layouts["statement_intercept"]
+    statements = layout.entry_data.statement_index.values[layout.fixed_flat]
+    assert prepared.constant_data.statement_label.values[statements].tolist() == ["c"]
+    assert layout.free_flat.size == 3
 
 
 @pytest.mark.parametrize("references", [("a", "c"), ("unknown",)])
@@ -120,7 +111,7 @@ def test_distinct_block_identification_can_share_one_parameter_owner(kind):
         blocks=(fc.BlockSpec("left", model=first), fc.BlockSpec("right", model=second)),
     )
     prepared = fc.PreparedInputs.from_inputs(source)
-    assert len(prepared.constant_data.attrs["owners"]) == 1
+    assert len(prepared.blocks_by_kind["loading"]) == 1
     if kind == "anchors":
         loading = prepared.parameter_layouts["loading"]
         np.testing.assert_allclose(loading.fixed_value, [1.0, 1.2, 1.4, 1.6])

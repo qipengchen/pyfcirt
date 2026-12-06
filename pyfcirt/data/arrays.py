@@ -29,10 +29,9 @@ class LayoutBuilder:
     This object is temporary and is never part of the saved analysis state.
     """
 
-    def __init__(self, *, coords, attrs):
+    def __init__(self, *, coords):
         self.variables = {}
         self.sizes = {}
-        self.attrs = dict(attrs)
         self._coordinates = {}
         self.coords = self._coordinates.keys()
         self.add_coords(coords)
@@ -65,11 +64,11 @@ class LayoutBuilder:
         for key in dataset.data_vars:
             self[key] = dataset.variables[key]
 
-    def build(self):
+    def build(self, *, attrs=None):
         return xr.Dataset(
             {k: v for k, v in self.variables.items() if k not in self.coords},
             coords={k: self.variables[k] for k in self.coords},
-            attrs=self.attrs,
+            attrs=attrs,
         )
 
 

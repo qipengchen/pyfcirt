@@ -21,7 +21,7 @@ from pyfcirt.data.design import (
     ResponseTable,
     UnitIntervalScale,
 )
-from pyfcirt.data.encoding import model_declaration
+from pyfcirt.data.normalization import model_declaration
 
 if TYPE_CHECKING:
     import xarray as xr

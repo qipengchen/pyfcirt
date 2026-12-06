@@ -77,13 +77,20 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
         aligned = model._bindings.evaluate_at(response.parameters, point)
         component = model.prepared.measurement_specs[unit].distribution
         full = {}
-        record = constant.attrs["measurements"][unit]
-        for slot in record["slots"]:
-            entries = constant[slot["entry_index"]].values
-            dense_values = np.zeros(entries.shape)
-            present = entries >= 0
-            dense_values[present] = point[slot["kind"]].values.ravel()[entries[present]]
-            full[slot["key"]] = dense_values
+        uses = model.prepared.parameter_uses
+        uses = uses.isel(parameter_use=np.flatnonzero(uses.unit_index.values == unit))
+        for slot in batch.slots:
+            selected = uses.key.values == slot.key
+            entries = uses.entry_index.values[selected]
+            positions = uses.slot_position.values[selected]
+            shape = (
+                (constant.sizes["trait"],)
+                if slot.key in {"loading_magnitude", "location"}
+                else slot.entry_index.shape[1:]
+            )
+            dense_values = np.zeros(shape)
+            dense_values.flat[positions] = point[slot.kind].values.ravel()[entries]
+            full[slot.key] = dense_values
         full = tuple(full[key] for key in component.parameter_keys)
         ability = jnp.asarray(point.theta.values[response.batch.person])
 

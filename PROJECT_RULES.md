@@ -34,28 +34,35 @@ changing a boundary. Update this map in the same change when responsibilities mo
 
 ### Data preparation
 
-- `pyfcirt/data/prepare.py` owns `PreparedInputs` and the publication of complete
-  initial, scoring and generation candidates. It combines the frozen design,
-  compiled parameters and encoded batches, validates final parameters and resolves
-  fixed population covariance. It also creates simulation designs and labels
-  fixed simulation arrays.
+- `pyfcirt/data/prepare.py` owns `PreparedInputs`, candidate publication and shared
+  respondent replay for scoring and generation. It combines the frozen design,
+  compiled parameters and encoded batches and binds fixed covariance interventions.
 - `pyfcirt/data/design.py` owns input declarations and parses design notation.
-- `pyfcirt/data/encoding.py` normalizes storage formats and encodes/decodes actual response
-  events, category supports and observation provenance. It constructs typed batches
-  from compiled measurement gathers and projects the labelled response catalogue.
-  Prepared batches define likelihood kinds and names shared by construction, prediction and checks.
-- `pyfcirt/data/constraints.py` applies model-owned identification/domain/prior declarations
-  to the concrete design; resolves anchors, connected components and local blocks.
-- `pyfcirt/data/coordinates.py` owns the canonical parameter catalogue, native
-  blocks, measurement gathers and usage relationships. Finalization builds the
-  runtime layouts and projects them onto the existing labelled axes and names.
-- `pyfcirt/data/regressions.py` owns the effective ordinary, baseline regression and DIF
-  declarations. It freezes predictor encodings and prior pools, resolves ownership by
-  binding and role, and publishes `CompiledParameters` with the catalogue, population
-  layout and prepared regressions. It also rebinds person rows to shared layouts.
+- `pyfcirt/data/normalization.py` validates raw channels, storage formats, response
+  values, comparison direction and administration, publishing normalized rows.
+- `pyfcirt/data/encoding.py` encodes and decodes response events, category support
+  and observation origins. It constructs typed batches from compiled measurement
+  gathers and projects labelled response arrays. Prepared batches define likelihood
+  kinds and names shared by construction, prediction and checks.
+- `pyfcirt/data/drafts.py` carries typed design, local block and measurement-slot
+  references through layout, identification and parameter compilation.
+- `pyfcirt/data/constraints.py` applies model-owned identification, domain and prior
+  declarations to the concrete design, resolving anchors, components and local blocks.
+- `pyfcirt/data/coordinates.py` lays out normalized entities and compiles the canonical
+  parameter catalogue, native blocks, measurement gathers and usage relationships.
+- `pyfcirt/data/regressions.py` freezes predictor encodings and prior pools, resolves
+  ordinary, regression and DIF ownership by binding and role, and rebinds person rows.
+  `ParameterDeclarations` owns stable regression allocation. `CompiledParameters`
+  carries the catalogue, population layout and prepared regressions to runtime consumers.
+- `pyfcirt/data/validation.py` aligns external final parameter axes and validates
+  structural values, support and calibration snapshots for preparation and analysis.
+- `pyfcirt/data/generation.py` builds simulation designs and schedules, labels
+  simulation inputs, and feeds replayed people and generated responses into preparation.
+- `pyfcirt/data/metadata.py` computes prepared identities and projects labelled
+  coordinates and persisted measurement, parameter and response metadata.
 - `pyfcirt/data/grouping.py` aligns people to frozen population groups and reference labels.
 - `pyfcirt/data/arrays.py` collects aligned arrays and explicit coordinate declarations
-  before one Dataset construction. The temporary builder stays inside preparation.
+  before one Dataset construction. The builder carries labelled arrays.
 - `pyfcirt/data/examples.py` loads bundled declarations/data and their study provenance.
 
 Preparation publishes complete inputs. Construction and analysis consume the
@@ -109,7 +116,7 @@ the measurement parameter axes are unchanged.
 
 ### Results and analysis
 
-- `pyfcirt/analysis/output.py` owns validated posterior access, final
+- `pyfcirt/analysis/output.py` resolves analysis inputs and owns validated posterior access, final
   parameter sources, labelled draw selection, point extraction and atomic result
   publication. It attaches prepared identities and replaces posterior-dependent results.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction

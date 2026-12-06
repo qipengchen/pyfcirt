@@ -233,9 +233,8 @@ def test_signed_loading_warns_and_preserves_the_declared_density():
     spec = fc.MGPPM(priors={"loading_magnitude": template})
     with pytest.warns(fc.IdentificationWarning):
         state = fc.PreparedInputs.from_inputs(replace(source, model=spec))
-    record = (
-        state.data["constant_data"].attrs["owners"][0]["specification"].priors["loading_magnitude"]
-    )
+    (loading,) = state.blocks_by_kind["loading"]
+    record = loading.priors["loading_magnitude"]
     assert same_prior(record, template)
 
 
