@@ -12,13 +12,18 @@ import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.output import pool_log_likelihood, posterior_samples, prepare_output
+from pyfcirt.analysis.output import (
+    matches_cached_samples,
+    pool_log_likelihood,
+    posterior_samples,
+    prepare_output,
+    source_coords,
+)
 from pyfcirt.common.validation import has_labelled_axes, validate_seed
+from pyfcirt.data.coordinates import select_units
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
-
-SOURCE_COORDS = ("source_chain", "source_draw")
 
 
 def jax_key(seed):
@@ -80,11 +85,8 @@ def native_forward(
             [bindings.model[name] for name in names], posterior
         )
     final = posterior[conditioned].assign_coords(
-        {
-            axis: posterior[axis]
-            for axis in ("chain", "draw", *SOURCE_COORDS)
-            if axis in posterior.coords
-        }
+        {axis: posterior[axis] for axis in ("chain", "draw") if axis in posterior.coords}
+        | source_coords(posterior)
     )
     selection, forward = np.random.SeedSequence(random_seed).spawn(2)
     final = _select_states(final, draws, int(selection.generate_state(1, dtype=np.uint64)[0]))
@@ -107,9 +109,7 @@ def native_forward(
         extend_inferencedata=False,
         idata_kwargs=bindings.idata_kwargs(),
     )["posterior_predictive"].to_dataset()
-    return sampled.assign_coords(
-        {name: final[name] for name in SOURCE_COORDS if name in final.coords}
-    )
+    return sampled.assign_coords(source_coords(final))
 
 
 def _prediction_result(model, groups, *, source, attrs, store, save_responses=True):
@@ -225,11 +225,12 @@ def prior_predictive(
         raise ValueError("draws must be a positive integer")
     if not isinstance(save_responses, bool) or not isinstance(store, bool):
         raise TypeError("save_responses and store must be boolean")
+    seed = validate_seed(random_seed)
     conditioning = model._prior_conditioning()
     bindings = model._bindings.evaluation()
     response_names = [batch.response_name for batch in model.prepared.batches]
     parameter_names = list(bindings.parameters)
-    sampled = bindings.prior_draws(draws=int(draws), random_seed=validate_seed(random_seed))
+    sampled = bindings.prior_draws(draws=int(draws), random_seed=seed)
     groups = dict(prior=sampled[parameter_names], prior_predictive=sampled[response_names])
     return _prediction_result(
         model,
@@ -249,25 +250,28 @@ def response_log_densities(bindings, posterior, batches, *, progressbar):
 
 def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArray:
     """Evaluate missing marginal factors at the current posterior's final nodes."""
+    if not isinstance(store, bool):
+        raise TypeError("store must be boolean")
     posterior = posterior_samples(model.idata, mcmc=True)
     prepared = model.prepared
     obs = prepared.constant_data.get_index("obs")
     cached = positions = None
     run = model.idata.attrs.get("posterior_run_id")
     group = model.idata.get("log_likelihood")
-    if run is not None and group is not None and group.attrs.get("posterior_run_id") == run:
-        stored = group["response"]
-        if has_labelled_axes(stored, ("chain", "draw", "obs")) and all(
-            stored.indexes[axis].equals(posterior.indexes[axis]) for axis in ("chain", "draw")
-        ):
-            labels = stored.indexes["obs"]
-            if stored.attrs.get("complete_observations", False) and labels.equals(obs):
-                return stored
-            known = obs.get_indexer(labels)
-            if (known >= 0).all():
-                positions = np.full(len(obs), -1, dtype=np.intp)
-                positions[known] = np.arange(len(known), dtype=np.intp)
-                cached = stored.reset_coords(drop=True)
+    stored = group.data_vars.get("response") if group is not None else None
+    if (
+        stored is not None
+        and matches_cached_samples(stored, posterior, run, group.attrs.get("posterior_run_id"))
+        and has_labelled_axes(stored, ("obs",))
+    ):
+        labels = stored.indexes["obs"]
+        if stored.attrs.get("complete_observations", False) and labels.equals(obs):
+            return stored
+        known = obs.get_indexer(labels)
+        if (known >= 0).all():
+            positions = np.full(len(obs), -1, dtype=np.intp)
+            positions[known] = np.arange(len(known), dtype=np.intp)
+            cached = stored.reset_coords(drop=True)
     batches = prepared.batches
     if not batches or any(batch.y is None for batch in batches):
         raise ValueError("Log likelihood requires actual observed responses")
@@ -290,8 +294,6 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
 
 def predictive_view(idata: xr.DataTree, *, block=None, item=None) -> xr.DataTree:
     """Select real observed/replicated responses for one compatible block or item."""
-    from pyfcirt.data.coordinates import select_units
-
     if not isinstance(idata, xr.DataTree):
         raise TypeError("idata must be a predictive DataTree")
     if (block is None) == (item is None):
@@ -304,11 +306,7 @@ def predictive_view(idata: xr.DataTree, *, block=None, item=None) -> xr.DataTree
         raise ValueError("Regenerate predictions to attach their prepared response support")
     design = idata["design"].to_dataset()
     values = idata[group].to_dataset()
-    units = (
-        select_units(design, blocks=[unit])
-        if axis == "block"
-        else select_units(design, items=[unit])
-    )
+    units = select_units(design, **{f"{axis}s": [unit]})
     if not {"obs_unit", "obs_batch"} <= design.data_vars.keys():
         raise ValueError("Regenerate predictions to attach their prepared observation catalogue")
     observations = design.obs_batch.isel(obs=design.obs_unit == units[0])
@@ -334,10 +332,8 @@ def predictive_view(idata: xr.DataTree, *, block=None, item=None) -> xr.DataTree
 
     def view(dataset):
         response = dataset[name].rename({dim: "obs"}).sel(obs=observations.obs)
-        result = response.reset_coords(drop=True).rename("response").to_dataset()
-        return result.assign_coords(
-            {axis: response[axis] for axis in SOURCE_COORDS if axis in response.coords}
-        )
+        result = response.reset_coords(drop=True).assign_coords(source_coords(response))
+        return result.to_dataset(name="response")
 
     kind = support.attrs["likelihood_kind"]
     attrs = {"response_kind": kind}

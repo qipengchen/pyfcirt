@@ -138,7 +138,7 @@ def _aggregate_information(matrices, person, unit, *, n_persons, n_units):
     shape = matrices.shape[-2:]
     block = jnp.zeros((n_persons, n_units, *shape), dtype=matrices.dtype)
     block = block.at[person, unit].add(matrices)
-    return block, jnp.zeros((n_persons, *shape), dtype=matrices.dtype).at[person].add(matrices)
+    return block, block.sum(axis=1)
 
 
 def parameter_point_for_information(model, parameters, draw, theta, *, posterior=None):

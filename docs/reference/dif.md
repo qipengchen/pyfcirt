@@ -110,7 +110,7 @@ credible interval excludes zero.
 
 By default the table reports group pairs and one-unit numeric contrasts from
 each target's fitted levels and centers. Use `contrasts={"age": (20, 30)}` or
-`contrasts={"site": ("A", "B")}` to select comparison endpoints. A crossed
+`contrasts={"site": ("A", "B")}` to select nonmissing comparison endpoints. A crossed
 factor uses a key such as `"site:language"` and two tuples in the order given
 when declaring the factor. Predictors outside a contrast stay at their trained
 center or reference level unless overridden with `at`. Crossed profiles

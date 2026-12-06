@@ -9,6 +9,7 @@ import xarray as xr
 
 from pyfcirt.analysis.output import fixed_entries
 from pyfcirt.analysis.summary import summary_options, summary_samples
+from pyfcirt.common.validation import has_labelled_axes
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -35,12 +36,13 @@ def _fixed_moments(constant, nodes, selected, regression):
             indices = pools[:, trait]
             person_mean[:, trait] += (x * coefficients[indices]).sum(axis=-1)
             for pool in np.unique(indices):
-                weights = x * (indices == pool)[:, None]
                 unknown = ~coefficient_known[pool]
-                mean_fixed[trait] &= not np.any(weights.mean(axis=0)[unknown] != 0)
-                centered_fixed[trait] &= not np.any(
-                    (weights - weights.mean(axis=0))[:, unknown] != 0
-                )
+                if not unknown.any():
+                    continue
+                weights = x * (indices == pool)[:, None]
+                average = weights.mean(axis=0)
+                mean_fixed[trait] &= not np.any(average[unknown] != 0)
+                centered_fixed[trait] &= not np.any((weights - average)[:, unknown] != 0)
     centered = person_mean - person_mean.mean(axis=0)
     zero = centered_fixed & np.all(centered == 0, axis=0)
     residual_fixed = (
@@ -161,6 +163,8 @@ def trait_summary(
         )
         if any(posterior.sizes[dim] == 0 for dim in ("chain", "draw")):
             raise ValueError("Sample selection must retain at least one chain and draw")
+        if not has_labelled_axes(posterior, ("chain", "draw")):
+            raise ValueError("Sample selection requires unique chain and draw labels")
     trait_count = constant.sizes["trait"]
     shapes = ((trait_count,), (trait_count,), (trait_count, trait_count))
     names = ("trait_mean", "trait_sd", "trait_correlation")
@@ -248,7 +252,8 @@ def trait_summary(
         name: np.empty((chain_count, draw_count, len(positions)))
         for name, positions in free_positions.items()
     }
-    transform = jax.jit(jax.vmap(lambda *values: moments(free_positions, *values)))
+    if free_positions:
+        transform = jax.jit(jax.vmap(lambda *values: moments(free_positions, *values)))
     # Keep person-by-trait/matrix intermediates bounded; retain only selected free draws.
     predictor_count = 0 if regression is None else regression[0].shape[1]
     cells_per_draw = constant.sizes["person"] * trait_count * (trait_count + predictor_count)

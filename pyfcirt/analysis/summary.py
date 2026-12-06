@@ -14,20 +14,21 @@ from pyfcirt.analysis.description import (
     measurement_table,
     model_response_format,
 )
-from pyfcirt.analysis.description import (
-    model_summary as model_summary,
-)
 from pyfcirt.analysis.output import (
+    compact_indexer,
     comparison_labels,
     entity_labels,
+    entries_by_kind,
     fixed_entries,
-    measurement_pair_labels,
+    measurement_entry_labels,
     posterior_samples,
     resolve_prepared_inputs,
     response_label,
     response_labels,
 )
+from pyfcirt.common.validation import identifiers
 from pyfcirt.data.coordinates import select_units
+from pyfcirt.data.encoding import ResponseEncoding, observed_response_view
 
 if TYPE_CHECKING:
     from pyfcirt.data.prepare import PreparedInputs
@@ -101,11 +102,13 @@ def data_coverage(
     # Show response-law columns when they distinguish otherwise identical overview
     # groups. The complete schema remains available explicitly through details=True.
     identity = result.reset_index()
-    descriptors = ("link", "n_categories")
     distinct = identity.groupby(["model_response_format", "size"], sort=False, dropna=False)
-    for name in descriptors:
-        if details or distinct[name].nunique(dropna=False).gt(1).any():
-            columns.insert(columns.index("size") if "size" in columns else 1, name)
+    insertion = columns.index("size") if "size" in columns else 1
+    columns[insertion:insertion] = [
+        name
+        for name in ("link", "n_categories")
+        if details or distinct[name].nunique(dropna=False).gt(1).any()
+    ]
     if details:
         columns.insert(columns.index("n_categories") + 1, "n_response_categories")
         columns += ["n_refused", "n_not_administered", "n_obs"]
@@ -113,6 +116,9 @@ def data_coverage(
 
 
 type ResponseRepresentation = Literal["auto", "categories", "pairwise"]
+_RESPONSE_METADATA = ("model_response_format", "representation")
+_RESPONSE_UNIT_COLUMNS = ("block", "item", "pair")
+_RESPONSE_RESERVED_COLUMNS = {"category", "count", "n_valid", "proportion", *_RESPONSE_METADATA}
 
 
 def response_data(
@@ -139,9 +145,6 @@ def response_data(
         TypeError: data or its selection inputs have invalid types.
         ValueError: A selection, representation or group table is invalid.
     """
-    from pyfcirt.common.validation import identifiers
-    from pyfcirt.data.encoding import ResponseEncoding, observed_response_view
-
     prepared = resolve_prepared_inputs(data)
     constant = prepared.constant_data
     selected = select_units(constant, blocks, items)
@@ -159,19 +162,9 @@ def response_data(
         identifiers(groups.index, "groups.person")
         if groups.index.name != "person":
             raise ValueError("groups must be a DataFrame indexed by person")
-        if set(groups).intersection(
-            {
-                "block",
-                "item",
-                "pair",
-                "category",
-                "model_response_format",
-                "representation",
-                "count",
-                "n_valid",
-                "proportion",
-            }
-        ) or any(name.endswith("_label") for name in groups):
+        if _RESPONSE_RESERVED_COLUMNS.union(_RESPONSE_UNIT_COLUMNS).intersection(groups) or any(
+            name.endswith("_label") for name in groups
+        ):
             raise ValueError("Group names must not replace response fields or display labels")
         people = people.join(groups, on="person", validate="many_to_one")
     tables = []
@@ -209,7 +202,6 @@ def response_data(
                 representation=mode,
             )
         )
-    metadata = ["model_response_format", "representation"]
     rows = (
         pd.concat(tables, ignore_index=True)
         if tables
@@ -222,7 +214,7 @@ def response_data(
                 "pair_label",
                 "category",
                 "category_label",
-                *metadata,
+                *_RESPONSE_METADATA,
             ]
         )
     )
@@ -230,13 +222,21 @@ def response_data(
     if rows.pair.isna().all():
         rows = rows.drop(columns=["pair", "pair_label"])
     indices = [
-        name for name in rows if name not in {"category", "category_label", "pair_label", *metadata}
+        name
+        for name in rows
+        if name not in {"category", "category_label", "pair_label", *_RESPONSE_METADATA}
     ]
     for name in indices:
         if name != "pair":
             rows[f"{name}_label"] = response_labels(rows[name], response_label)
     return rows[
-        [*indices, "category", "category_label", *[f"{name}_label" for name in indices], *metadata]
+        [
+            *indices,
+            "category",
+            "category_label",
+            *[f"{name}_label" for name in indices],
+            *_RESPONSE_METADATA,
+        ]
     ]
 
 
@@ -246,22 +246,18 @@ def response_counts(
     """Count and normalize a response_data table; reuse its encoding and labels."""
     rows = data
     grouping = [groupby] if isinstance(groupby, str) else [] if groupby is None else list(groupby)
-    if any(
-        name
-        in {"category", "model_response_format", "representation", "count", "n_valid", "proportion"}
-        or name.endswith("_label")
-        for name in grouping
+    if _RESPONSE_RESERVED_COLUMNS.intersection(grouping) or any(
+        name.endswith("_label") for name in grouping
     ):
         raise ValueError("groupby must name index or group columns")
-    fields = [name for name in grouping if name not in {"person", "block", "item", "pair"}]
+    fields = [name for name in grouping if name not in {"person", *_RESPONSE_UNIT_COLUMNS}]
     if rows[fields].isna().any().any():
         raise ValueError("Selected grouping labels must not be missing")
     keys = list(
-        dict.fromkeys([*[name for name in ("block", "item", "pair") if name in rows], *grouping])
+        dict.fromkeys([*[name for name in _RESPONSE_UNIT_COLUMNS if name in rows], *grouping])
     )
     metadata = [
-        "model_response_format",
-        "representation",
+        *_RESPONSE_METADATA,
         "category_label",
         *[f"{name}_label" for name in keys],
     ]
@@ -404,8 +400,8 @@ def _entry_tables(prepared, layouts, masks, fields, options, columns, posterior,
         value = posterior[name].transpose("chain", "draw", *layout.dims)
         axis = f"{name}_summary_entry"
         # Slice contiguous entries so the native summary can reuse the draw array.
-        selection = slice(free[0], free[-1] + 1) if np.all(np.diff(free) == 1) else free
-        vector = value.stack({axis: layout.dims}, create_index=False).isel({axis: selection})
+        vector = value.stack({axis: layout.dims}, create_index=False)
+        vector = vector.isel({axis: compact_indexer(free)})
         samples[name] = vector.reset_coords(drop=True).assign_coords({axis: free})
     if not tables:
         return pd.DataFrame(), None
@@ -517,8 +513,7 @@ def coef(
         else prepared.parameter_unit_table(units)
     )
     if units is not None:
-        selected = relations.index.to_frame(index=False).groupby("kind", sort=False)
-        selected = selected.entry_index.unique()
+        selected = entries_by_kind(relations)
         for name, mask in masks.items():
             included = np.zeros_like(mask)
             included.flat[selected.get(name, [])] = True
@@ -543,7 +538,6 @@ def coef(
             columns=columns,
             index=pd.MultiIndex.from_tuples([], names=["unit", "parameter"]),
         )
-    entries["trait"] = entity_labels(entries.trait_index, constant.trait.values)
     unit_records = constant.attrs["units"]
     if component == "measurement":
         entries["_entry_order"] = np.arange(len(entries))
@@ -563,17 +557,8 @@ def coef(
                 constant.unit_response_format.values[indices],
             )
         )
-        entries["statement"] = entity_labels(
-            entries.statement_index, constant.statement_label.values
-        )
-        entries["pair"] = measurement_pair_labels(
-            constant, entries.pair_index.to_numpy(dtype=int), indices
-        )
-        entries["position"] = pd.Series(
-            np.where(entries.threshold_position >= 0, entries.threshold_position + 1, pd.NA),
-            index=entries.index,
-            dtype=object,
-        )
+        entries = entries.assign(**measurement_entry_labels(constant, entries))
+        entries["position"] = entries.position.astype(object).where(entries.position > 0, pd.NA)
         entries["category"] = pd.Series(
             [
                 unit_records[unit]["scale"]["categories"][category] if category >= 0 else pd.NA
@@ -594,6 +579,7 @@ def coef(
         ]
         context_fields = ["channel", "model_response_format"]
     else:
+        entries["trait"] = entity_labels(entries.trait_index, constant.trait.values)
         names = constant.unit_model.values[relations.unit_index.values]
         models = (
             relations.assign(model=names)

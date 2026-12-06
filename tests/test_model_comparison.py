@@ -3,6 +3,7 @@
 from math import exp, log
 from statistics import pvariance
 
+import jax
 import numpy as np
 import pytest
 import xarray as xr
@@ -46,6 +47,19 @@ def test_waic_matches_scalar_probability_definition():
     assert_allclose(result.WAIC, -2 * sum(expected), atol=1e-12)
     assert_allclose(result.se_elpd, (3 * pvariance(expected)) ** 0.5, atol=1e-12)
     assert_allclose(result.se_WAIC, 2 * result.se_elpd)
+
+
+def test_comparison_preserves_host_float64_with_jax_x64_disabled():
+    offsets = np.arange(4, dtype=np.float64) / 8
+    baseline = -(2**24)
+    logp = labelled_logp(np.broadcast_to(baseline + offsets[None, :, None], (2, 4, 1)))
+    with jax.enable_x64(False):
+        waic_result, dic_result = waic(logp), dic(logp)
+    assert waic_result.elpd_waic.dtype == dic_result.DIC.dtype == np.dtype("float64")
+    assert_allclose(waic_result.p_waic_i, [5 / 256], rtol=0, atol=1e-15)
+    expected = log(sum(map(exp, offsets)) / 4) - 5 / 256
+    assert_allclose(waic_result.elpd_waic - baseline, expected, rtol=0, atol=2e-9)
+    assert_allclose(dic_result.pV_chain, [5 / 96] * 2, rtol=0, atol=1e-15)
 
 
 def test_reordering_preserves_metrics_but_chain_reassignment_changes_dic():

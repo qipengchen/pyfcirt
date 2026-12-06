@@ -14,7 +14,7 @@ For R, see the [R API reference](reference/r_api.md).
 | [`model.add_items()`](reference/generated/pyfcirt.Model.md#add-an-individual-item-response-table) | Register a design and responses for binary or rating items. |
 | [`model.prepare()`](reference/generated/pyfcirt.Model.md#prepare-data) | Validate the design and responses and prepare the model for fitting. |
 | [`model.prepared`](reference/generated/pyfcirt.PreparedInputs.md) | Access the read-only prepared inputs, including parameter layouts and observation coordinates. |
-| [`model.data_coverage()`](reference/generated/pyfcirt.data_coverage.md) | Check numbers of respondents, administered units, answers, and missing responses. |
+| [`model.data_coverage()`](reference/generated/pyfcirt.data_coverage.md) | Check respondents, administrations, and missing responses, with link before category counts when shown. |
 | [`model.response_data()`](reference/generated/pyfcirt.response_data.md) | Inspect observed response records. |
 
 See [observed response distributions](reference/summaries.md#observed-response-distributions)
@@ -49,7 +49,7 @@ See the [Regression reference](reference/generated/pyfcirt.Regression.md).
 | [`fc.predictive_view()`](reference/generated/pyfcirt.predictive_view.md) | Select observed and replicated answers for one block or item. |
 | [`model.chi_ppp()`](reference/generated/pyfcirt.chi_ppp.md) | Run a posterior predictive check for categorical responses using a Pearson discrepancy. |
 | [`fc.plot_ppp()`](reference/generated/pyfcirt.plot_ppp.md) | Plot results of the posterior predictive check. |
-| [`model.residuals()`](reference/generated/pyfcirt.residuals.md) | Calculate observed-minus-expected responses to locate discrepancies. |
+| [`model.residuals()`](reference/generated/pyfcirt.residuals.md) | Calculate observed-minus-expected responses for an answered form. |
 
 For convergence diagnostics, use [ArviZ summary](https://python.arviz.org/en/stable/api/generated/arviz.summary.html)
 or [rank and distribution plots](https://python.arviz.org/projects/plots/en/stable/api/generated/arviz_plots.plot_rank_dist.html)
@@ -71,8 +71,8 @@ likelihood is reused only for the posterior run that produced it.
 | API | Purpose |
 | --- | --- |
 | [`model.coef()`](reference/generated/pyfcirt.coef.md) | Summarize measurement parameters and their posterior uncertainty. |
-| [`model.dif_summary()`](reference/dif.md#summarize-dif) | Summarize posterior DIF contrasts between respondent profiles and optionally report per-parameter Bayes factors for a two-group TIRT contrast (experimental). |
-| [`model.trait_summary()`](reference/generated/pyfcirt.trait_summary.md) | Summarize population trait means, standard deviations, and correlations. |
+| [`model.dif_summary()`](reference/dif.md#summarize-dif) | Summarize posterior DIF contrasts between nonmissing endpoints and optionally report per-parameter Bayes factors for a two-group TIRT contrast (experimental). |
+| [`model.trait_summary()`](reference/generated/pyfcirt.trait_summary.md) | Summarize population trait means, standard deviations, and correlations from uniquely labelled samples. |
 | [`model.idata.posterior["theta"]`](reference/results.md#inspect-or-export-results) | Access the posterior draws for each respondent's trait scores. |
 | [`model.parameter_point()`](reference/generated/pyfcirt.parameter_point.md) | Extract posterior means or one joint draw as labelled final parameter values. |
 | [`fc.plot_ridge()`](reference/generated/pyfcirt.plot_ridge.md) | Plot the posterior distributions of selected trait scores. |

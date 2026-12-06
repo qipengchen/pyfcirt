@@ -27,7 +27,8 @@ Summarize the population's trait means, SDs and correlations.
 : Additional keyword arguments for `arviz_stats.summary()`. Use `var_names`
   to select moment variables, `coords` to select labels, `kind` to select
   statistics, and `round_to` to set precision. To subset posterior samples,
-  pass the original `chain` and `draw` labels in `coords`.
+  pass the original `chain` and `draw` labels in `coords`. Each selected sample
+  axis must retain at least one label and every label on it must be unique.
 
 ## Returns
 

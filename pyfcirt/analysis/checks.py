@@ -10,14 +10,15 @@ import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.output import posterior_samples, prepare_output
-from pyfcirt.analysis.prediction import (
+from pyfcirt.analysis.output import (
     SOURCE_COORDS,
-    native_forward,
-    sample_responses,
-    take_states,
+    matches_cached_samples,
+    posterior_samples,
+    prepare_output,
+    source_coords,
 )
-from pyfcirt.common.validation import has_labelled_axes, validate_seed
+from pyfcirt.analysis.prediction import native_forward, sample_responses, take_states
+from pyfcirt.common.validation import validate_seed
 
 
 def _prediction_states(model, predictions):
@@ -31,14 +32,14 @@ def _prediction_states(model, predictions):
         raise ValueError("Predictions must declare posterior_run_id")
     if replicas.attrs["posterior_run_id"] != run:
         raise ValueError("Predictions belong to a different posterior operation")
-    present = [name in replicas.coords for name in SOURCE_COORDS]
+    sources = source_coords(replicas)
     positions = None
-    if any(present):
-        if not all(present) or replicas.sizes["chain"] != 1:
+    if sources:
+        if len(sources) != len(SOURCE_COORDS) or replicas.sizes["chain"] != 1:
             raise ValueError(
                 "Selected predictions require paired source_chain/source_draw coordinates"
             )
-        if any(replicas[name].dims != ("draw",) for name in SOURCE_COORDS):
+        if any(value.dims != ("draw",) for value in sources.values()):
             raise ValueError("Predictive source labels must use the draw dimension")
         chain = posterior.get_index("chain").get_indexer(replicas.source_chain.values)
         draw = posterior.get_index("draw").get_indexer(replicas.source_draw.values)
@@ -312,10 +313,9 @@ def chi_ppp(
     indicator = xr.DataArray(indicator.astype(float), dims=dims, coords=coords)
     result["PPP"] = indicator.mean(("chain", "draw")).where(n_obs > 0)
     result["n_obs"] = n_obs
-    for name in SOURCE_COORDS:
-        if name in replicas.coords:
-            result = result.assign_coords({name: replicas[name]})
-    ordered = not any(name in replicas.coords for name in SOURCE_COORDS)
+    sources = source_coords(replicas)
+    result = result.assign_coords(sources)
+    ordered = not sources
     if ordered and replicas.sizes["draw"] >= 4:
         from arviz_stats import mcse
 
@@ -361,7 +361,7 @@ def chi_ppp(
                     "chain": replicas.chain,
                     "draw": replicas.draw,
                     "obs": constant.obs.values[selected],
-                    **{name: replicas[name] for name in SOURCE_COORDS if name in replicas.coords},
+                    **sources,
                 },
                 attrs=result.attrs,
             )
@@ -377,22 +377,18 @@ def _cached_residual_inputs(model, posterior, expected):
         return cached
     for group in ("response_probabilities", "response_parameters"):
         node = model.idata.get(group)
-        if (
-            node is None
-            or node.attrs.get("posterior_run_id") != run
-            or node.attrs.get("prediction_run_id") is None
-        ):
+        if node is None or node.attrs.get("prediction_run_id") is None:
             continue
         values = node.to_dataset()
-        if any(name in values.coords for name in SOURCE_COORDS) or not has_labelled_axes(
-            values, ("chain", "draw")
+        if source_coords(values) or not matches_cached_samples(
+            values, posterior, run, node.attrs.get("posterior_run_id")
         ):
-            continue
-        if any(not values.indexes[dim].equals(posterior.indexes[dim]) for dim in ("chain", "draw")):
             continue
         names = [
             name for name in values if name in expected and values[name].dims == expected[name]
         ]
+        if not names:
+            continue
         try:
             selected = prepare_output(model.prepared, values[names], group)
         except ValueError:
@@ -419,7 +415,7 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
     """
     posterior = posterior_samples(model.idata, mcmc=True)
     prepared = model.prepared
-    if any(batch.y is None for batch in prepared.batches):
+    if not prepared.batches or any(batch.y is None for batch in prepared.batches):
         raise ValueError("Residuals require actual observed responses")
     expected = {}
     for batch in prepared.batches:
@@ -434,10 +430,10 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
         )
     result = {}
     for batch in prepared.batches:
-        observation_coords = {batch.obs_dim: prepared.constant_data[batch.obs_dim]}
-        observed = xr.DataArray(batch.y, dims=batch.obs_dim, coords=observation_coords)
+        coords = {batch.obs_dim: prepared.constant_data[batch.obs_dim]}
         if batch.likelihood_kind == "beta":
             alpha, beta = (evaluated[name] for name in batch.distribution_names)
+            observed = xr.DataArray(batch.y, coords=coords, dims=batch.obs_dim)
             value = observed - alpha / (alpha + beta)
         else:
             (name,) = batch.distribution_names
@@ -455,12 +451,11 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
                     coords={batch.category_dim: probability[batch.category_dim]},
                 )
                 actual = xr.DataArray(
-                    np.asarray(labels)[batch.y],
-                    dims=batch.obs_dim,
-                    coords=observation_coords,
+                    np.asarray(labels)[batch.y], coords=coords, dims=batch.obs_dim
                 )
                 value = actual - (probability * scores).sum(batch.category_dim)
             else:
+                observed = xr.DataArray(batch.y, coords=coords, dims=batch.obs_dim)
                 value = (observed == probability[batch.category_dim]).astype(float) - probability
         result[f"{batch.name}_residual"] = value
     return xr.Dataset(

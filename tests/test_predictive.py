@@ -432,12 +432,15 @@ def test_native_forward_final_theta_preserves_typed_person_coordinates(supplied_
 
 
 @pytest.mark.parametrize("seed", [-1, True, 1.5])
-def test_invalid_predictive_seed_rejects_before_model_access(seed):
-    with pytest.raises(ValueError, match="random_seed"):
-        fc.posterior_predictive(None, random_seed=seed)
-
-
 @pytest.mark.parametrize("operation", [fc.posterior_predictive, fc.prior_predictive])
+def test_invalid_predictive_seed_rejects_before_model_access(operation, seed):
+    with pytest.raises(ValueError, match="random_seed"):
+        operation(None, random_seed=seed)
+
+
+@pytest.mark.parametrize(
+    "operation", [fc.posterior_predictive, fc.prior_predictive, fc.log_likelihood]
+)
 def test_prediction_boolean_controls_are_strict(operation):
     with pytest.raises(TypeError, match="boolean"):
         operation(None, store=1)
@@ -740,7 +743,7 @@ def test_log_likelihood_reuses_shuffled_complete_batches(
     xr.testing.assert_identical(model.idata["log_likelihood"].response, partial)
 
 
-@pytest.mark.parametrize("run", [None, "stale", "current"])
+@pytest.mark.parametrize("run", [None, "stale", "current", "missing_response"])
 def test_log_likelihood_requires_matching_posterior_run(supplied_model, run):
     model = supplied_model
     expected = fc.log_likelihood(model, progressbar=False)
@@ -754,6 +757,8 @@ def test_log_likelihood_requires_matching_posterior_run(supplied_model, run):
         del cached.attrs["posterior_run_id"]
     elif run == "stale":
         cached.attrs["posterior_run_id"] = run
+    elif run == "missing_response":
+        cached = cached.drop_vars("response")
     model.idata["log_likelihood"] = cached
 
     actual = fc.log_likelihood(model, store=False, progressbar=False)

@@ -177,6 +177,13 @@ def test_dif_evidence_validates_seed_and_scale_and_preserves_empty_columns(monke
     assert empty.columns.equals(expected.columns)
 
 
+@pytest.mark.parametrize("endpoint", [np.nan, np.array(["A", "B"]), ["A"], None])
+def test_dif_rejects_malformed_endpoints_before_comparing(endpoint):
+    model = _tirt("laplace")
+    with pytest.raises(ValueError, match="contrast endpoints must be nonmissing predictor values"):
+        model.dif_summary(contrasts={"site": (endpoint, "B")})
+
+
 def test_bayes_factor_rejects_a_single_comparison_from_three_groups():
     model = _tirt("laplace", sites=("A", "B", "C"))
     model.attach_samples(_prior_as_samples(model, draws=80))

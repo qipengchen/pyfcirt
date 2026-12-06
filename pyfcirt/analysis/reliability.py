@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from numbers import Integral
 from typing import TYPE_CHECKING
 
 import jax.numpy as jnp
@@ -14,8 +15,8 @@ from pyfcirt.analysis.information import (
     parameter_point_for_information,
     response_fisher,
 )
-from pyfcirt.analysis.output import posterior_samples
-from pyfcirt.common.validation import has_labelled_axes, validate_seed
+from pyfcirt.analysis.output import APPROXIMATE_METHODS, posterior_samples
+from pyfcirt.common.validation import has_labelled_axes, identifier, validate_seed
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -43,7 +44,7 @@ def empirical_reliability(
             raise ValueError(f"{name} requires person and optionally trait dimensions")
         if not has_labelled_axes(value, value.dims):
             raise ValueError(f"{name} requires nonempty unique coordinates")
-        if value.dtype.kind not in "iuf" or not bool(jnp.isfinite(value.values).all()):
+        if value.dtype.kind not in "iuf" or not np.isfinite(value.values).all():
             raise ValueError(f"{name} must contain finite real, non-boolean values")
     if set(mean.dims) != set(variance.dims):
         raise ValueError("mean and variance must have identical dimensions and labels")
@@ -56,10 +57,10 @@ def empirical_reliability(
     variance = variance.sel({dim: mean[dim] for dim in mean.dims}).transpose(*mean.dims)
     if mean.sizes["person"] < 2 or bool((variance < 0).any()):
         raise ValueError("Reliability requires at least two persons and nonnegative variances")
-    score_variance = jnp.var(jnp.asarray(mean.values), axis=mean.get_axis_num("person"), ddof=1)
-    uncertainty = jnp.mean(jnp.asarray(variance.values), axis=variance.get_axis_num("person"))
+    score_variance = mean.var("person", ddof=1, keep_attrs=False)
+    uncertainty = variance.mean("person", keep_attrs=False)
     denominator = score_variance + uncertainty if method == "ratio" else score_variance
-    if not bool(jnp.isfinite(denominator).all()) or bool((denominator <= 0).any()):
+    if not np.isfinite(denominator.values).all() or bool((denominator <= 0).any()):
         raise ValueError(f"{method} reliability has an undefined denominator")
     coefficient = (
         score_variance / denominator if method == "ratio" else 1 - uncertainty / denominator
@@ -78,12 +79,11 @@ def empirical_reliability(
         if source["approximate"] not in (False, True):
             raise ValueError("approximate metadata must be a boolean or 0/1 flag")
         source["approximate"] = int(source["approximate"])
-    dims = tuple(dim for dim in mean.dims if dim != "person")
     return xr.Dataset(
         dict(
-            reliability=(dims, np.asarray(coefficient)),
-            score_variance=(dims, np.asarray(score_variance)),
-            mean_posterior_variance=(dims, np.asarray(uncertainty)),
+            reliability=coefficient.variable,
+            score_variance=score_variance.variable,
+            mean_posterior_variance=uncertainty.variable,
             n_person=xr.DataArray(mean.sizes["person"]),
         ),
         coords={name: value for name, value in mean.coords.items() if "person" not in value.dims},
@@ -99,8 +99,6 @@ def empirical_reliability(
 
 def reliability(model: Model, *, method="ratio", person_ids: Sequence | None = None) -> xr.Dataset:
     """Summarize genuine theta samples, including explicitly sourced approximate samples."""
-    from pyfcirt.common.validation import identifier
-
     posterior = posterior_samples(model.idata)
     if "theta" not in posterior or set(posterior.theta.dims) != {
         "chain",
@@ -116,12 +114,13 @@ def reliability(model: Model, *, method="ratio", person_ids: Sequence | None = N
         ):
             raise TypeError("person_ids must be an ordered sequence")
         labels = tuple(identifier(value, "person_ids") for value in person_ids)
-        if len(set(labels)) != len(labels) or set(labels) - set(theta.person.values):
+        positions = theta.get_index("person").get_indexer(labels)
+        if len(set(labels)) != len(labels) or (positions < 0).any():
             raise ValueError("person_ids contains duplicate or unknown persons")
-        theta = theta.sel(person=np.asarray(labels, dtype=object))
+        theta = theta.isel(person=positions)
     if theta.sizes["chain"] * theta.sizes["draw"] < 2:
         raise ValueError("Reliability requires at least two posterior states")
-    if theta.dtype.kind not in "iuf" or not bool(jnp.isfinite(theta.values).all()):
+    if theta.dtype.kind not in "iuf" or not np.isfinite(theta.values).all():
         raise ValueError("Final theta samples must be finite real values")
     mean = theta.mean(("chain", "draw"))
     variance = theta.var(("chain", "draw"), ddof=1)
@@ -130,10 +129,8 @@ def reliability(model: Model, *, method="ratio", person_ids: Sequence | None = N
         for field in _SOURCE_FIELDS
         if field in posterior.attrs or field in model.idata.attrs
     }
-    source.setdefault(
-        "approximate", source.get("inference_method") in {"advi", "fullrank_advi", "map_laplace"}
-    )
-    mean.attrs = variance.attrs = source
+    source.setdefault("approximate", source.get("inference_method") in APPROXIMATE_METHODS)
+    mean.attrs, variance.attrs = source, source.copy()
     return empirical_reliability(mean, variance, method=method)
 
 
@@ -178,17 +175,20 @@ def information_reliability(
     for name, value in (("points", points), ("refine_points", refine_points)):
         if (
             isinstance(value, bool)
-            or not isinstance(value, int)
+            or not isinstance(value, Integral)
             or value < 2
             or value & (value - 1)
         ):
             raise ValueError(f"{name} must be a power of two >=2")
     if refine_points <= points:
         raise ValueError("refine_points must exceed points")
-    if any(isinstance(v, bool) or not isinstance(v, int) for v in (scrambles, chunk_size)):
+    if any(isinstance(v, bool) or not isinstance(v, Integral) for v in (scrambles, chunk_size)):
         raise TypeError("scrambles and chunk_size must be integers")
     if scrambles < 2 or chunk_size < 1:
         raise ValueError("Use at least two scrambles and a positive chunk_size")
+    points, refine_points, scrambles, chunk_size = map(
+        int, (points, refine_points, scrambles, chunk_size)
+    )
     random_seed = validate_seed(random_seed, allow_none=False)
     point = parameter_point_for_information(model, None, draw, None, posterior=posterior)
     bindings = model._bindings
@@ -287,7 +287,8 @@ def information_reliability(
                     "Information covariance is nonfinite or has a negative variance"
                 )
             high = high.at[scramble].add(variance.sum(axis=0))
-            low = low.at[scramble].add(variance[: max(0, min(count, points - start))].sum(axis=0))
+            if start < points:
+                low = low.at[scramble].add(variance[: points - start].sum(axis=0))
     high /= refine_points
     low /= points
     prior_variance = jnp.diag(covariance)
