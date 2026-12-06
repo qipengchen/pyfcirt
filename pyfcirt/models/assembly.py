@@ -81,6 +81,7 @@ class ModelGraph:
                 regression=theta_regression,
             )
             theta = factory.bindings["theta"]
+            outputs = factory.bindings.keys() | factory.reported
             if prepared.marginal_correlation:
                 pm.Deterministic(
                     MARGINAL_CORRELATION,
@@ -89,8 +90,6 @@ class ModelGraph:
                     )[2],
                     dims=("trait", "trait_aux"),
                 )
-            outputs = factory.bindings.keys() | factory.reported
-            if MARGINAL_CORRELATION in model.named_vars:
                 outputs.add(MARGINAL_CORRELATION)
             graph = cls(
                 model=model,
@@ -347,25 +346,25 @@ class ModelGraph:
         distribution_names = batch.distribution_names
         requested_distribution = pending.intersection(distribution_names)
         rank = batch.likelihood_kind == "rank"
-        needs_rank_logp = rank and likelihood in pending
-        if log_name in pending or requested_distribution or needs_rank_logp:
-            dims = (batch.obs_dim,) if beta else (batch.obs_dim, batch.category_dim)
+        requested_logp = log_name in pending
+        requested_likelihood = likelihood in pending
+        dims = (batch.obs_dim,) if beta else (batch.obs_dim, batch.category_dim)
+        if rank and (requested_logp or requested_distribution or requested_likelihood):
+            if log_name not in self.model.named_vars:
+                categories = np.arange(len(batch.events.labels), dtype=native.dtype)
+                pm.Deterministic(log_name, pm.logp(native, categories[:, None]).T, dims=dims)
+        if requested_logp or requested_distribution:
             if rank:
-                if log_name not in self.model.named_vars:
-                    categories = np.arange(len(batch.events.labels), dtype=native.dtype)
-                    pm.Deterministic(log_name, pm.logp(native, categories[:, None]).T, dims=dims)
                 outputs = (self.model[log_name],)
             else:
                 node = native.owner
                 outputs = node.op.dist_params(node)
-                if log_name in pending:
+                if requested_logp:
                     pm.Deterministic(log_name, outputs[0], dims=dims)
-            if requested_distribution:
-                values = outputs if beta else (pt.exp(outputs[0]),)
-                for name, value in zip(distribution_names, values, strict=True):
-                    if name in requested_distribution:
-                        pm.Deterministic(name, value, dims=dims)
-        if likelihood in pending:
+            for name, value in zip(distribution_names, outputs, strict=True):
+                if name in requested_distribution:
+                    pm.Deterministic(name, value if beta else pt.exp(value), dims=dims)
+        if requested_likelihood:
             logp = (
                 StableCategorical.logp(batch.y, self.model[log_name])
                 if rank

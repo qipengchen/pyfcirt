@@ -33,7 +33,7 @@ class PopulationFactory:
         sd = parameters["population_sd"]
         scale = sd if len(covariance_layout.shape) == 3 else sd[0]
         covariance = parameter_factory.bind(
-            "covariance", wrap_jax(cls._covariance, allow_eval=False)(correlation, scale)
+            "covariance", correlation * scale[..., :, None] * scale[..., None, :]
         )
         person_mean, person_covariance = wrap_jax(cls.moments, allow_eval=False)(
             layout.person_group,
@@ -76,13 +76,11 @@ class PopulationFactory:
             len(layout.noncentered_index),
         )
         if centered_count:
-            centered_mean, centered_covariance = wrap_jax(cls._centered_moments, allow_eval=False)(
-                person_mean, person_covariance, layout.centered_index
-            )
+            index = layout.centered_index
             theta_centered = pm.MvNormal(
                 "theta_centered_raw",
-                mu=centered_mean,
-                cov=centered_covariance,
+                mu=person_mean[:, index],
+                cov=person_covariance[:, index[:, None], index],
                 shape=(person_count, centered_count),
                 dims=("person", "centered_trait"),
             )
@@ -197,17 +195,7 @@ class PopulationFactory:
         return result.at[:, noncentered_index].set(remaining)
 
     @staticmethod
-    def _covariance(correlation, sd):
-        return (
-            jnp.asarray(correlation) * jnp.asarray(sd)[..., :, None] * jnp.asarray(sd)[..., None, :]
-        )
-
-    @staticmethod
     def _from_covariance(covariance, *, xp=jnp):
         covariance = xp.asarray(covariance)
         sd = xp.sqrt(xp.diagonal(covariance, axis1=-2, axis2=-1))
         return covariance / (sd[..., :, None] * sd[..., None, :]), sd
-
-    @staticmethod
-    def _centered_moments(mean, covariance, index):
-        return mean[:, index], covariance[:, index[:, None], index]

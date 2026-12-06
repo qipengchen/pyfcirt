@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial, wraps
+from math import lgamma
 from typing import TYPE_CHECKING
 
 import jax
@@ -184,14 +185,7 @@ class ParameterFactory:
                 if noncentered:
                     node = declaration.owner
                     mean, scale = node.op.dist_params(node)
-                    draw = self.scaled(
-                        name,
-                        pm.Normal.dist(mu=0, sigma=1),
-                        scale,
-                        offset=mean,
-                        shape=shape,
-                        noncentered=True,
-                    )
+                    draw = mean + scale * pm.Normal(name, 0, 1, shape=shape)
                 else:
                     draw = bind_prior(declaration, name=name, shape=shape)
             yield positions, draw
@@ -208,14 +202,7 @@ class ParameterFactory:
             )
         family = binding.conditional["family"]
         if binding.noncentered:
-            draw = cls.scaled(
-                name,
-                pm.Normal.dist(mu=0, sigma=1),
-                scale,
-                offset=mean,
-                shape=(size,),
-                noncentered=True,
-            )
+            draw = mean + scale * pm.Normal(name, 0, 1, shape=(size,))
             return pt.exp(draw) if family == "LogNormal" else draw
         distribution = getattr(pm, family)
         bounds = binding.conditional["bounds"]
@@ -305,10 +292,10 @@ class ParameterFactory:
         value = pt.specify_shape(value, (*value.type.shape[:-1], count))
         distribution = prior_with_parameters(prior, *cls._ordered_parameters(prior, parameters))
         density = pm.logp(distribution, value)
+        normalizer = pt.constant(lgamma(count + 1), dtype=density.dtype)
         return pt.where(
             pt.all(pt.diff(value, axis=-1) > 0, axis=-1),
-            pt.sum(density, axis=-1)
-            + pt.gammaln(pt.as_tensor_variable(count + 1, dtype=density.dtype)),
+            pt.sum(density, axis=-1) + normalizer,
             -np.inf,
         )
 
@@ -363,6 +350,12 @@ def slot_values(batch, parameters, person_effects):
     return result
 
 
+def keyed_loading(values, batch):
+    """Apply the prepared statement signs in the loading's own dtype."""
+    loading = values["loading_magnitude"]
+    return loading * pt.cast(batch.keying, loading.dtype)
+
+
 def register_response(batch, distribution, *, forward=False):
     """Register a marginal RV for observed responses or forward generation."""
     if batch.y is None and not forward:
@@ -398,7 +391,8 @@ def response_rv(
     output = wrap_jax(response_kernel, allow_eval=False)(*arguments, **options)
     if beta:
         alpha, beta_shape = output
-        alpha = check_parameters(alpha, *checks, msg=message)
+        if checks:
+            alpha = check_parameters(alpha, *checks, msg=message)
         distribution = pm.Beta.dist(alpha=alpha, beta=beta_shape, size=size)
     else:
         logs = check_parameters(output, *checks, msg=message) if checks else output

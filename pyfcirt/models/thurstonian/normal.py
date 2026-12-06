@@ -20,9 +20,11 @@ def comparison_rv(
     arguments,
     direction,
     *,
+    thresholds,
     size,
     beta,
     precision,
+    categorical_arguments=None,
     checks=(),
     restriction="",
     batch=None,
@@ -36,23 +38,28 @@ def comparison_rv(
             if beta
             else "Categorical comparisons do not accept precision"
         )
-    arguments = {name: categorical._tensor(value, name=name) for name, value in arguments.items()}
-    orientation = categorical._tensor(direction, name="direction")
+    parameters = categorical.static_tensors(*arguments.values(), names=arguments)
+    thresholds = categorical.static_tensor(thresholds, name="thresholds")
+    parameters += (thresholds,)
+    if categorical_arguments is not None:
+        parameters += categorical.static_tensors(
+            *categorical_arguments.values(), names=categorical_arguments
+        )
+    orientation = categorical.static_tensor(direction, name="direction")
     valid = pt.eq(pt.abs(orientation), 1)
     if beta:
-        precision = categorical._tensor(precision, name="precision")
-        arguments["precision"] = precision
+        precision = categorical.static_tensor(precision, name="precision")
+        parameters += (precision,)
         support = precision > 0
         message = "precision > 0"
     else:
-        thresholds = arguments["thresholds"]
         if thresholds.ndim < 1 or thresholds.type.shape[-1] < 1:
             raise ValueError("thresholds require a final ordered-boundary axis of length >= 1")
         support = thresholds[..., 1:] > thresholds[..., :-1]
         message = "thresholds must be strictly increasing"
     return response_rv(
         kernel,
-        tuple(arguments.values()),
+        parameters,
         size=size,
         batch=batch,
         beta=beta,
@@ -71,15 +78,18 @@ def utility_difference(utility):
     return utility[..., 0] - utility[..., 1]
 
 
+def _link_logcdf(link, message):
+    if link == "probit":
+        return log_ndtr
+    if link == "logit":
+        return log_sigmoid
+    raise ValueError(message)
+
+
 def interval_log_probs(boundaries, *, link="probit"):
     """Return ordered-interval log probabilities without subtracting rounded CDFs."""
     boundaries = jnp.asarray(boundaries)
-    if link == "probit":
-        logcdf = log_ndtr
-    elif link == "logit":
-        logcdf = log_sigmoid
-    else:
-        raise ValueError("Interval link must be 'probit' or 'logit'")
+    logcdf = _link_logcdf(link, "Interval link must be 'probit' or 'logit'")
     first = logcdf(boundaries[..., :1])
     lower, upper = boundaries[..., :-1], boundaries[..., 1:]
     # Reflect right-tail intervals before evaluating either CDF branch.
@@ -93,28 +103,29 @@ def interval_log_probs(boundaries, *, link="probit"):
 def beta_shapes(eta, precision, *, link):
     """Compute complementary Beta shapes, exposing underflow rather than clipping it."""
     eta, precision = jnp.asarray(eta), jnp.asarray(precision)
-    if link == "probit":
-        logcdf = log_ndtr
-    elif link == "logit":
-        logcdf = log_sigmoid
-    else:
-        raise ValueError("Beta comparison link must be 'probit' or unscaled 'logit'")
+    logcdf = _link_logcdf(link, "Beta comparison link must be 'probit' or unscaled 'logit'")
     return precision * jnp.exp(logcdf(eta)), precision * jnp.exp(logcdf(-eta))
+
+
+def _beta_parameters(contrast, intercept, precision, direction, *, link):
+    """Apply the unscaled link to the oriented contrast minus its offset."""
+    eta = jnp.asarray(direction) * (contrast - jnp.asarray(intercept))
+    return beta_shapes(eta, precision, link=link)
+
+
+def _require_int(value, minimum, message):
+    if isinstance(value, bool) or not isinstance(value, Integral) or value < minimum:
+        raise ValueError(message)
 
 
 def sobol_rule(dimension, *, n_points, seed):
     """Validate a fixed-node rule before its first marginal likelihood is needed."""
-    if isinstance(dimension, bool) or not isinstance(dimension, Integral) or dimension < 1:
-        raise ValueError("dimension must be a positive integer")
-    if (
-        isinstance(n_points, bool)
-        or not isinstance(n_points, Integral)
-        or n_points < 128
-        or n_points & (n_points - 1)
-    ):
-        raise ValueError("n_points must be a power of two, at least 128")
-    if isinstance(seed, bool) or not isinstance(seed, Integral) or seed < 0:
-        raise ValueError("seed must be a nonnegative integer")
+    _require_int(dimension, 1, "dimension must be a positive integer")
+    points_message = "n_points must be a power of two, at least 128"
+    _require_int(n_points, 128, points_message)
+    if n_points & (n_points - 1):
+        raise ValueError(points_message)
+    _require_int(seed, 0, "seed must be a nonnegative integer")
     return partial(_sobol_nodes, int(dimension), int(n_points), int(seed))
 
 
@@ -151,8 +162,7 @@ def region_logcdf(upper, mean, covariance, *, nodes, chunk_size=128):
         raise ValueError("upper, mean and covariance must have aligned Gaussian dimensions")
     if nodes.ndim != 2 or nodes.shape[1] != dimension - 1 or nodes.shape[0] < 1:
         raise ValueError("nodes must have shape (n_points, dimension - 1)")
-    if isinstance(chunk_size, bool) or not isinstance(chunk_size, Integral) or chunk_size < 1:
-        raise ValueError("chunk_size must be a positive integer")
+    _require_int(chunk_size, 1, "chunk_size must be a positive integer")
     limits = upper - mean
     if dimension == 1:
         return log_ndtr(limits[..., 0] / jnp.sqrt(covariance[..., 0, 0]))
@@ -177,23 +187,19 @@ def region_logcdf(upper, mean, covariance, *, nodes, chunk_size=128):
 
             def dimension_step(state, index):
                 previous, log_weight = state
-                shift = jnp.sum(previous * factor[index], axis=-1)
+                shift = previous @ factor[index, :-1]
                 mass = log_ndtr((limit[index] - shift) / factor[index, index])
-                previous = lax.cond(
-                    index < dimension - 1,
-                    lambda values: values.at[:, index].set(
-                        ndtri_exp(log_uniforms[:, index] + mass)
-                    ),
-                    lambda values: values,
-                    previous,
-                )
+                previous = previous.at[:, index].set(ndtri_exp(log_uniforms[:, index] + mass))
                 return (previous, log_weight + mass), None
 
             initial = (
-                jnp.zeros((chunk_size, dimension), dtype=limit.dtype),
+                jnp.zeros((chunk_size, dimension - 1), dtype=limit.dtype),
                 jnp.zeros((chunk_size,), dtype=limit.dtype),
             )
-            (_, log_weight), _ = lax.scan(dimension_step, initial, jnp.arange(dimension))
+            (previous, log_weight), _ = lax.scan(dimension_step, initial, jnp.arange(dimension - 1))
+            # The last conditional mass contributes a weight but needs no draw.
+            final_shift = previous @ factor[-1, :-1]
+            log_weight += log_ndtr((limit[-1] - final_shift) / factor[-1, -1])
             # Padding belongs only to the final numerical chunk, never to response support.
             weights = jnp.where(keep, log_weight, -jnp.inf)
             maximum = lax.stop_gradient(jnp.maximum(previous_max, jnp.max(weights)))

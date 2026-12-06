@@ -34,7 +34,8 @@ class _RoleDefault:
 
     ordinary: Callable
     family: str | None = None
-    center: float = 0.0
+    intercept_center: float = 0.0
+    intercept_sd: float = 1.0
     bounds: tuple | None = None
     link: str = "identity"
     coefficient_sd: float = 1.0
@@ -53,7 +54,7 @@ def _normal_role(mu=0.0, sigma=1.0, *, bounds=None):
             )
         ),
         family="Normal" if bounds is None else "TruncatedNormal",
-        center=mu,
+        intercept_center=mu,
         bounds=bounds,
     )
 
@@ -62,22 +63,46 @@ def _loading_role(mu=0.0, sigma=0.5):
     return _RoleDefault(
         ordinary=lambda: pm.LogNormal.dist(mu=mu, sigma=sigma),
         family="LogNormal",
-        center=mu,
+        intercept_sd=0.5,
         link="log",
         coefficient_sd=0.25,
         residual_sd=0.2,
     )
 
 
-def _copy_priors(priors, *, allowed: frozenset[str]) -> Mapping:
-    """Check declaration keys/types; prepared layouts own native domain validation."""
-    values = {} if priors is None else dict(priors)
-    if unknown := values.keys() - allowed:
-        raise ValueError(f"Unknown prior roles: {sorted(unknown)}")
-    for role, prior in values.items():
-        if not isinstance(prior, TensorVariable):
-            raise TypeError(f"{role}: a prior must be a native pm.*.dist random variable")
-    return MappingProxyType(values)
+@dataclass(frozen=True, kw_only=True)
+class _PriorSpec:
+    """Keep native prior declarations immutable across preparation and copying."""
+
+    priors: Mapping[str, TensorVariable] | None = None
+    defaults: ClassVar[Mapping] = {}
+    extra_roles: ClassVar[frozenset[str]] = frozenset()
+
+    def __deepcopy__(self, memo):
+        return self  # Frozen declarations retain native prior templates by identity.
+
+    def __post_init__(self):
+        object.__setattr__(self, "priors", self._copy_priors())
+
+    def _copy_priors(self) -> Mapping:
+        """Check declaration keys and types before native domain validation."""
+        values = {} if self.priors is None else dict(self.priors)
+        if unknown := values.keys() - (self.defaults.keys() | self.extra_roles):
+            raise ValueError(f"Unknown prior roles: {sorted(unknown)}")
+        for role, prior in values.items():
+            if not isinstance(prior, TensorVariable):
+                raise TypeError(f"{role}: a prior must be a native pm.*.dist random variable")
+        return MappingProxyType(values)
+
+    def _role_default(self, role):
+        if role not in self.defaults:
+            raise ValueError(f"{type(self).__name__} has no built-in default for {role}")
+        return self.defaults[role]
+
+
+def _require_choice(value, choices, message):
+    if value not in choices:
+        raise ValueError(message)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -157,14 +182,11 @@ _BETA_COMPARISON = (
 
 
 @dataclass(frozen=True, kw_only=True)
-class MeasurementSpec:
-    """Share immutable declarations, without a model construction protocol."""
+class MeasurementSpec(_PriorSpec):
+    """Declare measurement parameters independently of model construction."""
 
-    priors: Mapping[str, TensorVariable] | None = None
     distribution: ClassVar[type[pm.Distribution]]
     channel: ClassVar = "fc"
-    defaults: ClassVar[Mapping] = {}
-    extra_roles: ClassVar[frozenset[str]] = frozenset()
     parameter_scales: ClassVar[Mapping] = {}
     response_link: ClassVar[str | None] = None
     # Separate likelihood factors, independent of the incoming response table format.
@@ -180,18 +202,15 @@ class MeasurementSpec:
         """Return static final-parameter facts, independent of arrays and graph state."""
         return self._parameters
 
-    def __deepcopy__(self, memo):
-        return self  # Frozen declarations retain native prior templates by identity.
-
     def __post_init__(self):
         references = getattr(self, "reference_statements", ())
         if isinstance(references, (set, frozenset)):
             object.__setattr__(self, "reference_statements", tuple(sorted(references, key=repr)))
-        object.__setattr__(
-            self,
-            "priors",
-            _copy_priors(self.priors, allowed=self.defaults.keys() | self.extra_roles),
-        )
+        if hasattr(self, "loading_anchors"):
+            object.__setattr__(
+                self, "loading_anchors", MappingProxyType(dict(self.loading_anchors or {}))
+            )
+        super().__post_init__()
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -287,14 +306,18 @@ class TIRT(MeasurementSpec):
 
     def __post_init__(self):
         super().__post_init__()
-        if self.link not in {"probit", "logit", "beta_probit", "beta_logit"}:
-            raise ValueError("TIRT link must be probit, logit, beta_probit or beta_logit")
-        if self.residuals not in {"fixed", "estimated"}:
-            raise ValueError("TIRT residuals must be fixed or estimated")
-        if self.statement_effect_parameterization not in {"centered", "noncentered"}:
-            raise ValueError("statement_effect_parameterization must be centered or noncentered")
-        object.__setattr__(
-            self, "loading_anchors", MappingProxyType(dict(self.loading_anchors or {}))
+        _require_choice(
+            self.link,
+            {"probit", "logit", "beta_probit", "beta_logit"},
+            "TIRT link must be probit, logit, beta_probit or beta_logit",
+        )
+        _require_choice(
+            self.residuals, {"fixed", "estimated"}, "TIRT residuals must be fixed or estimated"
+        )
+        _require_choice(
+            self.statement_effect_parameterization,
+            {"centered", "noncentered"},
+            "statement_effect_parameterization must be centered or noncentered",
         )
 
 
@@ -317,6 +340,12 @@ class GTUM(MeasurementSpec):
     comparison_based: ClassVar = True
     parameter_scales: ClassVar = {"person_block_effect": ("block_effect_scale", 1.0)}
     _parameters: ClassVar = (_STATEMENT_LOADING, _STATEMENT_LOCATION)
+    _beta_loading: ClassVar = _loading_role(sigma=0.25)
+
+    def _role_default(self, role):
+        if self.link == "beta_logit" and role == "loading_magnitude":
+            return self._beta_loading
+        return super()._role_default(role)
 
     def parameter_declarations(self, *, block_size=None):
         comparison = _BETA_COMPARISON if self.link == "beta_logit" else (_THRESHOLDS,)
@@ -338,8 +367,7 @@ class GTUM(MeasurementSpec):
 
     def __post_init__(self):
         super().__post_init__()
-        if self.link not in {"logit", "beta_logit"}:
-            raise ValueError("GTUM link must be logit or beta_logit")
+        _require_choice(self.link, {"logit", "beta_logit"}, "GTUM link must be logit or beta_logit")
         if not isinstance(self.block_effect, bool):
             raise TypeError("GTUM block_effect must be bool")
         if self.link == "beta_logit" and self.block_effect:
@@ -362,12 +390,6 @@ class TIRTRank(MeasurementSpec):
         "ranking_intercept": _normal_role(),
         "residual_variance": _RESIDUAL_VARIANCE_PRIOR,
     }
-
-    def __post_init__(self):
-        super().__post_init__()
-        object.__setattr__(
-            self, "loading_anchors", MappingProxyType(dict(self.loading_anchors or {}))
-        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -412,8 +434,11 @@ class DichotomousIRT(MeasurementSpec):
 
     def __post_init__(self):
         super().__post_init__()
-        if self.kind not in {"1PL", "2PL", "3PL", "4PL"}:
-            raise ValueError("DichotomousIRT kind must be 1PL, 2PL, 3PL or 4PL")
+        _require_choice(
+            self.kind,
+            {"1PL", "2PL", "3PL", "4PL"},
+            "DichotomousIRT kind must be 1PL, 2PL, 3PL or 4PL",
+        )
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -468,7 +493,7 @@ MEASUREMENT_MODELS: Mapping[str, type[MeasurementSpec]] = MappingProxyType(
 
 
 @dataclass(frozen=True, kw_only=True)
-class PopulationSpec(MeasurementSpec):
+class PopulationSpec(_PriorSpec):
     """Trait population priors, grouping and residual-scale identification."""
 
     group: str | None = None
@@ -533,12 +558,16 @@ class PopulationSpec(MeasurementSpec):
         super().__post_init__()
         if not isinstance(self.regression_by_group, bool):
             raise TypeError("regression_by_group must be bool")
-        if self.theta_correlation not in ("group", "shared"):
-            raise ValueError("theta_correlation must be group or shared")
+        _require_choice(
+            self.theta_correlation, ("group", "shared"), "theta_correlation must be group or shared"
+        )
         if self.theta_residual_scale is None:
             object.__setattr__(self, "theta_residual_scale", "group" if self.group else "unit")
-        if self.theta_residual_scale not in ("unit", "group"):
-            raise ValueError("theta_residual_scale must be unit or group")
+        _require_choice(
+            self.theta_residual_scale,
+            ("unit", "group"),
+            "theta_residual_scale must be unit or group",
+        )
         if self.group is not None:
             if not isinstance(self.group, str) or not self.group or self.group == "person_id":
                 raise ValueError("group must name a person_data column other than person_id")
@@ -550,22 +579,9 @@ class PopulationSpec(MeasurementSpec):
             raise ValueError("theta_residual_scale='group' requires group")
 
 
-_GTUM_BETA_LOADING = _loading_role(sigma=0.25)
-
-
-def _role_default(spec, role):
-    declaration = type(spec)
-    link = getattr(spec, "link", None)
-    if issubclass(declaration, GTUM) and link == "beta_logit" and role == "loading_magnitude":
-        return _GTUM_BETA_LOADING
-    if role not in declaration.defaults:
-        raise ValueError(f"{declaration.__name__} has no built-in default for {role}")
-    return declaration.defaults[role]
-
-
 def default_prior(spec, role, *, n=None) -> TensorVariable:
     """Resolve an ordinary template; model bindings own independent random draws."""
-    factory = _role_default(spec, role).ordinary
+    factory = spec._role_default(role).ordinary
     if role == "trait_correlation":
         return PriorPreparation.default(factory, n=n)
     return PriorPreparation.default(factory)
@@ -573,7 +589,7 @@ def default_prior(spec, role, *, n=None) -> TensorVariable:
 
 def conditional_defaults(spec, role) -> dict:
     """Describe the built-in regression law independently of the ordinary prior."""
-    default = _role_default(spec, role)
+    default = spec._role_default(role)
     if default.family is None:
         raise ValueError(f"{role} has no built-in conditional regression scheme")
     return {
@@ -601,13 +617,12 @@ def person_effect_defaults(spec, role, *, link=None):
 
 def regression_defaults(spec, role) -> tuple[TensorVariable, TensorVariable, float]:
     """Use common regression priors while retaining ordinary laws and signed centers."""
-    default = _role_default(spec, role)
+    default = spec._role_default(role)
     if default.family is None:
         raise ValueError(f"{role} has no built-in conditional regression scheme")
-    center = default.center if role in {"location_positive", "location_negative"} else 0.0
     return (
         PriorPreparation.default(
-            pm.Normal.dist, mu=center, sigma=0.5 if role == "loading_magnitude" else 1.0
+            pm.Normal.dist, mu=default.intercept_center, sigma=default.intercept_sd
         ),
         PriorPreparation.default(pm.HalfNormal.dist, sigma=default.residual_sd),
         default.coefficient_sd,

@@ -53,11 +53,8 @@ def test_missing_person_covariates_are_not_imputed():
         )
 
 
-def test_covariance_and_conditional_theta_match_schur_complement():
+def test_conditional_theta_matches_schur_complement():
     covariance = np.array([[1.0, 0.4], [0.4, 2.0]])
-    correlation, sd = PopulationFactory._from_covariance(covariance)
-    np.testing.assert_allclose(sd, np.sqrt([1.0, 2.0]))
-    np.testing.assert_allclose(PopulationFactory._covariance(correlation, sd), covariance)
     theta = PopulationFactory.conditional_theta(
         np.array([[0.5]]),
         np.array([[1.2]]),
@@ -68,6 +65,76 @@ def test_covariance_and_conditional_theta_match_schur_complement():
     )
     expected = -0.2 + 0.4 * (0.5 - 0.1) + np.sqrt(2.0 - 0.4**2) * 1.2
     np.testing.assert_allclose(theta, [[0.5, expected]], rtol=1e-12)
+
+
+@pytest.mark.parametrize("precision", ["float32", "float64"])
+@pytest.mark.parametrize("correlation_mode", ["ungrouped", "group", "shared"])
+def test_bound_covariance_and_centered_gathers_match_gaussian_moments(precision, correlation_mode):
+    import jax
+    import jax.numpy as jnp
+    import pytensor
+    import pytensor.tensor as pt
+    from pytensor.graph.replace import graph_replace
+
+    grouped = correlation_mode != "ungrouped"
+    population = (
+        fc.PopulationSpec(group="school", theta_correlation=correlation_mode)
+        if grouped
+        else fc.PopulationSpec()
+    )
+    people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
+    with jax.enable_x64(precision == "float64"), pytensor.config.change_flags(floatX=precision):
+        model = fc.Model(
+            fc.PreparedInputs.from_inputs(
+                mixed_inputs(),
+                person_data=people,
+                population=population,
+                theta_parameterization="conditional",
+                centered_traits=["B"],
+            )
+        )
+        graph = model.build()
+        covariance = np.array([[1.0, 0.4], [0.4, 2.0]], dtype=precision)
+        correlation, scales = PopulationFactory._from_covariance(covariance, xp=np)
+        groups = np.array([0, 1] if grouped else [0, 0])
+        if correlation_mode == "group":
+            correlation = np.stack([correlation, np.eye(2, dtype=precision)])
+        scales = np.stack([scales, scales * 1.3]) if grouped else scales[None]
+        means = np.array([[0.1, -0.2], [0.4, 0.7]] if grouped else [[0.1, -0.2]], dtype=precision)
+        rho, sd, mu = (
+            pt.tensor(dtype=precision, shape=value.shape) for value in (correlation, scales, means)
+        )
+        centered = graph["theta_centered_raw"].owner
+        outputs = graph_replace(
+            [graph["covariance"], *centered.op.dist_params(centered)],
+            replace={
+                graph["trait_correlation"]: rho,
+                graph["population_sd"]: sd,
+                graph["population_mean"]: mu,
+            },
+        )
+        gradients = pt.grad(sum(output.sum() for output in outputs), (rho, sd, mu))
+        evaluate = pytensor.function([rho, sd, mu], [*outputs, *gradients], mode="JAX")
+
+        def oracle(rho, sd, mu):
+            scale = sd if grouped else sd[0]
+            sigma = rho * scale[..., :, None] * scale[..., None, :]
+            center = (
+                sigma[groups, 1:2, 1:2]
+                if grouped
+                else jnp.broadcast_to(sigma[1:2, 1:2], (len(groups), 1, 1))
+            )
+            return sigma, mu[groups, 1:2], center
+
+        inputs = (correlation, scales, means)
+        expected = oracle(*inputs)
+        expected_gradients = jax.grad(
+            lambda *args: sum(x.sum() for x in oracle(*args)), argnums=(0, 1, 2)
+        )(*inputs)
+        tolerance = 2e-6 if precision == "float32" else 1e-12
+        for actual, target in zip(evaluate(*inputs), (*expected, *expected_gradients), strict=True):
+            assert actual.dtype == precision
+            np.testing.assert_allclose(actual, target, atol=tolerance, rtol=tolerance)
 
 
 def test_conditional_parameterization_tracks_fc_and_noncentered_traits():
@@ -346,7 +413,7 @@ def test_population_consumes_the_unique_B_with_group_and_trait_order_preserved(b
         replace={
             graph["regression_coefficient"]: pt.as_tensor_variable(B.ravel()),
             graph["population_mean"]: pt.as_tensor_variable(group_means),
-            # The shared moments kernel also returns covariance; fix every input.
+            # The shared moments kernel also returns covariance, so fix every input.
             graph["covariance"]: pt.as_tensor_variable(np.stack([np.eye(2)] * 2)),
         },
     )

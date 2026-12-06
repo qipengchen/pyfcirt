@@ -9,6 +9,12 @@ from pyfcirt.models import categorical
 from pyfcirt.models.graph import response_rv
 
 
+def _zero_baseline_constraint(value, name):
+    if value.ndim < 1 or value.type.shape[-1] < 2:
+        raise ValueError(f"{name} requires a final category axis of length >= 2")
+    return (pt.eq(value[..., 0], 0),), f"{name} must start at zero"
+
+
 class _ItemDistribution(pm.Distribution):
     """Share node construction and coordinates, without branching on model names."""
 
@@ -18,10 +24,9 @@ class _ItemDistribution(pm.Distribution):
         return response_rv(cls.kernel, arguments, batch=batch)
 
     @classmethod
-    def _dist(cls, *parameters, size=None):
-        parameters = tuple(
-            categorical._tensor(value, name=f"parameter {i}") for i, value in enumerate(parameters)
-        )
+    def _dist(cls, *parameters, size=None, shape=None):
+        size = categorical.response_size(shape=shape, size=size)
+        parameters = categorical.static_tensors(*parameters)
         conditions, message = cls._constraints(*parameters)
         return response_rv(cls.kernel, parameters, size=size, checks=conditions, message=message)
 
@@ -34,14 +39,7 @@ class DichotomousIRTDistribution(_ItemDistribution):
     @classmethod
     def dist(cls, theta, loading, intercept, *, lower=0.0, upper=1.0, size=None, shape=None):
         """Intercept is subtracted from the trait dot product; it is not difficulty."""
-        return cls._dist(
-            theta,
-            loading,
-            intercept,
-            lower,
-            upper,
-            size=categorical.response_size(shape=shape, size=size),
-        )
+        return cls._dist(theta, loading, intercept, lower, upper, size=size, shape=shape)
 
     @staticmethod
     def kernel(theta, loading, intercept, lower, upper):
@@ -64,12 +62,7 @@ class GPCMDistribution(_ItemDistribution):
 
     @classmethod
     def dist(cls, theta, loading, category_intercept, *, size=None, shape=None):
-        return cls._dist(
-            theta,
-            loading,
-            category_intercept,
-            size=categorical.response_size(shape=shape, size=size),
-        )
+        return cls._dist(theta, loading, category_intercept, size=size, shape=shape)
 
     @staticmethod
     def kernel(theta, loading, category_intercept):
@@ -80,9 +73,7 @@ class GPCMDistribution(_ItemDistribution):
 
     @staticmethod
     def _constraints(theta, loading, intercept):
-        if intercept.ndim < 1 or intercept.type.shape[-1] < 2:
-            raise ValueError("category_intercept requires a final category axis of length >= 2")
-        return (pt.eq(intercept[..., 0], 0),), "category_intercept must start at zero"
+        return _zero_baseline_constraint(intercept, "category_intercept")
 
 
 class GGUMDistribution(_ItemDistribution):
@@ -92,13 +83,7 @@ class GGUMDistribution(_ItemDistribution):
 
     @classmethod
     def dist(cls, theta, loading, location, threshold, *, size=None, shape=None):
-        return cls._dist(
-            theta,
-            loading,
-            location,
-            threshold,
-            size=categorical.response_size(shape=shape, size=size),
-        )
+        return cls._dist(theta, loading, location, threshold, size=size, shape=shape)
 
     @classmethod
     def kernel(cls, theta, loading, location, threshold):
@@ -113,9 +98,7 @@ class GGUMDistribution(_ItemDistribution):
 
     @staticmethod
     def _constraints(theta, loading, location, threshold):
-        if threshold.ndim < 1 or threshold.type.shape[-1] < 2:
-            raise ValueError("threshold requires a final category axis of length >= 2")
-        return (pt.eq(threshold[..., 0], 0),), "threshold must start at zero"
+        return _zero_baseline_constraint(threshold, "threshold")
 
     @staticmethod
     def _logcosh_sqrt(squared):
