@@ -18,6 +18,7 @@ from scipy import stats
 import pyfcirt as fc
 from pyfcirt.covariates.design import apply_design, fit_design
 from pyfcirt.covariates.model import RegressionBinding, build_regressions
+from pyfcirt.covariates.specification import DifDeclaration, DifPairwiseSettings
 from pyfcirt.data.coordinates import ParameterBlock
 from pyfcirt.data.regressions import _coefficient_law, prepare_regressions
 from pyfcirt.models.graph import ParameterFactory
@@ -185,9 +186,20 @@ def test_crossed_design_resolves_population_reference(formulae, reference_levels
         population_reference=("site", "west"),
     )
     assert reference_levels == original_references
+    site_levels = design.attrs["feature_records"][0]["levels"]
+    assert site_levels == [expected[0], "east" if expected[0] == "west" else "west"]
     assert design.attrs["group_levels"][0] == expected
     reference_row = (people.site == expected[0]) & (people.language == expected[1])
     assert_array_equal(design.X.values[reference_row], np.zeros((1, 3)))
+
+
+def test_categorical_design_filters_unused_codes_in_declared_order(formulae):
+    people = pd.DataFrame(
+        {"pid": [1, 2, 3], "site": pd.Categorical(["a", "b", "c"], ["c", "unused", "a", "b"])}
+    )
+    design = fit_design(fc.Regression("site", people, id="pid"), people[["pid"]])
+    assert design.attrs["feature_records"][0]["levels"] == ["c", "a", "b"]
+    assert_array_equal(design.X, [[1, 1, 0], [1, 0, 1], [1, 0, 0]])
 
 
 @pytest.mark.parametrize(
@@ -609,7 +621,8 @@ def test_residual_priors_and_fixed_values_apply_to_all_pools(formulae, residual_
         state = fc.PreparedInputs.from_inputs(source)
     prepared = prepare_regressions(state, {("items", key): spec})
     plan = prepared.regressions[0]
-    residual = next(layout for layout in plan.blocks if layout.key == "residual_sd")
+    residual = plan.residual_sd_block
+    assert residual is plan.blocks[1]
     assert residual.shape == (2,)
     canonical = prepared.parameter_layouts["regression_sd"]
     assert_array_equal(canonical.entry_data.domain, ["positive", "positive"])
@@ -820,15 +833,16 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     model = fc.Model(source)
     target = ("fc", "thresholds")
     term = fc.Regression("site", people, id="person_id")
-    options = {"strength": 1.5, "cutoff": cutoff}
+    options = DifDeclaration(pairwise=DifPairwiseSettings(strength=1.5, cutoff=cutoff))
     model._update_parameters(
         prepare_regressions,
         [(target, term)],
         person_effects=True,
-        dif_options={(target, "site"): {"pairwise": options}},
+        dif_options={(target, "site"): options},
     )
     (plan,) = model.prepared.person_effect_regressions
     (block,) = plan.blocks
+    assert plan.residual_sd_block is None
     assert block.prior_shapes["prior_0"] == [4, 2]
     basis = helmert(3).T
     offsets = basis - basis[0]
@@ -864,7 +878,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         prepare_regressions,
         [(target, replace(term, data=reordered))],
         person_effects=True,
-        dif_options={(target, "site"): {"pairwise": options}},
+        dif_options={(target, "site"): options},
     )
     assert_array_equal(
         incompatible.prepared.person_effect_regressions[0].design.term,
@@ -931,7 +945,15 @@ def test_dif_group_names_reject_reserved_identifiers(formulae, name):
             model.add_dif_terms("items.intercept", person_data=people, groups=groups)
 
 
-def test_dif_terms_bind_independent_native_coefficients_from_one_template(formulae, monkeypatch):
+@pytest.mark.parametrize(
+    ("law", "settings"),
+    [("laplace", {"b": 0.25}), ("spike_and_slab", {"inclusion_prob": 0.3, "slab_sd": 0.4})],
+)
+def test_dif_terms_bind_independent_native_coefficients_from_one_template(
+    formulae, monkeypatch, law, settings
+):
+    from pyfcirt.covariates import spike_slab
+
     source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
     people = pd.DataFrame(
         {"person_id": list("pqrs"), "site": ["A", "A", "B", "B"], "language": ["en", "fr"] * 2}
@@ -942,19 +964,21 @@ def test_dif_terms_bind_independent_native_coefficients_from_one_template(formul
     )
     model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
     templates = []
-    laplace_dist = pm.Laplace.dist
+    owner, attribute = (pm.Laplace, "dist") if law == "laplace" else (spike_slab, "spike_and_slab")
+    original = getattr(owner, attribute)
 
     def capture_template(*args, **kwargs):
-        template = laplace_dist(*args, **kwargs)
+        template = original(*args, **kwargs)
         templates.append(template)
         return template
 
-    monkeypatch.setattr(pm.Laplace, "dist", capture_template)
+    monkeypatch.setattr(owner, attribute, capture_template)
     model.add_dif_terms(
         "items.intercept",
         person_data=people,
         groups=["site", "language"],
-        prior_options={"b": 0.25},
+        prior=law,
+        prior_options=settings,
     )
     assert len(templates) == 1
     assert [plan.formula for plan in model.prepared.person_effect_regressions] == [
@@ -962,10 +986,21 @@ def test_dif_terms_bind_independent_native_coefficients_from_one_template(formul
         "language",
     ]
     native = model.build()
-    first, second = (rv for rv in native.free_RVs if isinstance(rv.owner.op, pm.Laplace.rv_type))
-    assert first.owner.inputs[0] is not second.owner.inputs[0]
-    for rv in (first, second):
-        assert_allclose(rv.owner.op.dist_params(rv.owner)[1].eval(), 0.25)
+    bindings = (
+        [(pm.Laplace.rv_type, "", 1, settings["b"])]
+        if law == "laplace"
+        else [
+            (pm.Bernoulli.rv_type, "_included", 0, settings["inclusion_prob"]),
+            (pm.Normal.rv_type, "_slab", 1, settings["slab_sd"]),
+        ]
+    )
+    for op, suffix, index, expected in bindings:
+        first, second = (
+            rv for rv in native.free_RVs if isinstance(rv.owner.op, op) and rv.name.endswith(suffix)
+        )
+        assert first.owner.inputs[0] is not second.owner.inputs[0]
+        for rv in (first, second):
+            assert_allclose(rv.owner.op.dist_params(rv.owner)[index].eval(), expected)
 
 
 def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
@@ -1008,6 +1043,11 @@ def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
         xr.testing.assert_identical(plan.design.X, original)
     assert len(plans) == 4
     joint = next(plan for plan in plans if "group_basis" in plan.design.attrs)
+    numeric = next(
+        plan for plan in plans if plan.formula == "age" and plan.targets[0].kind == "item_intercept"
+    )
+    assert numeric.dif_strength is not None and numeric.dif_strength.squared
+    assert all(isinstance(prior.owner.op, pm.Laplace.rv_type) for prior in numeric.priors.values())
     assert joint.coefficient_entries.shape == (1, 3)
     assert "DIF: item_intercept ~ site:language" in model.summary()
     assert "conditional Normal" not in model.summary()

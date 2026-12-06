@@ -228,7 +228,7 @@ def fit_design(
     if not isinstance(include_intercept, bool):
         raise TypeError("include_intercept must be a bool")
     formula = spec.formula.strip()
-    columns = (spec.id,) if isinstance(spec.id, str) else spec.id
+    columns = spec.id_columns
     features = validate_formula(formula) if feature_columns is None else feature_columns
     if set(features).intersection(columns):
         raise ValueError("Regression formula cannot include its ID columns")

@@ -48,6 +48,9 @@ Regression
 
 ## Notes
 
+`id_columns` returns the identifier columns as a tuple in their declared order.
+`id` retains the form supplied to the constructor.
+
 Numeric columns are continuous; booleans, strings and pandas categories
 are categorical. Use `a * b` for main effects and interaction, or
 `a:b` for the interaction alone. Define transformed feature columns

@@ -50,6 +50,7 @@ changing a boundary. Update this map in the same change when responsibilities mo
   declarations to the concrete design, resolving anchors, components and local blocks.
 - `pyfcirt/data/coordinates.py` lays out normalized entities and compiles the canonical
   parameter catalogue, native blocks, measurement gathers and usage relationships.
+  Its prepared regression contract exposes the optional residual scale block.
 - `pyfcirt/data/regressions.py` freezes predictor encodings and prior pools, resolves
   ordinary, regression and DIF ownership by binding and role, and rebinds person rows.
   `ParameterDeclarations` owns stable regression allocation. `CompiledParameters`
@@ -108,7 +109,8 @@ the measurement parameter axes are unchanged.
 ### Covariates
 
 - `pyfcirt/covariates/specification.py` owns Regression declarations/options and formula
-  syntax, independently of concrete measurement target indices.
+  syntax, including the frozen DIF declarations passed to preparation, independently
+  of concrete measurement target indices.
 - `pyfcirt/covariates/design.py` fits/applies Formulae encoders and training transforms.
 - `pyfcirt/covariates/pairwise.py` owns the normalized pairwise group prior and its RNG.
 - `pyfcirt/covariates/spike_slab.py` owns the point-zero prior declaration and its native

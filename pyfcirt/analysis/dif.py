@@ -133,7 +133,7 @@ def _draw_reader(model):
 
 def _coefficients(plan, read):
     draws = read("regression_coefficient", plan.coefficient_entries)
-    scale = next((block for block in plan.blocks if block.key == "residual_sd"), None)
+    scale = plan.residual_sd_block
     scale_draws = None if scale is None else read(scale.kind, scale.entry_index)
     return effective_coefficients(plan, draws, scale_draws, tensor=np)
 

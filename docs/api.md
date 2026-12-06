@@ -38,6 +38,9 @@ Ranking models with a `reference_statements` option accept tuples, sets and froz
 DIF group names follow the same identifier rules as formula predictors. See
 [DIF group and formula options](reference/dif.md#add-dif-terms).
 
+`Regression.id_columns` exposes the declared identifier columns as a tuple.
+See the [Regression reference](reference/generated/pyfcirt.Regression.md).
+
 ## Check sampling and model fit
 
 | API | Purpose |

@@ -167,7 +167,9 @@ Fixed entries keep the declared value and have no respondent effect. The
 measurement family continues to own parameter constraints and response laws.
 
 The preparation layer resolves targets through the existing measurement
-relations and fits the respondent formula through Formulae. A frozen encoder
+relations and fits the respondent formula through Formulae. DIF specification
+passes preparation a frozen declaration per target and RHS, including any
+pairwise settings and reference overrides. A frozen encoder
 and coefficient identities survive a change in respondent cohort. Measurement-
 and respondent-level declarations update their respective components
 atomically. The graph gathers their values for the requested observations.
@@ -187,6 +189,9 @@ half-axis locations receive multiplicative effects via the log link.
 
 The fitted-unit coefficients are obtained from the saved coefficient draws
 and any retained hierarchical scales using their prepared pool indices.
+The prepared regression exposes the residual scale block directly to construction
+and analysis. A fixed scale has a block with fixed entries. An absent block
+means the regression has no separate residual scale.
 Explicit coefficient priors and joint contrast priors use fitted units
 directly. The analysis uses the frozen encoder to compare two profiles at
 the same baseline draw, then reports the difference on the parameter scale.

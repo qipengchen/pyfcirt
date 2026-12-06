@@ -47,6 +47,11 @@ class Regression:
     coefficient_noncentered: bool = field(default=False, kw_only=True)
     deviation_noncentered: bool | None = field(default=None, kw_only=True)
 
+    @property
+    def id_columns(self) -> tuple[str, ...]:
+        """Return the declared identifier columns in matching order."""
+        return (self.id,) if isinstance(self.id, str) else self.id
+
     def __post_init__(self):
         if not isinstance(self.formula, str):
             raise TypeError("Regression formula must be a fixed-effect RHS string")
@@ -54,7 +59,7 @@ class Regression:
             raise ValueError("Regression formula must not be blank")
         if not isinstance(self.id, str | tuple):
             raise TypeError("Regression id must be a column name or tuple of column names")
-        columns = (self.id,) if isinstance(self.id, str) else self.id
+        columns = self.id_columns
         if not columns or any(not isinstance(name, str) or not name.strip() for name in columns):
             raise ValueError("Regression id columns must be nonblank strings")
         if len(set(columns)) != len(columns):
@@ -113,6 +118,35 @@ _DEFAULT_ID_COLUMNS = {
     "item": "item_id",
     "pair": ("block_id", "statement_1", "statement_2"),
 }
+
+
+type DifTarget = tuple[str, str] | tuple[str, str, str]
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DifPairwiseSettings:
+    """Fixed distribution settings for a pairwise DIF law."""
+
+    strength: float | None = None
+    cutoff: float | None = None
+    base_sd: float = 1.0
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class DifDeclaration:
+    """Resolved DIF options for preparing one target and RHS."""
+
+    group_columns: tuple[str, ...] = ()
+    categorical: bool = False
+    pairwise: DifPairwiseSettings | None = None
+    laplace: bool = False
+    learn_strength: bool = False
+    strength_prior: TensorVariable | None = None
+    shared: bool = False
+    anchors: tuple = ()
+    reference_levels: Mapping[str, str | int | bool] = field(
+        default_factory=lambda: MappingProxyType({})
+    )
 
 
 def _is_feature_name(value):
@@ -260,7 +294,7 @@ def regression_declarations(
     return declarations, qualified_priors
 
 
-def _dif_target(label):
+def _dif_target(label) -> DifTarget:
     parts = label.split(".") if isinstance(label, str) else ()
     if len(parts) not in (2, 3) or parts[0] not in {"fc", "items"} or not all(parts):
         raise ValueError(f"Invalid DIF target {label!r}; use fc.parameter or items.parameter")
@@ -339,7 +373,7 @@ def dif_declarations(
     prior,
     prior_options,
     reference_levels,
-):
+) -> tuple[list[tuple[DifTarget, Regression]], dict[tuple[DifTarget, str], DifDeclaration]]:
     """Resolve public selectors into one batch of regression declarations."""
     if isinstance(targets, str):
         targets = (targets,)
@@ -364,6 +398,7 @@ def dif_declarations(
     levels = {} if reference_levels is None else reference_levels
     if not isinstance(levels, Mapping):
         raise TypeError("reference_levels must map categorical predictor names to levels")
+    levels = MappingProxyType(dict(levels))
     common = _dif_prior(prior, {} if prior_options is None else prior_options)
     declarations, options = [], {}
     normalized = [(_dif_target(label), config) for label, config in configurations.items()]
@@ -395,8 +430,17 @@ def dif_declarations(
             inherited = {key: value for key, value in inherited.items() if key != "strength_prior"}
         settings = _dif_prior(law, {**inherited, **specific})
         name = law if isinstance(law, str) else None
-        is_pairwise = name in {"pairwise_l1", "truncated_l1"}
+        pairwise = None
+        if name in {"pairwise_l1", "truncated_l1"}:
+            pairwise = DifPairwiseSettings(
+                strength=settings.get("strength"),
+                cutoff=settings.get("cutoff"),
+                base_sd=settings.get("base_sd", 1.0),
+            )
         laplace = name == "laplace"
+        learn_strength = (laplace or pairwise is not None) and not (
+            {"b", "strength"} & settings.keys()
+        )
         if isinstance(law, TensorVariable):
             regression_options = {"priors": {"common": law}}
         elif laplace and "b" in settings:
@@ -414,16 +458,15 @@ def dif_declarations(
             declarations.append(
                 (target, Regression(rhs, person_data, id=id_column, **regression_options))
             )
-            options[target, rhs] = {
-                "group_columns": columns,
-                "categorical": category,
-                "pairwise": settings if is_pairwise else None,
-                "laplace": laplace,
-                "learn_strength": (laplace or is_pairwise)
-                and not ({"b", "strength"} & settings.keys()),
-                "strength_prior": settings.get("strength_prior"),
-                "shared": method == "shared",
-                "anchors": tuple(anchors),
-                "reference_levels": dict(levels),
-            }
+            options[target, rhs] = DifDeclaration(
+                group_columns=columns,
+                categorical=category,
+                pairwise=pairwise,
+                laplace=laplace,
+                learn_strength=learn_strength,
+                strength_prior=settings.get("strength_prior"),
+                shared=method == "shared",
+                anchors=tuple(anchors),
+                reference_levels=levels,
+            )
     return declarations, options
