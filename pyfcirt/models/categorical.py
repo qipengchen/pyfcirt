@@ -17,7 +17,7 @@ def response_size(*, shape=None, size=None):
     return find_size(shape=convert_shape(shape), size=convert_size(size), ndim_supp=0)
 
 
-def _tensor(value, *, name):
+def static_tensor(value, *, name):
     """Give the native JAX bridge static shapes without evaluating model inputs."""
     value = pt.as_tensor_variable(value)
     shape = value.type.shape
@@ -31,9 +31,16 @@ def _tensor(value, *, name):
     return pt.specify_shape(value, tuple(shape))
 
 
+def static_tensors(*values, names=None):
+    """Convert RV inputs in order, keeping their names in shape errors."""
+    if names is None:
+        names = (f"parameter {i}" for i in range(len(values)))
+    return tuple(static_tensor(value, name=name) for value, name in zip(values, names, strict=True))
+
+
 def ranking_orders(orders):
     """Validate the declared complete ranking catalogue at the PyMC boundary."""
-    orders = _tensor(orders, name="orders")
+    orders = static_tensor(orders, name="orders")
     if orders.ndim != 2 or min(orders.type.shape) < 2:
         raise ValueError("orders must have shape (pattern, statement), with both counts >= 2")
     if not orders.dtype.startswith(("int", "uint")):
@@ -45,7 +52,7 @@ def event_membership(membership, patterns, *, name):
     """Validate the shared Boolean event-by-pattern axes without evaluating data."""
     if membership is None:
         return None
-    membership = _tensor(membership, name="membership")
+    membership = static_tensor(membership, name="membership")
     if membership.dtype != "bool" or membership.ndim < 2:
         raise ValueError("membership must be a Boolean (..., event, pattern) tensor")
     if membership.type.shape[-1] != patterns.type.shape[0]:
@@ -100,7 +107,7 @@ class StableCategorical:
     @staticmethod
     def logp(value, logp):
         """Select log probabilities without exponentiating the observed tail."""
-        value, logp = _tensor(value, name="value"), _tensor(logp, name="logp")
+        value, logp = static_tensors(value, logp, names=("value", "logp"))
         return wrap_jax(selected_logp, allow_eval=False)(value, logp)
 
     @staticmethod

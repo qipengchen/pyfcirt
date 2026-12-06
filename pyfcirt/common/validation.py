@@ -94,11 +94,11 @@ def has_labelled_axes(data, axes: Sequence[str]) -> bool:
 
 def fixed_values_match(values, template, positions=None):
     """Compare supplied values at their stored precision, with leading sample axes."""
-    if positions is not None:
-        leading = values.shape[: values.ndim - template.ndim]
-        values = values.reshape((*leading, -1))[..., positions]
-        template = template.reshape(-1)[positions]
     actual, expected = np.asarray(values), np.asarray(template)
+    if positions is not None:
+        leading = actual.shape[: actual.ndim - expected.ndim]
+        actual = actual.reshape((*leading, -1))[..., positions]
+        expected = expected.reshape(-1)[positions]
     if actual.dtype.kind == "f":
         expected = expected.astype(actual.dtype)
         return np.allclose(actual, expected, rtol=0, atol=8 * np.finfo(actual.dtype).eps)

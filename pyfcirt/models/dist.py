@@ -1,4 +1,4 @@
-"""Public import namespace for native PyMC measurement distributions."""
+"""Public imports for native PyMC measurement distributions and the PairwiseL1 prior."""
 
 from pyfcirt.covariates.pairwise import PairwiseL1
 from pyfcirt.models.likert import (

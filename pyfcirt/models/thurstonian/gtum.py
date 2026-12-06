@@ -8,7 +8,7 @@ import pytensor.tensor as pt
 
 from pyfcirt.models import categorical
 from pyfcirt.models.thurstonian.normal import (
-    beta_shapes,
+    _beta_parameters,
     comparison_rv,
     interval_log_probs,
     utility_difference,
@@ -89,19 +89,23 @@ class GTUMDistribution(pm.Distribution):
         if link not in {"logit", "beta_logit"}:
             raise ValueError("GTUM link must be logit or beta_logit")
         beta = link == "beta_logit"
-        arguments = dict(theta=theta, loading=loading, location=location, thresholds=thresholds)
+        categorical_arguments = None
         checks = ()
         if beta:
-            if isinstance(person_block_effect, Real) and person_block_effect != 0:
-                raise ValueError("GTUM Beta does not accept a nonzero person_block_effect")
-            effect = categorical._tensor(person_block_effect, name="person_block_effect")
-            checks = (pt.eq(effect, 0),)
+            if isinstance(person_block_effect, Real):
+                if person_block_effect != 0:
+                    raise ValueError("GTUM Beta does not accept a nonzero person_block_effect")
+            else:
+                effect = categorical.static_tensor(person_block_effect, name="person_block_effect")
+                checks = (pt.eq(effect, 0),)
         else:
-            arguments["person_block_effect"] = person_block_effect
+            categorical_arguments = dict(person_block_effect=person_block_effect)
         return comparison_rv(
             cls._beta_parameters if beta else cls.kernel,
-            arguments,
+            dict(theta=theta, loading=loading, location=location),
             direction,
+            thresholds=thresholds,
+            categorical_arguments=categorical_arguments,
             beta=beta,
             precision=precision,
             size=size,
@@ -122,10 +126,8 @@ class GTUMDistribution(pm.Distribution):
 
     @staticmethod
     def _beta_parameters(theta, loading, location, intercept, precision, direction):
-        eta = jnp.asarray(direction) * (
-            GTUMDistribution._contrast(theta, loading, location) - jnp.asarray(intercept)
-        )
-        return beta_shapes(eta, precision, link="logit")
+        contrast = GTUMDistribution._contrast(theta, loading, location)
+        return _beta_parameters(contrast, intercept, precision, direction, link="logit")
 
     @staticmethod
     def _contrast(theta, loading, location):

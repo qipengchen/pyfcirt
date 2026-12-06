@@ -21,7 +21,6 @@ from pyfcirt.data.drafts import (
     MeasurementDraft,
     OwnerDraft,
     PopulationDraft,
-    RegressionDraft,
     StatementFeatureMetadata,
     UnitMetadata,
     UnitScaleMetadata,
@@ -726,8 +725,10 @@ def finalize_parameters(
             constant[f"{kind}_{field}"] = dims, values
     scales = {}
     for scope, block in bindings.values():
-        spec = None if isinstance(scope, RegressionDraft) else scope.specification
-        if spec is not None and block.key in spec.parameter_scales:
+        if not isinstance(scope, (OwnerDraft, MeasurementDraft)):
+            continue
+        spec = scope.specification
+        if block.key in spec.parameter_scales:
             scale_key, power = spec.parameter_scales[block.key]
             other = next(b for b in scope.blocks if b.key == scale_key)
             scales[block.binding_id] = entry_maps[other.binding_id]

@@ -73,23 +73,25 @@ the measurement parameter axes are unchanged.
 
 ### Model declarations, native construction and response laws
 
-- `pyfcirt/models/specification.py` owns model/population declarations, parameter meaning,
-  defaults, admissible roles, statistical constraints and reporting policy.
+- `pyfcirt/models/specification.py` owns separate measurement and population declarations,
+  their shared immutable prior contract, and role defaults for ordinary and regression laws.
+  It declares parameter meaning, admissible roles, statistical constraints and reporting policy.
 - `pyfcirt/models/priors.py` owns native template validation, subsetting and direct
   PyMC binding, including access to the native default transform. Prior descriptions
   support equality and display. Data code selects concrete targets and validates
   external final values from the prepared entries.
-- `pyfcirt/models/graph.py` owns canonical final parameter construction, likelihood
-  gathers and native observation registration. Its categorical and Beta response
+- `pyfcirt/models/graph.py` owns canonical final parameter construction, keyed loading,
+  likelihood gathers and native observation registration. Its categorical and Beta response
   builder binds the same model kernel arguments for inference and information.
 - `pyfcirt/models/assembly.py` composes one native ModelGraph from prepared bindings.
   It owns native calibration interventions, retained and reported graph outputs, the evaluation
   clone, response-expression rebinding, bounded deterministic point compilation
   and native-coordinate identity.
   It consumes prepared data.
-- `pyfcirt/models/population.py` owns ability nodes and population mean/covariance laws.
+- `pyfcirt/models/population.py` owns ability nodes and population mean/covariance laws,
+  including native covariance construction and centered-trait gathers.
 - `pyfcirt/models/categorical.py` owns shared stable categorical log densities, response
-  sizing and aggregation of complete patterns into declared events.
+  sizing, static response tensor conversion and aggregation of complete patterns into declared events.
 - `pyfcirt/models/dist.py` exports the public native measurement distributions.
   Each family owns its underlying distribution implementation.
 - `pyfcirt/models/likert.py` owns DichotomousIRT, GPCM and GGUM response distributions.
@@ -146,7 +148,8 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
   independent point or posterior scoring models. It supplies remaining native
   RV means for the fixed complement and passes Model-verified respondent exclusions
   to data preparation. It reuses prior binding and ordinary Model.fit.
-- `pyfcirt/common/validation.py` owns shared identifier, frame and random seed validation.
+- `pyfcirt/common/validation.py` owns shared identifier, frame and random seed validation
+  and precision-aware comparison of fixed values.
 - `pyfcirt/scoring/approximation.py` fits per-kind densities in PyMC's
   unconstrained coordinates and applies them to native graphs at runtime.
 - `pyfcirt/inference/conditional_mode.py` owns regional proposals and native independence-MH.

@@ -92,7 +92,8 @@ class PriorPreparation:
         return context.defaults[key]
 
 
-def _unsupported(role, law, reason):
+def _unsupported(role, prior, reason):
+    law = prior if isinstance(prior, str) else str_for_dist(prior, include_params=False)
     return ValueError(
         f"{role}: native prior {law} {reason}. Use a user-owned pm.Model with the "
         "measurement distributions and retain its builder for this law"
@@ -117,9 +118,7 @@ def _native(prior):
         raise ValueError(f"{str_for_dist(prior, include_params=False)}: a prior must be continuous")
     parameters = tuple(op.dist_params(prior.owner))
     if rvs_in_graph(parameters):
-        raise _unsupported(
-            "prior", str_for_dist(prior, include_params=False), "has unrelated random ancestors"
-        )
+        raise _unsupported("prior", prior, "has unrelated random ancestors")
     return op, parameters, op.size_param(prior.owner)
 
 
@@ -129,32 +128,33 @@ def _constants(prior, values):
     try:
         return constant_fold(values)
     except NotConstantValueError as error:
-        law = str_for_dist(prior, include_params=False)
-        raise _unsupported("prior", law, "requires constant native parameters") from error
+        raise _unsupported("prior", prior, "requires constant native parameters") from error
 
 
-def _labels(op, count):
+def _labels(op, count) -> tuple[str, ...]:
     context = _preparation.get()
     key = type(op), count
     if context is not None and key in context.labels:
-        return list(context.labels[key])
+        return context.labels[key]
     methods = (
         (op.rng_fn, op.make_node, op.__call__)
         if isinstance(op, RandomVariable)
         else (type(op).rv_op,)
     )
     for method in methods:
-        arguments = [
+        arguments = tuple(
             name
             for name, value in signature(method).parameters.items()
             if value.kind in {Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD}
             and name not in {"rng", "size"}
-        ]
+        )
         if len(arguments) == count:
-            if context is not None:
-                context.labels[key] = arguments
-            return arguments
-    return [f"arg:{i}" for i in range(count)]
+            break
+    else:
+        arguments = tuple(f"arg:{i}" for i in range(count))
+    if context is not None:
+        context.labels[key] = arguments
+    return arguments
 
 
 @dataclass(frozen=True, slots=True)
@@ -306,13 +306,13 @@ def validate_prior(
         if not (np.all(np.asarray(lower) >= 0) and np.all(np.asarray(upper) <= 1)):
             raise _unsupported(
                 role,
-                str_for_dist(prior, include_params=False),
+                prior,
                 "does not establish support inside [0, 1]",
             )
     elif domain == "correlation" and not isinstance(prior.owner.op, pm.LKJCorr.rv_type):
         raise _unsupported(
             role,
-            str_for_dist(prior, include_params=False),
+            prior,
             "does not provide an LKJ correlation matrix",
         )
     if context is not None:
