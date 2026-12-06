@@ -42,6 +42,8 @@ to see the eligible targets for the prepared design.
 - **groups** specifies one factor or a sequence of factors. For a joint factor
   with an offset for each observed combination, use a tuple of column names as
   an entry, for example `groups=[("site", "language")]`.
+  Each column name must be an identifier starting with a letter. The names
+  `True`, `False`, and `None` are reserved in both group terms and formulas.
 - **pooling** uses a coefficient vector per measurement unit by default.
   `"shared"` uses one vector across selected parameters with the same kind,
   prior role, and link.

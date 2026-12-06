@@ -1,8 +1,8 @@
 """Proper pairwise shrinkage in orthonormal zero-sum group coordinates."""
 
 from functools import lru_cache
-from math import ceil, isfinite, lgamma, log, prod
-from numbers import Integral, Real
+from math import ceil, lgamma, log, prod
+from numbers import Integral
 
 import jax.numpy as jnp
 import numpy as np
@@ -15,6 +15,7 @@ from scipy.interpolate import PchipInterpolator
 from scipy.linalg import helmert
 from scipy.stats import qmc
 
+from pyfcirt.covariates.specification import _is_positive_real
 from pyfcirt.models.priors import register_prior_op
 
 
@@ -151,12 +152,7 @@ class PairwiseL1(pm.Continuous):
         if cutoff is not None:
             options.update(cutoff=cutoff, base_sd=base_sd)
         for name, value in options.items():
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, Real)
-                or not isfinite(value)
-                or value <= 0
-            ):
+            if not _is_positive_real(value):
                 raise ValueError(f"PairwiseL1 {name} must be a fixed positive finite number")
         basis, contrasts = _group_contrasts(groups)
         if cutoff is None:

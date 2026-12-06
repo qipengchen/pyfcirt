@@ -17,6 +17,10 @@ from pytensor.tensor.variable import TensorVariable
 from pyfcirt.common.validation import require_frame
 
 
+def _is_positive_real(value):
+    return isinstance(value, Real) and not isinstance(value, bool) and isfinite(value) and value > 0
+
+
 @dataclass(frozen=True)
 class Regression:
     """Declare a fixed-effect RHS and its entity feature table.
@@ -74,7 +78,7 @@ class Regression:
                     "Regression parameter_residual_sd must be a positive number, "
                     "native PyMC prior or None"
                 )
-            if not isfinite(self.parameter_residual_sd) or self.parameter_residual_sd <= 0:
+            if not _is_positive_real(self.parameter_residual_sd):
                 raise ValueError(
                     "Regression parameter_residual_sd must be finite and strictly positive"
                 )
@@ -102,6 +106,24 @@ class RegressionOptions(TypedDict, total=False):
     deviation_noncentered: bool | None
 
 
+_REGRESSION_OPTION_KEYS = frozenset(RegressionOptions.__annotations__)
+_DEFAULT_ID_COLUMNS = {
+    "person": "person_id",
+    "statement": "statement_id",
+    "item": "item_id",
+    "pair": ("block_id", "statement_1", "statement_2"),
+}
+
+
+def _is_feature_name(value):
+    return (
+        isinstance(value, str)
+        and value.isidentifier()
+        and value[0].isalpha()
+        and value not in {"True", "False", "None"}
+    )
+
+
 def formula_columns(formula):
     """Screen syntax and collect names; Formulae alone parses and expands terms."""
     tokens = re.findall(r"[^\W\d]\w*|\d+|\S", formula)
@@ -110,7 +132,7 @@ def formula_columns(formula):
         if token.isidentifier():
             if index + 1 < len(tokens) and tokens[index + 1] == "(":
                 raise ValueError("Regression formulas do not support function calls")
-            if not token[0].isalpha() or token in {"True", "False", "None"}:
+            if not _is_feature_name(token):
                 raise ValueError(
                     "Regression feature names must be ordinary nonreserved identifiers"
                 )
@@ -130,21 +152,25 @@ def formula_columns(formula):
     return tuple(dict.fromkeys(names))
 
 
-def validate_formula(formula: str) -> tuple[str, ...]:
-    """Check syntax before resolving targets and return the required feature columns."""
+def import_formulae():
+    """Load the optional formula compiler."""
     try:
-        from formulae.parser import ParseError, Parser
-        from formulae.scanner import ScanError, Scanner
+        import formulae
     except ModuleNotFoundError as error:
         if error.name != "formulae":
             raise
         raise ImportError("Regression formulas require pyfcirt[covariates]") from error
+    return formulae
 
+
+def validate_formula(formula: str) -> tuple[str, ...]:
+    """Check syntax before resolving targets and return the required feature columns."""
+    formulae = import_formulae()
     features = formula_columns(formula)
     try:
-        parser = Parser(Scanner(formula).scan())
+        parser = formulae.parser.Parser(formulae.scanner.Scanner(formula).scan())
         parser.parse()
-    except (ParseError, ScanError) as error:
+    except (formulae.parser.ParseError, formulae.scanner.ScanError) as error:
         raise ValueError(f"Invalid regression formula syntax: {formula!r}") from error
     if not parser.at_end():
         raise ValueError(f"Invalid regression formula syntax: {formula!r}")
@@ -187,12 +213,6 @@ def regression_declarations(
         raise TypeError("id_columns and options must be mappings or None")
     if unknown := id_columns.keys() - tables.keys():
         raise ValueError(f"Unknown regression ID entities: {sorted(unknown)}")
-    defaults = dict(
-        person="person_id",
-        statement="statement_id",
-        item="item_id",
-        pair=("block_id", "statement_1", "statement_2"),
-    )
     declarations, labels = [], set()
     for number, raw in enumerate(formulas.splitlines(), 1):
         line = raw.partition("#")[0].strip()
@@ -216,12 +236,10 @@ def regression_declarations(
         settings = options.get(label, {})
         if not isinstance(settings, Mapping):
             raise TypeError(f"{label}: regression options must be a mapping")
-        if unknown := settings.keys() - (
-            Regression.__dataclass_fields__.keys() - {"formula", "data", "id"}
-        ):
+        if unknown := settings.keys() - _REGRESSION_OPTION_KEYS:
             raise ValueError(f"{label}: unknown regression options {sorted(unknown)}")
         declaration = Regression(
-            rhs, tables[entity], id=id_columns.get(entity, defaults[entity]), **settings
+            rhs, tables[entity], id=id_columns.get(entity, _DEFAULT_ID_COLUMNS[entity]), **settings
         )
         declarations.append((target, declaration))
         labels.add(label)
@@ -256,14 +274,7 @@ def _dif_group_terms(groups):
         raise TypeError("DIF groups must be a column name or a sequence of group terms")
     for term in groups:
         columns = (term,) if isinstance(term, str) else term
-        if (
-            not isinstance(columns, tuple)
-            or not columns
-            or any(
-                not isinstance(name, str) or not name.isidentifier() or name.startswith("_")
-                for name in columns
-            )
-        ):
+        if not isinstance(columns, tuple) or not columns or not all(map(_is_feature_name, columns)):
             raise ValueError("DIF groups require column names or tuples of column names")
         if len(set(columns)) != len(columns):
             raise ValueError("Crossed DIF group columns must be distinct")
@@ -273,21 +284,22 @@ def _dif_group_terms(groups):
 def _dif_prior(prior, settings):
     if not isinstance(settings, Mapping):
         raise TypeError("DIF prior_options must be a mapping")
+    name = prior if isinstance(prior, str) else None
     if isinstance(prior, TensorVariable):
         if prior.ndim != 0:
             raise ValueError("A native DIF coefficient prior must be scalar")
         defaults, allowed = {}, ()
-    elif prior == "laplace":
+    elif name == "laplace":
         defaults, allowed = {}, ("b", "strength_prior")
-    elif prior == "spike_and_slab":
+    elif name == "spike_and_slab":
         defaults = {"inclusion_prob": 0.2, "slab_sd": 1.0}
         allowed = defaults.keys()
-    elif prior == "hierarchical":
-        allowed = RegressionOptions.__annotations__.keys() - {"deviation_noncentered"}
+    elif name == "hierarchical":
+        allowed = _REGRESSION_OPTION_KEYS - {"deviation_noncentered"}
         defaults = {}
-    elif prior == "pairwise_l1":
+    elif name == "pairwise_l1":
         defaults, allowed = {}, ("strength", "strength_prior")
-    elif prior == "truncated_l1":
+    elif name == "truncated_l1":
         defaults = {"cutoff": 0.5, "base_sd": 0.55}
         allowed = defaults.keys() | {"strength", "strength_prior"}
     else:
@@ -301,11 +313,9 @@ def _dif_prior(prior, settings):
         raise ValueError("Supply fixed DIF strength or strength_prior, not both")
     if "strength_prior" in result and not isinstance(result["strength_prior"], TensorVariable):
         raise TypeError("strength_prior must be an unnamed scalar PyMC distribution")
-    if "b" in result:
-        b = result["b"]
-        if isinstance(b, bool) or not isinstance(b, Real) or not isfinite(b) or b <= 0:
-            raise ValueError("Laplace b must be finite and positive")
-    if prior == "spike_and_slab":
+    if "b" in result and not _is_positive_real(result["b"]):
+        raise ValueError("Laplace b must be finite and positive")
+    if name == "spike_and_slab":
         probability, scale = result["inclusion_prob"], result["slab_sd"]
         if (
             isinstance(probability, bool)
@@ -313,12 +323,7 @@ def _dif_prior(prior, settings):
             or not 0 < probability < 1
         ):
             raise ValueError("Spike-and-slab inclusion_prob must be strictly between zero and one")
-        if (
-            isinstance(scale, bool)
-            or not isinstance(scale, Real)
-            or not isfinite(scale)
-            or scale <= 0
-        ):
+        if not _is_positive_real(scale):
             raise ValueError("Spike-and-slab slab_sd must be finite and positive")
     return result
 
@@ -389,22 +394,23 @@ def dif_declarations(
         elif {"b", "strength"} & specific.keys():
             inherited = {key: value for key, value in inherited.items() if key != "strength_prior"}
         settings = _dif_prior(law, {**inherited, **specific})
-        is_pairwise = isinstance(law, str) and law in {"pairwise_l1", "truncated_l1"}
-        for rhs, columns, category in terms:
-            laplace = isinstance(law, str) and law == "laplace"
-            if isinstance(law, TensorVariable):
-                regression_options = {"priors": {"common": law}}
-            elif laplace and "b" in settings:
-                regression_options = {"priors": {"common": pm.Laplace.dist(mu=0, b=settings["b"])}}
-            elif law == "spike_and_slab":
-                from pyfcirt.covariates.spike_slab import spike_and_slab
+        name = law if isinstance(law, str) else None
+        is_pairwise = name in {"pairwise_l1", "truncated_l1"}
+        laplace = name == "laplace"
+        if isinstance(law, TensorVariable):
+            regression_options = {"priors": {"common": law}}
+        elif laplace and "b" in settings:
+            regression_options = {"priors": {"common": pm.Laplace.dist(mu=0, b=settings["b"])}}
+        elif name == "spike_and_slab":
+            from pyfcirt.covariates.spike_slab import spike_and_slab
 
-                template = spike_and_slab(settings["inclusion_prob"], settings["slab_sd"])
-                regression_options = {"priors": {"common": template}}
-            elif law == "hierarchical":
-                regression_options = settings
-            else:
-                regression_options = {}
+            template = spike_and_slab(settings["inclusion_prob"], settings["slab_sd"])
+            regression_options = {"priors": {"common": template}}
+        elif name == "hierarchical":
+            regression_options = settings
+        else:
+            regression_options = {}
+        for rhs, columns, category in terms:
             declarations.append(
                 (target, Regression(rhs, person_data, id=id_column, **regression_options))
             )

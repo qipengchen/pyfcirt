@@ -155,6 +155,58 @@ def test_formula_syntax_requires_explicit_feature_columns(formulae, formula):
         fit_design(fc.Regression(formula, people, id="pid"), people[["pid"]])
 
 
+def test_direct_fit_reports_malformed_formula_as_value_error(formulae):
+    people = pd.DataFrame({"pid": [1, 2], "site": ["A", "B"]})
+    with pytest.raises(ValueError, match="Invalid regression formula syntax"):
+        fit_design(fc.Regression("site +", people, id="pid"), people[["pid"]])
+
+
+@pytest.mark.parametrize(
+    ("reference_levels", "expected"),
+    [({}, ("west", "fr")), ({"site": "east", "language": "en"}, ("east", "en"))],
+)
+def test_crossed_design_resolves_population_reference(formulae, reference_levels, expected):
+    people = pd.DataFrame(
+        {
+            "pid": [1, 2, 3, 4],
+            "site": pd.Categorical(
+                ["east", "west", "west", "east"], categories=["east", "unused", "west"]
+            ),
+            "language": ["fr", "fr", "en", "en"],
+        }
+    )
+    original_references = reference_levels.copy()
+    design = fit_design(
+        fc.Regression("site:language", people, id="pid"),
+        people[["pid"]],
+        include_intercept=False,
+        group_columns=("site", "language"),
+        reference_levels=reference_levels,
+        population_reference=("site", "west"),
+    )
+    assert reference_levels == original_references
+    assert design.attrs["group_levels"][0] == expected
+    reference_row = (people.site == expected[0]) & (people.language == expected[1])
+    assert_array_equal(design.X.values[reference_row], np.zeros((1, 3)))
+
+
+@pytest.mark.parametrize(
+    ("levels", "other_levels"), [([1, 0], [True, False]), ([True, False], [1, 0])]
+)
+def test_categorical_replay_preserves_boolean_and_integer_identity(formulae, levels, other_levels):
+    people = pd.DataFrame({"pid": [1, 2], "site": pd.Categorical(levels[::-1], categories=levels)})
+    design = fit_design(fc.Regression("site", people, id="pid"), people[["pid"]])
+    assert design.attrs["feature_records"][0]["levels"] == levels
+    assert_array_equal(design.X.values[:, 1], [1, 0])
+    positions, identities = np.arange(len(people)), pd.Index(people.pid)
+    replay = people.assign(site=pd.Categorical(levels[::-1], categories=levels[::-1]))
+    assert_array_equal(apply_design(design, replay, positions, identities), design.X)
+    with pytest.raises(ValueError, match="unknown training categories"):
+        apply_design(
+            design, people.assign(site=pd.Categorical(other_levels)), positions, identities
+        )
+
+
 def test_reference_rows_control_numeric_transform_without_recoding_categories(formulae):
     people = pd.DataFrame(
         {"pid": [1, 2, 3, 4], "x": [10.0, 20.0, 100.0, 200.0], "site": ["A", "A", "B", "B"]}
@@ -868,6 +920,52 @@ def test_dif_summary_uses_common_baseline_and_held_predictor_on_parameter_scale(
     assert summary.detected.tolist() == [True, False]
     assert_allclose(summary[["mean", "lower", "upper"]], [[4.5] * 3, [0.0] * 3])
     assert summarize_dif(model, contrasts={"site": ("A", "B")}, significant_only=True).shape[0] == 1
+
+
+@pytest.mark.parametrize("name", ["True", "False", "None"])
+def test_dif_group_names_reject_reserved_identifiers(formulae, name):
+    model = fc.Model(item_input(pd.DataFrame({"item_id": ["a"], "trait": ["A"]})))
+    people = pd.DataFrame({"person_id": ["p"], "site": ["A"], name: ["B"]})
+    for groups in (name, [("site", name)]):
+        with pytest.raises(ValueError, match="DIF groups require column names"):
+            model.add_dif_terms("items.intercept", person_data=people, groups=groups)
+
+
+def test_dif_terms_bind_independent_native_coefficients_from_one_template(formulae, monkeypatch):
+    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    people = pd.DataFrame(
+        {"person_id": list("pqrs"), "site": ["A", "A", "B", "B"], "language": ["en", "fr"] * 2}
+    )
+    responses = pd.concat(
+        [source.responses.frame.assign(person_id=person) for person in people.person_id],
+        ignore_index=True,
+    )
+    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    templates = []
+    laplace_dist = pm.Laplace.dist
+
+    def capture_template(*args, **kwargs):
+        template = laplace_dist(*args, **kwargs)
+        templates.append(template)
+        return template
+
+    monkeypatch.setattr(pm.Laplace, "dist", capture_template)
+    model.add_dif_terms(
+        "items.intercept",
+        person_data=people,
+        groups=["site", "language"],
+        prior_options={"b": 0.25},
+    )
+    assert len(templates) == 1
+    assert [plan.formula for plan in model.prepared.person_effect_regressions] == [
+        "site",
+        "language",
+    ]
+    native = model.build()
+    first, second = (rv for rv in native.free_RVs if isinstance(rv.owner.op, pm.Laplace.rv_type))
+    assert first.owner.inputs[0] is not second.owner.inputs[0]
+    for rv in (first, second):
+        assert_allclose(rv.owner.op.dist_params(rv.owner)[1].eval(), 0.25)
 
 
 def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):

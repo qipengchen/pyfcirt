@@ -12,7 +12,7 @@ import xarray as xr
 
 from pyfcirt.common.validation import align_rows, require_frame
 from pyfcirt.covariates.pairwise import group_basis
-from pyfcirt.covariates.specification import Regression, formula_columns
+from pyfcirt.covariates.specification import Regression, import_formulae, validate_formula
 
 
 def _feature_rows(data, features, positions, identities, context):
@@ -73,6 +73,7 @@ def _training_features(
     frame, keys, reference, spec, context, reference_levels, population_reference
 ):
     records, prior_scales = [], {}
+    effective_references = dict(reference_levels or {})
     group, group_reference = population_reference
     for name in frame:
         values = frame[name]
@@ -80,7 +81,7 @@ def _training_features(
             _feature_error(context, name, keys, values.isna(), "contains missing values")
         numeric = pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
         if numeric and not isinstance(values.dtype, pd.CategoricalDtype):
-            if name in reference_levels:
+            if name in effective_references:
                 raise ValueError(f"{context}: {name!r} must be categorical to set a reference")
             array = _numeric(values, context, name, keys)
             selected = array[reference]
@@ -103,15 +104,14 @@ def _training_features(
         else:
             observed = _category_values(values, context, name, keys)
             if isinstance(values.dtype, pd.CategoricalDtype):
-                present = set(observed)
-                levels = [value for value in values.cat.categories if value in present]
-                levels = _category_values(levels, context, name, keys)
+                codes = np.unique(values.cat.codes)
+                levels = _category_values(values.cat.categories.take(codes), context, name, keys)
             else:
                 levels = list(dict.fromkeys(observed))
             if name == group:
-                reference_levels.setdefault(name, group_reference)
-            if name in reference_levels:
-                level = reference_levels[name]
+                effective_references.setdefault(name, group_reference)
+            if name in effective_references:
+                level = effective_references[name]
                 try:
                     index = [_category_key(value) for value in levels].index(_category_key(level))
                 except ValueError:
@@ -125,7 +125,7 @@ def _training_features(
             )
             frame[name] = pd.Categorical(observed, categories=levels, ordered=True)
         records.append(record)
-    return records, prior_scales
+    return records, prior_scales, effective_references
 
 
 def _transformed(frame, records, keys, context):
@@ -150,12 +150,7 @@ def _transformed(frame, records, keys, context):
 
 
 def _compile(formula, frame, include_intercept):
-    try:
-        import formulae
-    except ModuleNotFoundError as error:
-        if error.name != "formulae":
-            raise
-        raise ImportError("Regression formulas require pyfcirt[covariates]") from error
+    formulae = import_formulae()
     common = formulae.design_matrices(formula, frame, na_action="error").common
     matrix = pd.DataFrame(index=frame.index) if common is None else common.as_dataframe()
     if not include_intercept:
@@ -225,7 +220,8 @@ def fit_design(
     """Freeze Formulae coding and training transforms in the requested entity order.
 
     An internal caller can supply rows already matched against this same source
-    table and ID columns, or feature columns from the syntax check.
+    table and ID columns, or feature columns from the syntax check. Direct calls
+    raise ValueError for malformed formula syntax.
     """
     if not isinstance(spec, Regression):
         raise TypeError("fit_design requires a Regression declaration")
@@ -233,7 +229,7 @@ def fit_design(
         raise TypeError("include_intercept must be a bool")
     formula = spec.formula.strip()
     columns = (spec.id,) if isinstance(spec.id, str) else spec.id
-    features = formula_columns(formula) if feature_columns is None else feature_columns
+    features = validate_formula(formula) if feature_columns is None else feature_columns
     if set(features).intersection(columns):
         raise ValueError("Regression formula cannot include its ID columns")
     context = f"Regression {formula!r}"
@@ -249,15 +245,14 @@ def fit_design(
             raise TypeError("reference_rows must contain bool values")
         if reference.shape != (len(frame),) or not reference.any():
             raise ValueError("reference_rows must match keys and select at least one row")
-    reference_levels = dict(reference_levels or {})
-    records, prior_scales = _training_features(
+    records, prior_scales, effective_references = _training_features(
         frame, identities, reference, spec, context, reference_levels, population_reference
     )
     levels = None
     if group_columns:
         if any(record["kind"] != "category" for record in records):
             raise ValueError("Crossed DIF groups require categorical columns")
-        frame, levels = _crossed_frame(frame, group_columns, reference_levels=reference_levels)
+        frame, levels = _crossed_frame(frame, group_columns, reference_levels=effective_references)
     expression = _GROUP_FACTOR if group_columns else formula
     common, matrix, version = _compile(expression, frame, include_intercept)
     values = _finite_matrix(matrix, identities, context)
