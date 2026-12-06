@@ -83,7 +83,7 @@ def build_regressions(
                 mean=mean, scale=None, conditional=target.conditional, noncentered=False
             )
             continue
-        scale_layout = next((block for block in plan.blocks if block.key == "residual_sd"), None)
+        scale_layout = plan.residual_sd_block
         scale = (
             None
             if scale_layout is None

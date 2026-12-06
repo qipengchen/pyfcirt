@@ -547,7 +547,7 @@ class Model:
             person_data = self._person_data
         if person_data is None:
             raise ValueError("Supply person_data or register it before preparation")
-        declarations, options = dif_declarations(
+        declarations, dif_options = dif_declarations(
             targets,
             person_data,
             formula=formula,
@@ -559,7 +559,7 @@ class Model:
             reference_levels=reference_levels,
         )
         self._update_parameters(
-            prepare_regressions, declarations, person_effects=True, dif_options=options
+            prepare_regressions, declarations, person_effects=True, dif_options=dif_options
         )
 
     def dif_summary(

@@ -18,7 +18,13 @@ import pymc as pm
 from pyfcirt.common.validation import identifier, identity_index, match_rows
 from pyfcirt.covariates.design import fit_design, pairwise_design
 from pyfcirt.covariates.pairwise import PairwiseL1, truncated_normalizer
-from pyfcirt.covariates.specification import Regression, measurement_level, validate_formula
+from pyfcirt.covariates.specification import (
+    DifDeclaration,
+    DifTarget,
+    Regression,
+    measurement_level,
+    validate_formula,
+)
 from pyfcirt.data.arrays import freeze_arrays, readonly
 from pyfcirt.data.constraints import (
     _ORIENTATION_ROLES,
@@ -253,7 +259,7 @@ def _pair_keys(constant, scope):
 
 
 def _canonical_pairs(spec, entities):
-    columns = spec.id if isinstance(spec.id, tuple) else (spec.id,)
+    columns = spec.id_columns
     if len(columns) != 3:
         raise ValueError("Threshold regression requires id=(block, statement_1, statement_2)")
     canonical = {}
@@ -692,7 +698,7 @@ def _store_targets(arrays, name, targets, spec, slots_by_binding):
 
 
 def _align_people(constant, spec, *, cache):
-    columns = (spec.id,) if isinstance(spec.id, str) else spec.id
+    columns = spec.id_columns
     if len(columns) != 1:
         raise ValueError("Person-level regression requires a single person ID column")
     context = f"Regression {spec.formula.strip()!r}"
@@ -782,7 +788,7 @@ def _measurement_regression_design(constant, target, spec, selected, feature_col
     """Align target entities and fit one common design before constructing prior pools."""
     key = selected[0].layout.key
     items = _item_targets(constant, selected, key)
-    columns = (spec.id,) if isinstance(spec.id, str) else spec.id
+    columns = spec.id_columns
     if key == "thresholds":
         spec = _canonical_pairs(spec, items.entities)
     elif len(columns) != 1:
@@ -837,7 +843,9 @@ def _check_person_effect_designs(declarations, changed):
         _rank_check(np.column_stack((np.ones(len(matrices[0])), *matrices)), labels)
 
 
-def _person_effect_design(draft, spec, selected, features, aligned_rows, options, overrides):
+def _person_effect_design(
+    draft, spec, selected, features, aligned_rows, options: DifDeclaration, overrides
+):
     """Prepare one respondent encoder and the coefficient law for its target pools."""
     target = selected[0].layout.key
     constant, population = draft.arrays, draft.population.recipe
@@ -845,16 +853,17 @@ def _person_effect_design(draft, spec, selected, features, aligned_rows, options
         spec,
         features,
         aligned_rows=aligned_rows,
-        group_columns=options.get("group_columns", ()),
-        reference_levels=options.get("reference_levels"),
+        group_columns=options.group_columns,
+        reference_levels=options.reference_levels,
         population_reference=(population["group"], population["reference_group"]),
     )
     categorical = all(record["kind"] == "category" for record in design.attrs["feature_records"])
-    if options.get("categorical") and not categorical:
+    if options.categorical and not categorical:
         raise ValueError("DIF groups require categorical columns; cast numeric group labels")
     joint_prior = None
     reference, bounded = sqrt(10), False
-    if categorical and (pairwise := options.get("pairwise")) is not None:
+    pairwise = options.pairwise
+    if categorical and pairwise is not None:
         if (
             spec.priors
             or overrides
@@ -864,23 +873,26 @@ def _person_effect_design(draft, spec, selected, features, aligned_rows, options
             raise ValueError("PairwiseL1 supplies the entire joint coefficient prior")
         design = pairwise_design(design)
         group_count = len(design.attrs["group_basis"])
-        bounded = pairwise.get("cutoff") is not None
+        bounded = pairwise.cutoff is not None
         reference = 1.5 if bounded else 3.0
         if bounded and target == "loading_magnitude":
             reference = 3.0 * sqrt(design.sizes["row"] / 800) * (2 / group_count)
-        settings = {key: value for key, value in pairwise.items() if key != "strength_prior"}
-        settings.setdefault("strength", reference)
-        joint_prior = PairwiseL1.dist(group_count, **settings)
+        joint_prior = PairwiseL1.dist(
+            group_count,
+            strength=reference if options.learn_strength else pairwise.strength,
+            cutoff=pairwise.cutoff,
+            base_sd=pairwise.base_sd,
+        )
     items = _item_targets(
         constant,
         selected,
         target,
         person_effects=True,
-        shared=options.get("shared", False),
-        anchors=options.get("anchors", ()),
+        shared=options.shared,
+        anchors=options.anchors,
     )
-    if items.defaults and options.get("learn_strength"):
-        prior = options["strength_prior"]
+    if items.defaults and options.learn_strength:
+        prior = options.strength_prior
         squared = prior is None
         upper = None
         if squared:
@@ -901,7 +913,7 @@ def _person_effect_design(draft, spec, selected, features, aligned_rows, options
                     )
                 upper = float(limit)
         if upper is not None:
-            truncated_normalizer(group_count, upper, pairwise["cutoff"], pairwise["base_sd"])
+            truncated_normalizer(group_count, upper, pairwise.cutoff, pairwise.base_sd)
         design.attrs["dif_strength"] = DifStrengthSpec(prior=prior, squared=squared, upper=upper)
     return _FittedRegressionDesign(
         spec, design, items.defaults, items.targets, items.labels, joint_prior, items.anchors
@@ -1029,15 +1041,16 @@ def declare_regressions(
     qualified_priors=None,
     theta_alignment=None,
     person_effects=False,
-    dif_options=None,
+    dif_options: Mapping[tuple[DifTarget, str], DifDeclaration] | None = None,
 ):
     """Freeze the new training encoders and the native prior laws in their original pools."""
     active, replaced = _resolve_regressions(draft, declarations, person_effects=person_effects)
     qualified_priors = dict(qualified_priors or {})
+    dif_options = dif_options or {}
     if dif_options:
         predictors = {name for _, _, _, features in active for name in features}
         reference_names = {
-            name for options in dif_options.values() for name in options.get("reference_levels", {})
+            name for options in dif_options.values() for name in options.reference_levels
         }
         if unknown := reference_names - predictors:
             raise ValueError(f"Unknown DIF reference predictors: {sorted(unknown)!r}")
@@ -1048,9 +1061,10 @@ def declare_regressions(
     constant = draft.arrays
     person_rows, new = {}, []
     anchor_records = list(snapshot.dif_anchors or ())
+    default_dif = DifDeclaration()
     for target, spec, selected, features in active:
         theta = target == "theta"
-        options = (dif_options or {}).get((target, spec.formula.strip()), {})
+        options = dif_options.get((target, spec.formula.strip()), default_dif)
         overrides = qualified_priors.pop(target, None)
         if theta:
             fitted = _theta_design(draft, spec, features, aligned_rows=theta_alignment)
@@ -1075,8 +1089,7 @@ def declare_regressions(
             theta=theta,
             person_effects=person_effects,
             joint_prior=joint_prior,
-            laplace=options.get("laplace", False)
-            or (options.get("pairwise") is not None and joint_prior is None),
+            laplace=options.laplace or (options.pairwise is not None and joint_prior is None),
         )
         keys = frozenset(
             _binding_role_key(
@@ -1208,6 +1221,7 @@ class CompiledParameters:
 
 def _prepared_regression(name, design, blocks, positions, standardized, targets):
     metadata = design.attrs
+    coefficient_block, *residual_blocks = blocks
     return PreparedRegression(
         name=name,
         design=design,
@@ -1224,10 +1238,11 @@ def _prepared_regression(name, design, blocks, positions, standardized, targets)
         group_columns=metadata.get("group_columns", ()),
         group_levels=metadata.get("group_levels", ()),
         blocks=blocks,
-        priors=blocks[0].priors,
+        residual_sd_block=residual_blocks[0] if residual_blocks else None,
+        priors=coefficient_block.priors,
         dif_strength=metadata.get("dif_strength"),
         coefficient_positions=positions,
-        coefficient_entries=readonly(blocks[0].entry_index.ravel()[positions]),
+        coefficient_entries=readonly(coefficient_block.entry_index.ravel()[positions]),
         targets=targets,
         standardized_coefficients=standardized,
     )
@@ -1367,7 +1382,7 @@ def prepare_regressions(
     marginal_correlation: bool | None = None,
     qualified_priors: Mapping | None = None,
     person_effects: bool = False,
-    dif_options: Mapping | None = None,
+    dif_options: Mapping[tuple[DifTarget, str], DifDeclaration] | None = None,
 ) -> PreparedInputs:
     """Validate and replace declarations, then compile a complete candidate."""
     if marginal_correlation is not None and not isinstance(marginal_correlation, bool):

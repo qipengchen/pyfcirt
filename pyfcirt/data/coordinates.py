@@ -303,6 +303,7 @@ class PreparedRegression:
     group_columns: tuple[str, ...]
     group_levels: tuple[tuple[str | int | bool, ...], ...]
     blocks: tuple[ParameterBlock, ...]
+    residual_sd_block: ParameterBlock | None
     priors: Mapping[str, TensorVariable]
     coefficient_positions: np.ndarray
     coefficient_entries: np.ndarray
