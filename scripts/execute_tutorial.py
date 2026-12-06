@@ -62,6 +62,8 @@ def main() -> None:
                     {
                         "argv": [
                             sys.executable,
+                            "-W",
+                            "ignore::UserWarning",
                             "-m",
                             "ipykernel_launcher",
                             "-f",

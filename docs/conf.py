@@ -1,5 +1,6 @@
 """Sphinx configuration; import the installed package for API documentation."""
 
+import re
 from importlib.metadata import version as package_version
 
 project = "PyFCIRT"
@@ -182,8 +183,19 @@ def dataclass_factory_signature(app, what, name, obj, options, signature, return
     return None
 
 
+_NA_TABLE_CELL_RE = re.compile(r"<(td|th)([^>]*)>\s*(?:NaN|nan|&lt;NA&gt;|NA|None)\s*</\1>")
+
+
+def blank_na_table_cells(app, pagename, templatename, context, doctree):
+    """Render NA-only table cells as blank cells across HTML documentation."""
+    body = context.get("body")
+    if isinstance(body, str):
+        context["body"] = _NA_TABLE_CELL_RE.sub(r"<\1\2></\1>", body)
+
+
 def setup(app):
     app.connect("doctree-read", canonical_type_references)
     app.connect("autodoc-process-docstring", keep_reference_signature)
     app.connect("autodoc-process-signature", dataclass_factory_signature)
+    app.connect("html-page-context", blank_na_table_cells)
     return {"parallel_read_safe": True, "parallel_write_safe": True}
