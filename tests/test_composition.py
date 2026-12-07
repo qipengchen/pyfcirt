@@ -7,6 +7,7 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.stats import norm
 
+from pyfcirt.model import model_runtime
 from pyfcirt.models.thurstonian.tirt import TIRTDistribution
 
 
@@ -66,7 +67,9 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
     def evaluate(theta, *, indices, kernel, parameters):
         return kernel(theta[..., indices], *parameters)
 
-    for batch, response in zip(model.prepared.batches, model._bindings.responses, strict=True):
+    for batch, response in zip(
+        model.prepared.batches, model_runtime(model).bindings.responses, strict=True
+    ):
         assert response.batch is batch
         # Resolve the item through its frozen unit, including unequal active counts.
         unit = response.batch.unit_index
@@ -74,7 +77,7 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
         active = np.flatnonzero(constant.item_q.values[item])
         assert batch.trait.shape[-1] == len(active)
         assert_allclose(response.batch.trait, np.broadcast_to(active, response.batch.trait.shape))
-        aligned = model._bindings.evaluate_at(response.parameters, point)
+        aligned = model_runtime(model).bindings.evaluate_at(response.parameters, point)
         component = model.prepared.measurement_specs[unit].distribution
         full = {}
         uses = model.prepared.parameter_uses
@@ -104,7 +107,7 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
 
         assert_allclose(sparse(ability), dense(ability), atol=1e-12)
         assert_allclose(jax.jacrev(sparse)(ability), jax.jacrev(dense)(ability), atol=1e-12)
-        (density,) = model._bindings.evaluate_at(
+        (density,) = model_runtime(model).bindings.evaluate_at(
             (pm.logp(response.distribution, response.batch.y),), point
         )
         expected = np.take_along_axis(
@@ -218,9 +221,9 @@ def test_ordinary_parameter_extension_reuses_preparation_graph_summary_and_scori
             "theta": [[0.4, -0.1]],
         },
     )
-    response = model._bindings.responses[0]
+    response = model_runtime(model).bindings.responses[0]
     node = response.distribution.owner
-    (actual,) = model._bindings.evaluate_at(node.op.dist_params(node), point)
+    (actual,) = model_runtime(model).bindings.evaluate_at(node.op.dist_params(node), point)
     scores = response.batch.events.scores
     utility = np.array([0.4, -0.1]) - np.array([0.0, 0.3]) - np.array([0.15, -0.2])
     logits = scores @ utility
@@ -279,7 +282,7 @@ def test_heterogeneous_gaussian_rank_shares_theta_and_has_distinct_evaluation_ev
     )
     model = fc.Model(fc.PreparedInputs.from_inputs((forced_choice, items)))
     calibration = model.build()
-    bindings = model._bindings
+    bindings = model_runtime(model).bindings
     assert {type(spec).__name__ for spec in bindings.prepared.measurement_specs} >= {
         "MGPPM",
         "TIRTRank",
@@ -372,13 +375,13 @@ def test_gaussian_rank_build_and_fit_keep_marginal_integration_out_of_calibratio
         )
         assert "log_likelihood" not in fitted
         assert len(calls) == 1 and model.build() is calibration
-        assert model._bindings._evaluation is None
+        assert model_runtime(model).bindings._evaluation is None
 
-    response = model._bindings.responses[0]
+    response = model_runtime(model).bindings.responses[0]
     batch = response.batch
     requested = [f"{batch.name}_log_probability", f"{batch.name}_log_likelihood"]
-    evaluation = model._bindings.evaluation(var_names=[f"{batch.name}_p"])
-    assert model._bindings.evaluation(var_names=requested[:1]) is evaluation
+    evaluation = model_runtime(model).bindings.evaluation(var_names=[f"{batch.name}_p"])
+    assert model_runtime(model).bindings.evaluation(var_names=requested[:1]) is evaluation
     (actual_inputs,) = inputs_seen
     response_rv = evaluation.responses[0].distribution
     native_node = response_rv.owner
@@ -386,7 +389,7 @@ def test_gaussian_rank_build_and_fit_keep_marginal_integration_out_of_calibratio
     assert all(
         actual is expected for actual, expected in zip(actual_inputs, expected_inputs, strict=True)
     )
-    assert model._bindings.evaluation(var_names=requested[1:]) is evaluation
+    assert model_runtime(model).bindings.evaluation(var_names=requested[1:]) is evaluation
     assert len(inputs_seen) == 1
     assert evaluation.model[requested[0]] in set(ancestors([evaluation.model[requested[1]]]))
     assert evaluation.model is not calibration and not evaluation.model.potentials

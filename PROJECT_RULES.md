@@ -25,8 +25,11 @@ changing a boundary. Update this map in the same change when responsibilities mo
   path. Subpackage initialization files provide package documentation/exports.
 - `pyfcirt/model.py` owns Model configuration, lazy graph lifetime, sample
   attachment, verified recursive evidence, native fit orchestration and atomic
-  configuration/result replacement. Its calibration handoffs provide the current
-  fit source, point reference and verified respondent exclusions to scoring.
+  configuration/result replacement. Package consumers use `model_runtime(model)`
+  for lazy graph access, prior and fit guards, checked samples, calibration
+  references and evidence, and atomic result publication. Posterior analysis
+  can access the graph of a restored scoring round independently of prior
+  execution, which requires the original runtime approximation.
 - `pyfcirt/config.py` owns process device/precision configuration through native APIs.
 - `pyfcirt/simulation.py` generates responses and records generation truth using
   the existing measurement distributions and prepared schedules.
@@ -122,9 +125,10 @@ the measurement parameter axes are unchanged.
 ### Results and analysis
 
 - `pyfcirt/analysis/output.py` resolves analysis inputs and owns validated posterior access, final
-  parameter sources, labelled draw selection, point extraction and atomic result
-  publication. It projects prepared entry labels, provides shared result and
-  sample-coordinate helpers, and replaces posterior-dependent results.
+  parameter sources, labelled draw selection, point extraction and validated
+  result-tree construction. It projects prepared entry labels, provides shared
+  result and sample-coordinate helpers, and builds replacements for
+  posterior-dependent results. ModelRuntime publishes the validated tree.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction
   and pooled marginal response log likelihood.
 - `pyfcirt/analysis/summary.py` presents data and response summaries and coefficient

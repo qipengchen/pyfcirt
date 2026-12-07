@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
 from secrets import randbits
 from typing import TYPE_CHECKING, Literal
 
@@ -10,6 +10,18 @@ import jax
 import jax.numpy as jnp
 import xarray as xr
 from numpy.typing import ArrayLike
+
+from pyfcirt.analysis.output import posterior_samples, read_parameter_point
+from pyfcirt.analysis.prediction import jax_key, native_forward
+from pyfcirt.common.validation import validate_seed
+from pyfcirt.data.generation import (
+    prepare_automatic_generation,
+    prepare_generated,
+    prepare_generation,
+    simulation_parameter_point,
+)
+from pyfcirt.data.validation import calibration_values, validate_parameters
+from pyfcirt.models.assembly import ModelGraph
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -19,9 +31,9 @@ if TYPE_CHECKING:
 def simulate(
     model: Model | MeasurementSpec | str | None = None,
     *,
-    source="prior",
+    source: Literal["prior", "posterior", "fixed"] = "prior",
     parameters: xr.Dataset | Mapping[str, ArrayLike] | None = None,
-    draw=None,
+    draw: tuple[Hashable, Hashable] | None = None,
     administration: xr.Dataset | None = None,
     random_seed: int | None = None,
     n_persons: int | None = None,
@@ -45,16 +57,7 @@ def simulate(
     Truth is stored under parameters/generation, never as a posterior or as the
     fixed conditions of the returned model. No posterior MCMC is performed.
     """
-    from pyfcirt.analysis.prediction import jax_key, native_forward
-    from pyfcirt.common.validation import validate_seed
-    from pyfcirt.data.generation import (
-        prepare_automatic_generation,
-        prepare_generated,
-        prepare_generation,
-    )
-    from pyfcirt.data.validation import calibration_values, validate_parameters
-    from pyfcirt.model import Model
-    from pyfcirt.models.assembly import ModelGraph
+    from pyfcirt.model import Model, model_runtime
 
     automatic = not isinstance(model, Model)
     if source not in {"prior", "posterior", "fixed"}:
@@ -90,14 +93,15 @@ def simulate(
         graph = ModelGraph.build(prepared)
         point = selected_draw = None
     else:
+        runtime = model_runtime(model)
         prepared = model.prepared
         point, selected_draw = _generation_point(
             model, source, parameters, draw, selection, existing_people=administration is None
         )
         if source == "prior":
-            model._prior_conditioning()
+            runtime.prior_conditioning()
         if administration is None:
-            graph = model._bindings
+            graph = runtime.bindings
         else:
             fixed = (
                 calibration_values(prepared, point, existing=prepared.fixed_parameters)
@@ -105,7 +109,7 @@ def simulate(
                 else None
             )
             prepared = prepare_generation(prepared, administration, fixed_parameters=fixed)
-            approximation = model._calibration_prior if source == "prior" else None
+            approximation = runtime.calibration_prior if source == "prior" else None
             graph = ModelGraph.build(prepared, approximation=approximation)
     names = [*prepared.point_layouts, "theta"]
     response_names = [batch.response_name for batch in prepared.batches]
@@ -148,15 +152,13 @@ def simulate(
         "response_law": "native measurement events; TIRT/GTUM are comparisons, not joint rankings",
     }
     result = Model(state)
-    result._publish_outputs({"parameters/generation": truth})
+    model_runtime(result).publish_outputs({"parameters/generation": truth})
     return result
 
 
 def _generation_point(model, source, parameters, draw, selection, *, existing_people):
     """Select and align the supplied point or one actual posterior draw."""
-    from pyfcirt.analysis.output import posterior_samples, read_parameter_point
-    from pyfcirt.data.generation import simulation_parameter_point
-    from pyfcirt.data.validation import validate_parameters
+    from pyfcirt.model import model_runtime
 
     point = selected_draw = None
     if source == "posterior":
@@ -181,7 +183,7 @@ def _generation_point(model, source, parameters, draw, selection, *, existing_pe
             point = validate_parameters(
                 model.prepared,
                 point,
-                fixed_parameters=model._fixed_reference,
+                fixed_parameters=model_runtime(model).fixed_reference,
                 include_theta=True,
             )
 

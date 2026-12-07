@@ -7,6 +7,7 @@ import xarray as xr
 from numpy.testing import assert_allclose
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.helpers import mixed_model
 
 
@@ -15,12 +16,12 @@ def test_native_prediction_same_cached_graph_and_stored_probabilities(supplied_m
     original = model.build()
     predictions = fc.posterior_predictive(model, random_seed=31, progressbar=False)
     assert model.build() is original
-    forward = model._bindings.evaluation()
+    forward = model_runtime(model).bindings.evaluation()
     assert forward.evaluation() is forward
     assert forward._evaluation is None
     assert set(predictions["response_probabilities"].data_vars) <= forward.model.named_vars.keys()
     assert "response_probabilities" in model.idata
-    for response in model._bindings.responses:
+    for response in model_runtime(model).bindings.responses:
         batch = response.batch
         probabilities = predictions["response_probabilities"][f"{batch.name}_p"]
         assert_allclose(probabilities.sum(batch.category_dim), 1, atol=1e-12)
@@ -174,7 +175,7 @@ def test_log_likelihood_matches_direct_native_event_logp(supplied_model):
     assert_allclose(actual.isel(draw=0), actual.isel(draw=1))
     predictions = fc.posterior_predictive(model, store=False, random_seed=1, progressbar=False)
     expected, positions = [], []
-    for response in model._bindings.responses:
+    for response in model_runtime(model).bindings.responses:
         b = response.batch
         probs = predictions["response_probabilities"][f"{b.name}_p"].values
         expected.append(
@@ -262,8 +263,8 @@ def test_pooled_likelihood_keeps_joint_comparison_and_beta_units_without_augment
     np.testing.assert_array_equal(design.obs, actual.obs)
     np.testing.assert_array_equal(design.obs_unit, actual.obs_unit_index)
     np.testing.assert_array_equal(design.obs_batch, actual.obs_batch_index)
-    assert any(response.augmentation for response in model._bindings.responses)
-    for response in model._bindings.responses:
+    assert any(response.augmentation for response in model_runtime(model).bindings.responses)
+    for response in model_runtime(model).bindings.responses:
         batch = response.batch
         if batch.likelihood_kind == "beta":
             expected = beta.logpdf(
@@ -313,8 +314,14 @@ def test_native_partial_likelihood_retains_true_obs_labels_and_reuses_cached_bat
         .isel(chain=0, draw=0, drop=True)
     )
     supplied_posterior(model, point, inference_method="mcmc")
-    (ordinary,) = [response for response in model._bindings.responses if not response.augmentation]
-    (rank,) = [response for response in model._bindings.responses if response.augmentation]
+    (ordinary,) = [
+        response
+        for response in model_runtime(model).bindings.responses
+        if not response.augmentation
+    ]
+    (rank,) = [
+        response for response in model_runtime(model).bindings.responses if response.augmentation
+    ]
     assert rank.augmentation[1] in model.build().observed_RVs
     batch = ordinary.batch
     posterior = model.idata["posterior"].to_dataset()
@@ -326,7 +333,7 @@ def test_native_partial_likelihood_retains_true_obs_labels_and_reuses_cached_bat
     monkeypatch.setattr(pm, "sample", sample)
     model.fit(draws=2, overwrite=True, progressbar=False, idata_kwargs={"log_likelihood": True})
     partial = model.idata["log_likelihood"]["response"]
-    assert rank.batch.log_likelihood_name not in model._bindings.evaluation().model
+    assert rank.batch.log_likelihood_name not in model_runtime(model).bindings.evaluation().model
     assert partial.sizes["obs"] == 1 and not partial.attrs["complete_observations"]
     np.testing.assert_array_equal(partial.obs_unit_index, [1])
     np.testing.assert_array_equal(partial.obs_block_index, [-1])
@@ -342,7 +349,7 @@ def test_native_partial_likelihood_retains_true_obs_labels_and_reuses_cached_bat
     monkeypatch.setattr(prediction, "response_log_densities", rank_only)
     full = fc.log_likelihood(model, store=False, progressbar=False)
     assert full.attrs["complete_observations"]
-    assert rank.batch.log_likelihood_name in model._bindings.evaluation().model
+    assert rank.batch.log_likelihood_name in model_runtime(model).bindings.evaluation().model
     xr.testing.assert_allclose(partial, full.isel(obs=batch.obs_slice))
     assert model.idata["log_likelihood"]["response"].identical(partial)
     stored = fc.log_likelihood(model, store=True, progressbar=False)
@@ -422,7 +429,7 @@ def test_native_forward_final_theta_preserves_typed_person_coordinates(supplied_
     from pyfcirt.analysis.prediction import native_forward
 
     result = native_forward(
-        supplied_model._bindings,
+        model_runtime(supplied_model).bindings,
         supplied_model.idata["posterior"].to_dataset(),
         ["theta"],
         progressbar=False,
@@ -514,13 +521,13 @@ def test_final_point_validation_and_joint_draw_selection(supplied_model):
         with pytest.raises(ValueError, match="final|Missing"):
             fc.parameter_point(supplied_model)
     supplied_model.idata["posterior"] = original
-    empty = native_forward(supplied_model._bindings, original, [])
+    empty = native_forward(model_runtime(supplied_model).bindings, original, [])
     assert not empty.data_vars and empty.sizes == {"chain": 1, "draw": 2}
     with pytest.raises(ValueError, match="without sample"):
-        supplied_model._bindings.evaluate_at([], original)
+        model_runtime(supplied_model).bindings.evaluate_at([], original)
     with pytest.raises(ValueError, match="Missing required"):
         native_forward(
-            supplied_model._bindings,
+            model_runtime(supplied_model).bindings,
             original.drop_vars("theta"),
             ["theta"],
             progressbar=False,
@@ -645,7 +652,7 @@ def test_fixed_graph_roots_cannot_be_overridden_by_extra_posterior_values(suppli
     expected = fc.posterior_predictive(fixed, random_seed=14, store=False, progressbar=False)
     posterior = fixed.idata["posterior"].to_dataset()
     loading = native_forward(
-        fixed._bindings,
+        model_runtime(fixed).bindings,
         posterior.drop_vars("theta"),
         ["loading"],
         draws=1,

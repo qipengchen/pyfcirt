@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.helpers import labelled_point
 
 
@@ -158,7 +159,7 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
         {"response": (("chain", "draw", "obs"), np.zeros((1, 2, len(prepared.coords["obs"]))))},
         coords={"chain": [0], "draw": [0, 1], "obs": prepared.coords["obs"]},
     )
-    model._publish_outputs({"log_likelihood": likelihood})
+    model_runtime(model).publish_outputs({"log_likelihood": likelihood})
     target = tmp_path / "typed-domains.nc"
     model.idata.to_netcdf(target, engine="h5netcdf")
     with xr.open_datatree(target, engine="h5netcdf") as stored:
@@ -487,7 +488,7 @@ def test_fc_families_build_from_native_runtime_declarations(family):
         }
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(replace(source, design=design)))
-    assert model._bindings.prepared is model.prepared
+    assert model_runtime(model).bindings.prepared is model.prepared
     assert "theta" in model.build().named_vars
     assert set(model.idata.children) == {
         "design",

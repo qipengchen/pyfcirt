@@ -11,6 +11,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.helpers import mixed_inputs, mixed_model, workflow_point
 
 
@@ -706,10 +707,10 @@ def test_build_is_lazy_cached_native_and_shares_one_theta(monkeypatch):
     graph = model.build()
     assert isinstance(graph, pm.Model) and model.build() is graph
     assert [rv.name for rv in graph.free_RVs].count("theta") == 1
-    assert model._bindings.evaluation().model is not graph
-    view = model._bindings.evaluation()
+    assert model_runtime(model).bindings.evaluation().model is not graph
+    view = model_runtime(model).bindings.evaluation()
     (name,) = view.responses[0].batch.distribution_names
-    assert view is model._bindings.evaluation(var_names=[name])
+    assert view is model_runtime(model).bindings.evaluation(var_names=[name])
     assert name in view.model.named_vars
     assert all(binding is view.model[binding.name] for binding in view.parameters.values())
     assert view.parameters["theta"] is view.model["theta"]
@@ -744,7 +745,7 @@ def test_native_response_axes_and_plates_preserve_observed_forward_lifecycles(ra
     native = model.build()
     assert bool(native.observed_RVs) == (not generation)
     assert not native.potentials
-    for response in model._bindings.responses:
+    for response in model_runtime(model).bindings.responses:
         batch = response.batch
         if generation:
             assert response.distribution not in native.basic_RVs and not response.augmentation
@@ -756,7 +757,7 @@ def test_native_response_axes_and_plates_preserve_observed_forward_lifecycles(ra
         else:
             assert response.distribution is native[batch.response_name]
             assert native.named_vars_to_dims[batch.response_name] == (batch.obs_dim,)
-    forward = model._bindings.evaluation()
+    forward = model_runtime(model).bindings.evaluation()
     for graph in (native, forward.model):
         assert set(graph.coords) == set(model.prepared.coords)
         for dim, labels in model.prepared.coords.items():
@@ -764,7 +765,9 @@ def test_native_response_axes_and_plates_preserve_observed_forward_lifecycles(ra
         ModelGraph(graph).get_plates(var_names=[rv.name for rv in graph.observed_RVs] or ["theta"])
     from pytensor.graph.traversal import ancestors
 
-    for fitting, response in zip(model._bindings.responses, forward.responses, strict=True):
+    for fitting, response in zip(
+        model_runtime(model).bindings.responses, forward.responses, strict=True
+    ):
         fitting_names = {rv.name for rv in fitting.augmentation}
         assert fitting_names.isdisjoint(forward.model.named_vars)
         assert fitting_names.isdisjoint(node.name for node in ancestors([response.distribution]))
@@ -813,6 +816,18 @@ def test_successful_specification_change_invalidates_prior_results_atomically(up
             )
 
 
+@pytest.mark.parametrize("log_likelihood", ["response", ""])
+def test_fit_rejects_bare_log_likelihood_names(monkeypatch, log_likelihood):
+    model = mixed_model()
+    before = model.idata
+    monkeypatch.setattr(pm, "sample", lambda **kwargs: pytest.fail("Unexpected sampling"))
+
+    with pytest.raises(TypeError, match="log_likelihood.*sequence of response names"):
+        model.fit(nuts_sampler="pymc", idata_kwargs={"log_likelihood": log_likelihood})
+
+    assert model.idata is before
+
+
 @pytest.mark.parametrize("native_checks", [None, True])
 @pytest.mark.parametrize("sampler", ["default", None, "pymc", "blackjax", "numpyro", "nutpie"])
 def test_fit_forwards_native_options_and_invalidates_only_after_success(
@@ -828,7 +843,7 @@ def test_fit_forwards_native_options_and_invalidates_only_after_success(
     posterior = workflow_point(model).expand_dims(chain=["mock"], draw=[0, 1])
     prepared = model.prepared
     prepared_before = prepared.data.copy(deep=True)
-    bindings = dict(model._bindings.parameters)
+    bindings = dict(model_runtime(model).bindings.parameters)
 
     def capture(**kwargs):
         assert pm.modelcontext(None) is graph
@@ -889,9 +904,9 @@ def test_fit_forwards_native_options_and_invalidates_only_after_success(
     )
     assert model.prepared is prepared and model.build() is graph
     xr.testing.assert_identical(prepared.data, prepared_before)
-    assert model._bindings.parameters.keys() == bindings.keys()
+    assert model_runtime(model).bindings.parameters.keys() == bindings.keys()
     for key, binding in bindings.items():
-        assert model._bindings.parameters[key] is binding
+        assert model_runtime(model).bindings.parameters[key] is binding
         assert binding is graph[binding.name]
     before = model.idata.copy(deep=True)
 
@@ -915,7 +930,7 @@ def test_output_publication_checks_the_complete_tree_before_replacing_results():
     parent = xr.Dataset({"score": ("entry", [1.0])}, coords={"entry": ["a"]})
     child = xr.Dataset({"point": ("entry", [2.0])}, coords={"entry": ["b"]})
     with pytest.raises(ValueError):
-        model._publish_outputs(
+        model_runtime(model).publish_outputs(
             {"information": parent, "information/parameters": child},
             remove=("information",),
         )
@@ -923,7 +938,7 @@ def test_output_publication_checks_the_complete_tree_before_replacing_results():
     xr.testing.assert_identical(previous, before)
 
     detail = xr.Dataset({"point": ("entry", [2.0])})
-    model._publish_outputs(
+    model_runtime(model).publish_outputs(
         {"information/parameters": detail, "information": parent}, remove=("information",)
     )
     assert model.idata is not previous
@@ -980,7 +995,7 @@ def test_fit_requires_native_tree_output():
 @pytest.mark.parametrize("seed", [None, np.int64(17), [3, 8], np.random.default_rng(4)])
 def test_fit_records_serializable_native_seed_configuration_and_log_units(monkeypatch, seed):
     model = mixed_model()
-    bindings = model._bindings
+    bindings = model_runtime(model).bindings
     posterior = workflow_point(model).expand_dims(chain=[0], draw=[0, 1])
     likelihood = xr.Dataset(
         {
@@ -1104,7 +1119,7 @@ def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_succ
     original = runtime_snapshot(prepared)
     model = fc.Model(prepared)
     graph = model.build()
-    bindings = model._bindings
+    bindings = model_runtime(model).bindings
     with pytest.raises(ValueError, match="missing"):
         model.add_regressions(
             "theta ~ age",

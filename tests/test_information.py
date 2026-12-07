@@ -9,6 +9,7 @@ import xarray as xr
 from numpy.testing import assert_allclose
 
 from pyfcirt.analysis.information import _aggregate_information, _batch_fisher, categorical_fisher
+from pyfcirt.model import model_runtime
 from pyfcirt.models.likert import DichotomousIRTDistribution
 
 
@@ -151,7 +152,7 @@ def test_loaded_double_precision_point_uses_float32_graph_inputs(tmp_path, reque
         invalid = point.copy(deep=True)
         invalid["loading"].values[0] = 1e100
         with pytest.raises(ValueError, match="loading.*graph dtype float32"):
-            model._bindings.evaluate_at((graph["loading"],), invalid)
+            model_runtime(model).bindings.evaluate_at((graph["loading"],), invalid)
         xr.testing.assert_identical(model.idata, before)
 
 

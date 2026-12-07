@@ -15,6 +15,7 @@ from scipy.special import expit, logsumexp
 from scipy.stats import beta, norm
 
 from pyfcirt.covariates.pairwise import PairwiseL1
+from pyfcirt.model import model_runtime
 from pyfcirt.models import dist, likert, mgppm, sequential
 from pyfcirt.models.thurstonian import gtum, rank, tirt
 from tests.reference.likert import subjective_log_probs
@@ -667,7 +668,7 @@ def test_high_level_declaration_native_target_and_real_prior_generation(
             assert (np.diff(values, axis=-1) > 0).all()
         if declaration == "GGUM" and block.key == "threshold":
             assert (values[..., 0] == 0).all()
-    for response in model._bindings.responses:
+    for response in model_runtime(model).bindings.responses:
         values = generated["prior_predictive"][response.batch.response_name].values
         if kind == "beta":
             # Native Beta sampling can round extreme-tail draws to an endpoint.
@@ -681,7 +682,8 @@ def test_high_level_declaration_native_target_and_real_prior_generation(
         fixed = fc.score_model(model, data.responses, parameters=point)
         assert (
             fixed.build() is not graph
-            and fixed._bindings.parameters["theta"] is not model._bindings.parameters["theta"]
+            and model_runtime(fixed).bindings.parameters["theta"]
+            is not model_runtime(model).bindings.parameters["theta"]
         )
         assert "posterior" not in fixed.idata
         for layout in fixed.prepared.parameters:
@@ -736,7 +738,7 @@ def test_dif_targets_feed_each_native_measurement_law(declaration, kind, targets
     native = model.build()
     assert np.isfinite(native.compile_logp(mode="JAX")(native.initial_point(random_seed=29)))
     prior = fc.prior_predictive(model, draws=2, random_seed=31, store=False)
-    for response in model._bindings.responses:
+    for response in model_runtime(model).bindings.responses:
         simulated = prior.prior_predictive[response.batch.response_name].values
         assert np.isfinite(simulated).all()
 
@@ -775,12 +777,13 @@ def test_canonical_parameter_scatter_preserves_precision_and_fixed_entries(preci
         )
         model = fc.Model(fc.PreparedInputs.from_inputs(source))
         graph = model.build()
-        binding = model._bindings.parameters["loading"]
+        binding = model_runtime(model).bindings.parameters["loading"]
         blocks = [block for block in model.prepared.blocks if block.kind == "loading"]
         assert len(blocks) == 2 and [block.shared for block in blocks] == [True, False]
         assert binding.type.shape == (2,)
         assert all(
-            parameter.dtype == precision for parameter in model._bindings.parameters.values()
+            parameter.dtype == precision
+            for parameter in model_runtime(model).bindings.parameters.values()
         )
         # Supply native free draws explicitly; evaluating known entries needs no RNG or JAX mode.
         dependencies = set(ancestors([binding]))

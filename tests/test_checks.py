@@ -7,6 +7,7 @@ from numpy.testing import assert_allclose
 
 import pyfcirt as fc
 from pyfcirt.analysis.checks import _aggregate_pearson, _event_values, _pearson_terms
+from pyfcirt.model import model_runtime
 
 
 def test_chi_ppp_is_the_single_public_pearson_entry_point():
@@ -137,7 +138,7 @@ def test_fresh_selected_check_evaluates_only_its_native_outputs(supplied_model, 
     result = supplied_model.chi_ppp(
         blocks=["pair"], draws=2, random_seed=14, store=False, progressbar=False
     )
-    response = supplied_model._bindings.responses[0]
+    response = model_runtime(supplied_model).bindings.responses[0]
     ((names, evaluated),) = calls
     assert names == (response.batch.response_name, response.batch.log_probability_name)
     log_p = evaluated[names[1]].values
@@ -202,7 +203,7 @@ def test_residuals_match_observed_minus_expected_in_each_native_support(
     assert len(evaluations) == (0 if cache == "full" else 1)
     if cache == "partial":
         assert evaluations == [[missing]]
-    for response in supplied_model._bindings.responses:
+    for response in model_runtime(supplied_model).bindings.responses:
         batch = response.batch
         probability = predictions["response_probabilities"][f"{batch.name}_p"].values
         labels = batch.events.labels
@@ -334,7 +335,7 @@ def test_pearson_rejects_invalid_public_controls_and_replica_contracts(supplied_
     ]:
         with pytest.raises(exception, match=message):
             fc.chi_ppp(supplied_model, progressbar=False, **options)
-    batch = supplied_model._bindings.responses[0].batch
+    batch = model_runtime(supplied_model).bindings.responses[0].batch
     for problem, exception, message in [
         ("replica_axis", ValueError, "posterior_predictive: output coordinate"),
         ("replica_code", ValueError, "replicated category"),
@@ -367,7 +368,7 @@ def test_cached_probability_category_coordinates_reject_before_gather(
     predictions = fc.posterior_predictive(
         supplied_model, random_seed=9, store=False, progressbar=False
     )
-    batch = supplied_model._bindings.responses[0].batch
+    batch = model_runtime(supplied_model).bindings.responses[0].batch
     probabilities = predictions["response_probabilities"].to_dataset()
     count = probabilities.sizes[batch.category_dim]
     if problem == "reversed":
@@ -428,7 +429,7 @@ def test_missing_or_underflowed_saved_probabilities_reuse_native_log_outputs(sup
     )
     cached = fc.chi_ppp(supplied_model, predictions=saved, store=False, progressbar=False)
     xr.testing.assert_allclose(without, cached)
-    first = supplied_model._bindings.responses[0].batch
+    first = model_runtime(supplied_model).bindings.responses[0].batch
     saved["response_probabilities"][f"{first.name}_p"].values[...] = 0
     underflow = fc.chi_ppp(supplied_model, predictions=saved, store=False, progressbar=False)
     xr.testing.assert_allclose(without, underflow)
@@ -470,14 +471,14 @@ def test_beta_response_prediction_residual_and_information_share_native_shape_la
     prior = fc.prior_predictive(model, draws=1, random_seed=3, store=False)
     point = prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
     supplied_posterior(model, point, inference_method="mcmc")
-    (response,) = model._bindings.responses
+    (response,) = model_runtime(model).bindings.responses
     alpha_name, beta_name = response.batch.distribution_names
-    forward = model._bindings.evaluation(var_names=[alpha_name])
+    forward = model_runtime(model).bindings.evaluation(var_names=[alpha_name])
     assert alpha_name in forward.model.named_vars and beta_name not in forward.model.named_vars
     predictions = fc.posterior_predictive(model, random_seed=4, progressbar=False)
     assert alpha_name in forward.model.named_vars and beta_name in forward.model.named_vars
     assert "response_parameters" in predictions and "response_probabilities" not in predictions
-    batch = model._bindings.responses[0].batch
+    batch = model_runtime(model).bindings.responses[0].batch
     shapes = predictions["response_parameters"]
     observed = xr.DataArray(
         batch.y, dims=batch.obs_dim, coords={batch.obs_dim: shapes[batch.obs_dim]}

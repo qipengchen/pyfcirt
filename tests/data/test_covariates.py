@@ -21,6 +21,7 @@ from pyfcirt.covariates.model import RegressionBinding, build_regressions
 from pyfcirt.covariates.specification import DifDeclaration, DifPairwiseSettings
 from pyfcirt.data.coordinates import ParameterBlock
 from pyfcirt.data.regressions import _coefficient_law, prepare_regressions
+from pyfcirt.model import model_runtime
 from pyfcirt.models.graph import ParameterFactory
 from pyfcirt.models.priors import same_prior
 from tests.helpers import replay_design, runtime_snapshot, supplied_posterior
@@ -737,7 +738,7 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
     prepared = model.prepared
     effect_plan = next(plan for plan in prepared.regressions if plan.person_effects)
     native = model.build()
-    model_graph = model._bindings
+    model_graph = model_runtime(model).bindings
     for binding in model_graph.responses:
         batch = binding.batch
         thresholds = next(slot for slot in batch.slots if slot.key == "thresholds")

@@ -9,6 +9,7 @@ import pyfcirt as fc
 from pyfcirt.common.validation import align_rows
 from pyfcirt.covariates.design import fit_design
 from pyfcirt.data.grouping import apply_groups, fit_groups
+from pyfcirt.model import model_runtime
 from pyfcirt.models.population import PopulationFactory
 from tests.helpers import mixed_inputs, replay_design
 
@@ -174,8 +175,8 @@ def test_optional_noncentered_theta_matches_regression_covariance_and_centered_l
     raw, final = pt.dmatrices("raw", "final")
     graph = models["noncentered"].build()
     assert graph["theta_raw"] in graph.free_RVs and graph["theta"] in graph.deterministics
-    assert "theta" in models["noncentered"]._sampling_names()
-    assert "theta_raw" not in models["noncentered"]._sampling_names()
+    assert "theta" in model_runtime(models["noncentered"]).sampling_names()
+    assert "theta_raw" not in model_runtime(models["noncentered"]).sampling_names()
 
     def fixed_population(native):
         return {
@@ -401,7 +402,7 @@ def test_population_consumes_the_unique_B_with_group_and_trait_order_preserved(b
     )
     model.add_regressions({"theta": fc.Regression("x", people, id="person_id")})
     graph = model.build()
-    binding = model._bindings.parameters["regression_coefficient"]
+    binding = model_runtime(model).bindings.parameters["regression_coefficient"]
     assert binding is graph["regression_coefficient"]
     coefficients = np.array([[[0.4, -0.2]], [[0.1, 0.3]]])
     group_means = np.array([[0.0, 0.0], [1.0, -1.0]])

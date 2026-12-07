@@ -171,6 +171,8 @@ def information_reliability(
     from jax.scipy.special import ndtri
     from scipy.stats import qmc
 
+    from pyfcirt.model import model_runtime
+
     posterior = posterior_samples(model.idata, mcmc=True)
     for name, value in (("points", points), ("refine_points", refine_points)):
         if (
@@ -191,7 +193,7 @@ def information_reliability(
     )
     random_seed = validate_seed(random_seed, allow_none=False)
     point = parameter_point_for_information(model, None, draw, None, posterior=posterior)
-    bindings = model._bindings
+    bindings = model_runtime(model).bindings
     prepared = bindings.prepared
     population = prepared.population
     if population.regression_name is not None or len(population.groups) > 1:

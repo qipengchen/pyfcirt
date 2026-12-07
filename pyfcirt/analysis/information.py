@@ -143,10 +143,11 @@ def _aggregate_information(matrices, person, unit, *, n_persons, n_units):
 
 def parameter_point_for_information(model, parameters, draw, theta, *, posterior=None):
     from pyfcirt.data.validation import constrain_parameter_point, validate_parameters
+    from pyfcirt.model import model_runtime
 
     if parameters is not None and draw is not None:
         raise ValueError("parameters and draw are mutually exclusive")
-    fixed = model._fixed_reference
+    fixed = model_runtime(model).fixed_reference
     if parameters is None:
         point = read_parameter_point(model, posterior=posterior, draw=draw, theta=theta)
         return constrain_parameter_point(point, model.prepared.parameter_layouts, fixed)
@@ -176,10 +177,13 @@ def information(
     An explicit parameter point supports upstream MAP/VI/SMC analyses without
     introducing an estimator adapter or interpreting optimizer-space covariance.
     """
+    from pyfcirt.model import model_runtime
+
     if not isinstance(include_intermediates, bool) or not isinstance(store, bool):
         raise TypeError("include_intermediates and store must be boolean")
     point = parameter_point_for_information(model, parameters, draw, theta)
-    built = model._bindings
+    runtime = model_runtime(model)
+    built = runtime.bindings
     constant = built.prepared.constant_data
     trait_count = constant.sizes["trait"]
     matrices = jnp.zeros((constant.sizes["obs"], trait_count, trait_count))
@@ -260,5 +264,5 @@ def information(
         scope="sum of fitted measurement factors; TIRT uses working pairwise independence",
     )
     if store:
-        model._publish_outputs({"information": result, "information/parameters": point})
+        runtime.publish_outputs({"information": result, "information/parameters": point})
     return result

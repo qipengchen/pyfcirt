@@ -11,6 +11,7 @@ from scipy.stats import norm
 
 import pyfcirt as fc
 from pyfcirt.analysis.dif import _bf_fields, _spike_evidence
+from pyfcirt.model import model_runtime
 
 
 def _tirt(prior, *, prior_options=None, sites=("A", "B")):
@@ -72,6 +73,28 @@ def _prior_as_samples(model, *, draws=1500):
     return xr.DataTree.from_dict({"/posterior": model.prepared.annotate_coordinates(dataset)})
 
 
+def test_dif_summary_accepts_positional_or_keyword_contrasts():
+    model = _tirt("laplace")
+    model.attach_samples(_prior_as_samples(model, draws=20))
+    contrasts = {"site": ("A", "B")}
+
+    positional = model.dif_summary(contrasts, prob=0.8)
+    keyword = model.dif_summary(
+        contrasts=contrasts,
+        at=None,
+        prob=0.8,
+        significant_only=False,
+        bayes_factor=False,
+        prior_draws=4000,
+        random_seed=None,
+    )
+
+    assert len(positional) == 3
+    pd.testing.assert_frame_equal(positional, keyword)
+    with pytest.raises(TypeError, match="positional"):
+        model.dif_summary(contrasts, None)
+
+
 @pytest.mark.parametrize("law", ["normal", "laplace", "pairwise_l1", "truncated_l1"])
 def test_bayes_factor_reuses_fitted_groups_and_prior(law):
     prior = pm.Normal.dist(0.12, 0.4) if law == "normal" else law
@@ -124,7 +147,9 @@ def test_posterior_scoring_retains_reported_squared_dif_strength():
     reference = _tirt("laplace")
     native = reference.build()
     raw_names = [rv.name for rv in native.free_RVs if rv.name.startswith("dif_strength_")]
-    names = set(reference._bindings.sampling_names()) | {rv.name for rv in native.free_RVs}
+    names = set(model_runtime(reference).bindings.sampling_names()) | {
+        rv.name for rv in native.free_RVs
+    }
     draws = pm.sample_prior_predictive(
         model=native, var_names=sorted(names), draws=20, random_seed=31
     )["prior"].to_dataset()
@@ -144,7 +169,7 @@ def test_posterior_scoring_retains_reported_squared_dif_strength():
     graph = scored.build()
     names = [raw.removesuffix("_squared_raw") for raw in raw_names]
     assert len(names) == 2
-    assert set(names) <= set(scored._bindings.sampling_names())
+    assert set(names) <= set(model_runtime(scored).bindings.sampling_names())
     values = pm.draw(
         [graph[name] for name in (*raw_names, *names)],
         draws=4,

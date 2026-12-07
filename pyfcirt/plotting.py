@@ -7,6 +7,13 @@ import pandas as pd
 import xarray as xr
 
 
+def _select_coords(data, coords):
+    """Select labels while keeping dimensions for scalar selectors."""
+    return data.sel(
+        {key: [value] if np.isscalar(value) else value for key, value in coords.items()}
+    )
+
+
 def plot_response_distribution(summary: pd.DataFrame, *, statistic="proportion", **kwargs):
     """Plot reusable response labels; return Seaborn's native FacetGrid."""
     import seaborn as sns
@@ -80,7 +87,6 @@ def plot_ppp(
         or not {"D_diff", "PPP", "n_obs"} <= check.data_vars.keys()
     ):
         raise TypeError("check must be the Dataset returned by chi_ppp")
-    group = check.attrs["groupby"]
     if check.PPP.ndim > 1:
         raise ValueError("A saved check must have at most one aggregation axis")
     dimension = next(iter(check.PPP.dims), None)
@@ -95,9 +101,7 @@ def plot_ppp(
     if coords:
         if dimension is None or set(coords) != {dimension}:
             raise ValueError("coords must select labels on the check's existing grouping axis")
-        check = check.sel(
-            {key: [value] if np.isscalar(value) else value for key, value in coords.items()}
-        )
+        check = _select_coords(check, coords)
     labels = ["Overall"] if dimension is None else check[dimension].values.tolist()
     count = len(labels) if max_panels is None else min(len(labels), max_panels)
     if not count:
@@ -107,39 +111,46 @@ def plot_ppp(
     figure, axes = plt.subplots(
         rows, columns, squeeze=False, figsize=figsize or (4 * columns, 3 * rows)
     )
-    for index, (axis, label) in enumerate(zip(axes.flat, labels[:count], strict=False)):
-        values = check if dimension is None else check.isel({dimension: index})
-        if int(values.n_obs) == 0:
-            axis.text(0.5, 0.5, "No observed responses", ha="center", transform=axis.transAxes)
-        else:
-            differences = values.D_diff.values.ravel()
-            if not np.isfinite(differences).all():
-                plt.close(figure)
-                raise FloatingPointError(
-                    "Raw differences exceed plotting range; inspect log_D_obs/log_D_rep"
+    try:
+        for index, (axis, label) in enumerate(zip(axes.flat, labels[:count], strict=False)):
+            values = check if dimension is None else check.isel({dimension: index})
+            if int(values.n_obs) == 0:
+                axis.text(0.5, 0.5, "No observed responses", ha="center", transform=axis.transAxes)
+            else:
+                differences = values.D_diff.values.ravel()
+                if not np.isfinite(differences).all():
+                    raise FloatingPointError(
+                        "Raw differences exceed plotting range; inspect log_D_obs/log_D_rep"
+                    )
+                annotation = f"PPP = {float(values.PPP):.3f}"
+                if quantile_range is not None:
+                    lower, upper = np.quantile(differences, quantile_range)
+                    differences = differences[(differences >= lower) & (differences <= upper)]
+                _, edges, _ = axis.hist(differences, bins=bins, color="C0", alpha=0.7)
+                if quantile_range is not None:
+                    axis.set_xlim(min(edges[0], 0), max(edges[-1], 0))
+                axis.text(
+                    0.98,
+                    0.96,
+                    annotation,
+                    ha="right",
+                    va="top",
+                    transform=axis.transAxes,
                 )
-            annotation = f"PPP = {float(values.PPP):.3f}"
-            if quantile_range is not None:
-                lower, upper = np.quantile(differences, quantile_range)
-                differences = differences[(differences >= lower) & (differences <= upper)]
-            _, edges, _ = axis.hist(differences, bins=bins, color="C0", alpha=0.7)
-            if quantile_range is not None:
-                axis.set_xlim(min(edges[0], 0), max(edges[-1], 0))
-            axis.text(
-                0.98,
-                0.96,
-                annotation,
-                ha="right",
-                va="top",
-                transform=axis.transAxes,
+            axis.axvline(0, color="black", linestyle="--", linewidth=1)
+            axis.set(
+                title=str(label), xlabel=r"$D_{rep}-D_{obs}$", ylabel="Posterior predictive draws"
             )
-        axis.axvline(0, color="black", linestyle="--", linewidth=1)
-        axis.set(title=str(label), xlabel=r"$D_{rep}-D_{obs}$", ylabel="Posterior predictive draws")
-    for axis in list(axes.flat)[count:]:
-        figure.delaxes(axis)
-    if count < len(labels):
-        figure.suptitle(f"Showing {count} of {len(labels)} {group} groups")
-    figure.tight_layout()
+        for axis in list(axes.flat)[count:]:
+            figure.delaxes(axis)
+        if count < len(labels):
+            group = check.attrs.get("groupby")
+            group_label = "groups" if group is None else f"{group} groups"
+            figure.suptitle(f"Showing {count} of {len(labels)} {group_label}")
+        figure.tight_layout()
+    except Exception:
+        plt.close(figure)
+        raise
     return figure
 
 
@@ -159,7 +170,11 @@ def plot_ridge(
     from matplotlib.collections import PathCollection
     from matplotlib.colors import is_color_like
 
-    posterior = data["posterior"].to_dataset() if isinstance(data, xr.DataTree) else data
+    posterior = (
+        data["posterior"].to_dataset()
+        if isinstance(data, xr.DataTree) and "posterior" in data
+        else data
+    )
     if not isinstance(posterior, xr.Dataset) or var_name not in posterior:
         raise ValueError("data must contain the requested posterior variable")
     if max_rows is not None and (
@@ -175,9 +190,7 @@ def plot_ridge(
     if coords:
         if set(coords) - set(values.dims) or {"chain", "draw"}.intersection(coords):
             raise ValueError("coords selects parameter dimensions, not sample axes")
-        values = values.sel(
-            {key: [value] if np.isscalar(value) else value for key, value in coords.items()}
-        )
+        values = _select_coords(values, coords)
     if (
         not {"chain", "draw"}.issubset(values.dims)
         or values.sizes["chain"] * values.sizes["draw"] < 2

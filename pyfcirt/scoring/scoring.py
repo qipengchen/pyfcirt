@@ -31,11 +31,13 @@ def posterior_approximation(
     transforms=None,
 ):
     """Fit a calibration prior, pooling the automatic selection by default."""
+    from pyfcirt.model import model_runtime
+
     if joint is not None and not isinstance(joint, bool):
         raise TypeError("joint must be a bool or None")
     if joint and var_names is not None:
         raise ValueError("joint=True requires automatic selection; omit var_names")
-    state = model.calibration_state()
+    state = model_runtime(model).calibration_state()
     previous = state.incoming
     if joint is None:
         joint = var_names is None and previous is None
@@ -108,7 +110,7 @@ def score_model(
     posterior means, in that order. Posterior mode supplies calibration priors
     estimated from the reference posterior by default.
     """
-    from pyfcirt.model import Model
+    from pyfcirt.model import Model, model_runtime
 
     if not isinstance(reference, Model):
         raise TypeError("The scoring reference must be a Model")
@@ -118,7 +120,7 @@ def score_model(
             raise ValueError("approximation requires posterior calibration")
         if parameters is not None:
             fixed, point_source = parameters, "explicit_parameters"
-        elif (fixed := reference.scoring_point_reference()) is not None:
+        elif (fixed := model_runtime(reference).scoring_point_reference()) is not None:
             point_source = "fixed_parameters"
         else:
             fixed, point_source = parameter_point(reference, include_person=False), "posterior_mean"
@@ -139,7 +141,7 @@ def score_model(
                 reference.prepared
             ):
                 raise ValueError("Approximation requires matching native calibration coordinates")
-            excluded_people = reference.scoring_exclusions(approximation)
+            excluded_people = model_runtime(reference).scoring_exclusions(approximation)
         fixed = approximation.fixed_parameters
         attrs = {"calibration_uncertainty": POSTERIOR_CALIBRATION}
     else:

@@ -131,8 +131,10 @@ def _profiles(plans, at, contrasts):
 
 
 def _draw_reader(model):
+    from pyfcirt.model import model_runtime
+
     posterior = posterior_samples(model.idata)
-    fixed = model._fixed_reference
+    fixed = model_runtime(model).fixed_reference
     prepared = model.prepared
     sample_dims = ("chain", "draw")
     sample_shape = (posterior.sizes["chain"], posterior.sizes["draw"])
@@ -265,12 +267,15 @@ def _bf_fields(posterior, prior):
 
 
 def _bf_prior_reader(model, pairs, *, draws, random_seed):
+    from pyfcirt.model import model_runtime
+
     if len(pairs) != 1:
         raise ValueError("Select one categorical contrast to compute Bayes factors")
     if isinstance(draws, bool) or not isinstance(draws, Integral) or draws < 40:
         raise ValueError("prior_draws must be an integer of at least 40")
     random_seed = validate_seed(random_seed)
-    if model._prior_conditioning() != "full prior" or model._fixed_reference is not None:
+    runtime = model_runtime(model)
+    if runtime.prior_conditioning() != "full prior" or runtime.fixed_reference is not None:
         raise ValueError("Bayes factors require the original calibration fit")
 
     @cache

@@ -8,6 +8,8 @@ import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
 
+from pyfcirt.model import model_runtime
+
 
 def gtum_model(*, block_effect=False, fixed_parameters=None):
     import pandas as pd
@@ -73,9 +75,9 @@ def test_conditional_target_population_guard_reads_the_current_frozen_recipe(reg
         model.add_regressions(formulas)
     if regression:
         with pytest.raises(NotImplementedError, match="covariates/groups"):
-            _require_gtum(model._bindings)
+            _require_gtum(model_runtime(model).bindings)
     else:
-        _require_gtum(model._bindings)
+        _require_gtum(model_runtime(model).bindings)
 
 
 @pytest.mark.parametrize(
@@ -89,7 +91,7 @@ def test_conditional_target_rejects_native_graph_modifications(modification):
     from pyfcirt.inference.gtum import _require_gtum
 
     model = gtum_model()
-    bindings = model._bindings
+    bindings = model_runtime(model).bindings
     native = model.build()
     theta = bindings.parameters["theta"]
     if modification == "transform":
@@ -113,11 +115,14 @@ def test_conditional_target_rejects_native_graph_modifications(modification):
 
 
 def test_conditional_target_rejects_non_gtum_measurements():
-    from pyfcirt.inference.gtum import _require_gtum
+    from pyfcirt.inference.gtum import _require_gtum, sample_gtum
     from tests.helpers import mixed_model
 
+    model = mixed_model()
     with pytest.raises(ValueError, match="original logistic GTUM"):
-        _require_gtum(mixed_model()._bindings)
+        _require_gtum(model_runtime(model).bindings)
+    with pytest.raises(ValueError, match="original logistic GTUM"):
+        sample_gtum(model, var_names="theta")
 
 
 @pytest.mark.filterwarnings("ignore:^Statements without observed comparisons:UserWarning")
@@ -140,7 +145,7 @@ def test_conditional_target_rejects_an_unanswered_non_gtum_unit():
     assert tuple(type(spec) for spec in prepared.measurement_specs) == (fc.GTUM, fc.TIRT)
     assert [batch.unit_index for batch in prepared.batches] == [0]
     with pytest.raises(ValueError, match="original logistic GTUM"):
-        _require_gtum(fc.Model(prepared)._bindings)
+        _require_gtum(model_runtime(fc.Model(prepared)).bindings)
 
 
 def test_native_person_factors_equal_the_actual_full_task_up_to_global_prior_constants():
@@ -149,7 +154,7 @@ def test_native_person_factors_equal_the_actual_full_task_up_to_global_prior_con
     from pyfcirt.inference.gtum import _conditional_task
 
     model = gtum_model(block_effect=True)
-    graph = _conditional_task(model._bindings)
+    graph = _conditional_task(model_runtime(model).bindings)
     (initial,) = graph.initial_positions([5])
     theta = initial["theta"]
     person_logp = graph.compile_outputs(("__mode_person_logp",))
@@ -174,10 +179,10 @@ def test_gtum_proposal_context_ignores_old_trait_and_preserves_other_parameters(
     import pyfcirt.inference.gtum as gtum
 
     model = gtum_model()
-    graph = gtum._conditional_task(model._bindings)
+    graph = gtum._conditional_task(model_runtime(model).bindings)
     (position,) = graph.initial_positions([6])
     initial = {name: np.array(value) for name, value in position.items()}
-    move = gtum._mode_update(graph, model._bindings)
+    move = gtum._mode_update(graph, model_runtime(model).bindings)
     import jax
 
     updated, stats = jax.jit(move)(jax.random.key(7), position)
@@ -199,7 +204,7 @@ def test_gtum_proposal_context_ignores_old_trait_and_preserves_other_parameters(
         )
 
     monkeypatch.setattr("pyfcirt.inference.conditional_mode.independence_step", proposed_only)
-    independent = gtum._mode_update(graph, model._bindings)
+    independent = gtum._mode_update(graph, model_runtime(model).bindings)
     low = {**position, "theta": position["theta"].at[:, 0].set(-100.0)}
     high = {**position, "theta": position["theta"].at[:, 0].set(100.0)}
     left, _ = jax.jit(independent)(jax.random.key(8), low)
@@ -236,7 +241,7 @@ def test_shared_runner_result_publication_is_atomic_and_preserves_native_outputs
     assert callable(calls[0][1]["extra_step"])
     before = result.copy(deep=True)
     with pytest.raises(ValueError, match="overwrite"):
-        gtum.sample_gtum(model)
+        gtum.sample_gtum(model, var_names="theta")
 
     def failure(*args, **kwargs):
         raise RuntimeError("controlled failure")
@@ -265,7 +270,7 @@ def test_removed_pymc_engine_has_no_compatibility_dispatch():
 def test_required_final_storage_policy_is_owned_by_model():
     model = gtum_model()
     with pytest.raises(TypeError, match="sequence"):
-        model._final_sampling_names("theta")
+        model_runtime(model).final_sampling_names("theta")
     with pytest.raises(ValueError, match="required final"):
-        model._final_sampling_names(["theta"])
-    assert "theta" in model._final_sampling_names()
+        model_runtime(model).final_sampling_names(["theta"])
+    assert "theta" in model_runtime(model).final_sampling_names()

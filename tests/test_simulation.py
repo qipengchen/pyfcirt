@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.helpers import mixed_model, workflow_point
 
 
@@ -166,7 +167,7 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
     model = mixed_model()
     point = workflow_point(model)
     native = model.build()
-    forward = model._bindings.evaluation()
+    forward = model_runtime(model).bindings.evaluation()
     build = ModelGraph.build
     rebuilds = []
 
@@ -199,7 +200,7 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
         == model.prepared.data["constant_data"].sizes["obs"]
     )
     assert not rebuilds
-    assert model._bindings.evaluation() is forward
+    assert model_runtime(model).bindings.evaluation() is forward
     assert generated.build() is not native
 
 

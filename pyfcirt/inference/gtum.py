@@ -190,7 +190,7 @@ def sample_gtum(
     Warmup is ordinary full-parameter NUTS; extra moves adapt nothing.
     """
     from pyfcirt.inference.runner import sample_task
-    from pyfcirt.model import Model
+    from pyfcirt.model import Model, model_runtime
 
     if not isinstance(model, Model):
         raise TypeError("sample_gtum requires a Model")
@@ -198,9 +198,10 @@ def sample_gtum(
         raise TypeError("overwrite and compute_convergence_checks must be booleans")
     if not jax.config.x64_enabled:
         raise ValueError("BlackJAX conditional MH requires JAX_ENABLE_X64")
-    bindings = model._fit_bindings(overwrite)
+    runtime = model_runtime(model)
+    bindings = runtime.fit_bindings(overwrite)
     _require_gtum(bindings)
-    selected = model._final_sampling_names(var_names)
+    selected = runtime.final_sampling_names(var_names)
     graph = _conditional_task(bindings)
     sampled, metadata = sample_task(
         graph,
@@ -221,7 +222,7 @@ def sample_gtum(
         from pymc.stats.convergence import log_warnings, run_convergence_checks
 
         log_warnings(run_convergence_checks(sampled, graph.model))
-    return model._publish_samples(
+    return runtime.publish_samples(
         sampled,
         sampling_attrs={
             "sampling": json.dumps(

@@ -8,6 +8,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.helpers import assert_same_preparation, mixed_inputs, mixed_model
 
 
@@ -454,14 +455,14 @@ def test_reversed_graded_scale_uses_declared_order_for_density_and_scores():
     from tests.helpers import labelled_point
 
     model = fc.Model(fc.PreparedInputs.from_inputs(graded_input("high")))
-    (response,) = model._bindings.responses
+    (response,) = model_runtime(model).bindings.responses
     theta = np.array([0.7, -0.3])
     loading = np.array([0.9, 1.2])
     intercept = np.array([0.0, 0.2])
     point = labelled_point(
         model, {"theta": [theta], "loading": loading, "statement_intercept": intercept}
     )
-    (logp,) = model._bindings.evaluate_at(
+    (logp,) = model_runtime(model).bindings.evaluate_at(
         (pm.logp(response.distribution, response.batch.y),), point
     )
     # The lowest label favours the first statement when higher prefers the second.
