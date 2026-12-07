@@ -135,7 +135,7 @@ class ModelGraph:
         if approximation is None:
             conditioned = pm.do(model, fixed, make_interventions_shared=False)
         else:
-            conditioned = approximation._apply(model, fixed)
+            conditioned = approximation.apply_to_model(model, fixed)
             roots.update(approximation.var_names)
             roots.update(self.sampling_outputs.intersection(conditioned.named_vars))
         roots.update(node.name for node in (*conditioned.observed_RVs, *conditioned.potentials))

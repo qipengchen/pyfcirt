@@ -9,9 +9,10 @@ from typing import NamedTuple
 import jax
 import jax.numpy as jnp
 from blackjax.mcmc.proposal import safe_energy_diff, static_binomial_sampling
-from blackjax.mcmc.random_walk import RWState
 from jax.scipy.special import logsumexp
 from jax.scipy.stats import norm
+
+_TAIL_WEIGHT = 0.1
 
 
 class ModeProposal(NamedTuple):
@@ -40,21 +41,23 @@ class ModeProposal(NamedTuple):
         current coordinate is not an input to this construction. Runtime arrays
         must obey the caller's validated search and defense contracts.
         """
-        dtype = jnp.result_type(tail_location, tail_scale, *search_bounds, 1.0)
+        dtype = jnp.result_type(tail_location, tail_scale, *search_bounds, breakpoints, 1.0)
         mean, sigma, lower, upper = jnp.broadcast_arrays(
             *(
                 jnp.asarray(value, dtype=dtype)
                 for value in (tail_location, tail_scale, *search_bounds)
             )
         )
-        knots = jnp.sort(jnp.broadcast_to(breakpoints, (*mean.shape, jnp.shape(breakpoints)[-1])))
-        low = jnp.concatenate([jnp.full_like(mean[..., None], -jnp.inf), knots], axis=-1)
-        high = jnp.concatenate([knots, jnp.full_like(mean[..., None], jnp.inf)], axis=-1)
+        mean_col = mean[..., None]
+        breakpoints = jnp.asarray(breakpoints, dtype=dtype)
+        knots = jnp.sort(jnp.broadcast_to(breakpoints, (*mean.shape, breakpoints.shape[-1])))
+        low = jnp.concatenate([jnp.full_like(mean_col, -jnp.inf), knots], axis=-1)
+        high = jnp.concatenate([knots, jnp.full_like(mean_col, jnp.inf)], axis=-1)
         left, right = jnp.maximum(low, lower[..., None]), jnp.minimum(high, upper[..., None])
         nonempty = (left < right) & jnp.isfinite(left) & jnp.isfinite(right)
         left, right = (
-            jnp.where(nonempty, left, mean[..., None]),
-            jnp.where(nonempty, right, mean[..., None]),
+            jnp.where(nonempty, left, mean_col),
+            jnp.where(nonempty, right, mean_col),
         )
         # Probe inside each region: derivatives at an absolute-value knot may
         # use the other side's convention. Empty regions never contribute mass.
@@ -86,11 +89,12 @@ class ModeProposal(NamedTuple):
         raw_weights = jnp.where(valid, value + jnp.log(scales), -jnp.inf)
         has_regions = jnp.any(valid, axis=-1)
         normalization = jnp.where(has_regions, logsumexp(raw_weights, axis=-1), 0)
-        weights = raw_weights - normalization[..., None] + jnp.log(0.9)
+        weights = raw_weights - normalization[..., None] + jnp.log(1 - _TAIL_WEIGHT)
+        tail_weight = jnp.where(has_regions, jnp.log(_TAIL_WEIGHT), 0)[..., None]
         return cls(
-            jnp.concatenate([mean[..., None], center], axis=-1),
+            jnp.concatenate([mean_col, center], axis=-1),
             jnp.concatenate([sigma[..., None], scales], axis=-1),
-            jnp.concatenate([jnp.where(has_regions, jnp.log(0.1), 0)[..., None], weights], axis=-1),
+            jnp.concatenate([tail_weight, weights], axis=-1),
             knots,
             nonempty & ~valid,
         )
@@ -132,20 +136,20 @@ def independence_step(key, value, *, logdensity, proposal: ModeProposal):
     sample_key, accept_key = jax.random.split(key)
     value = jnp.asarray(value, dtype=proposal.centers.dtype)
     candidate = proposal.sample(sample_key)
-    previous = RWState(value, logdensity(value))
-    proposed = RWState(candidate, logdensity(candidate))
+    previous_logp = logdensity(value)
+    candidate_logp = logdensity(candidate)
 
     previous_proposal = proposal.logdensity(value)
     candidate_proposal = proposal.logdensity(candidate)
     ratio = safe_energy_diff(
-        -previous.logdensity - candidate_proposal,
-        -proposed.logdensity - previous_proposal,
+        -previous_logp - candidate_proposal,
+        -candidate_logp - previous_proposal,
     )
     updated, (accepted, probability, _) = jax.vmap(static_binomial_sampling)(
         jax.random.split(accept_key, value.size),
         ratio.reshape(-1),
-        jax.tree.map(lambda x: x.reshape(-1), previous),
-        jax.tree.map(lambda x: x.reshape(-1), proposed),
+        value.reshape(-1),
+        candidate.reshape(-1),
     )
     accepted, probability = accepted.reshape(value.shape), probability.reshape(value.shape)
     crossed = jnp.sum(value[..., None] >= proposal.breakpoints, axis=-1) != jnp.sum(
@@ -154,10 +158,10 @@ def independence_step(key, value, *, logdensity, proposal: ModeProposal):
     invalid = (
         ~jnp.isfinite(candidate)
         | ~jnp.isfinite(candidate_proposal)
-        | jnp.isnan(proposed.logdensity)
-        | jnp.isposinf(proposed.logdensity)
+        | jnp.isnan(candidate_logp)
+        | jnp.isposinf(candidate_logp)
     )
-    return updated.position.reshape(value.shape), ModeInfo(
+    return updated.reshape(value.shape), ModeInfo(
         accepted,
         probability,
         accepted & crossed,

@@ -32,7 +32,8 @@ def _require_gtum(bindings) -> None:
             "Conditional MH requires a centered normal population without covariates/groups"
         )
     theta = bindings.parameters["theta"]
-    if theta not in set(model.free_RVs) or model.rvs_to_transforms[theta] is not None:
+    free_rvs = set(model.free_RVs)
+    if theta not in free_rvs or model.rvs_to_transforms[theta] is not None:
         raise ValueError("Conditional MH requires the native untransformed theta RV")
     if model.potentials or set(model.observed_RVs) != {
         response.distribution for response in bindings.responses
@@ -43,7 +44,7 @@ def _require_gtum(bindings) -> None:
         raise ValueError(
             "Conditional MH requires the existing, unmodified final parameter bindings"
         )
-    if set(model.free_RVs) - set(ancestors(nodes)):
+    if free_rvs - set(ancestors(nodes)):
         raise ValueError("Conditional MH does not support additional free variables")
     if any(
         response.batch.y is None or theta in set(ancestors(response.parameters))
@@ -108,17 +109,19 @@ def _mode_update(graph, bindings):
         bindings.parameters["population_mean"].name,
         bindings.parameters["covariance"].name,
     )
+    proposal_inputs = graph.compile_outputs(
+        (mean_name, covariance_name, location_name, "__mode_slope_bound")
+    )
+    person_logp = graph.compile_outputs(("__mode_person_logp",))
 
     def update(key, position):
-        values = graph.outputs(position)
+        mean, covariance, locations, bound = proposal_inputs(position)
         initial_theta = position[theta_name]
-        mean = values[mean_name].reshape((-1, initial_theta.shape[-1]))[0]
-        covariance = values[covariance_name]
+        mean = mean.reshape((-1, initial_theta.shape[-1]))[0]
         precision = jnp.linalg.solve(
             covariance, jnp.eye(covariance.shape[-1], dtype=initial_theta.dtype)
         )
-        locations = values[location_name].reshape(-1)
-        bound = values["__mode_slope_bound"]
+        locations = locations.reshape(-1)
 
         def trait_step(theta, inputs):
             trait, key = inputs
@@ -133,7 +136,7 @@ def _mode_update(graph, bindings):
 
             def target(value):
                 updated = {**position, theta_name: base_theta.at[:, trait].set(value)}
-                return graph.outputs(updated)["__mode_person_logp"]
+                return person_logp(updated)[0]
 
             proposal = ModeProposal.from_target(
                 target,

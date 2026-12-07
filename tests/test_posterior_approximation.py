@@ -58,12 +58,11 @@ def test_dependent_bounds_follow_the_native_graph():
         coords={"chain": [3, 5], "draw": np.arange(30) + 7},
     )
     idata = xr.DataTree.from_dict({"posterior": posterior})
-    with pytest.raises(ValueError, match="Missing posterior draws for transform input 'lower'"):
-        fc.PosteriorApproximation.from_idata(
-            xr.DataTree.from_dict({"posterior": posterior.drop_vars("lower")}),
-            model=model,
-            var_names=["upper"],
-        )
+    for missing in (posterior.drop_vars("lower"), posterior.set_coords("lower")):
+        with pytest.raises(ValueError, match="Missing posterior draws for transform input 'lower'"):
+            fc.PosteriorApproximation.from_idata(
+                xr.DataTree.from_dict({"posterior": missing}), model=model, var_names=["upper"]
+            )
     upper_only = fc.PosteriorApproximation.from_idata(idata, model=model, var_names=["upper"])
     assert upper_only.var_names == ("upper",)
     _, upper_mean, _ = upper_only.densities["upper"]
@@ -363,6 +362,15 @@ def test_default_posterior_scoring_updates_jointly_and_reuses_subset(monkeypatch
     assert set(prior.groups) == {"loading", "statement_intercept", "trait_correlation"}
     assert sum(map(len, prior.groups.values())) == 3
     assert not prior.fixed_parameters.data_vars
+
+    posterior = calibration.idata.posterior.to_dataset()
+    masked_name = prior.var_names[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            "pyfcirt.scoring.scoring.posterior_samples", lambda _: posterior.set_coords(masked_name)
+        )
+        with pytest.raises(ValueError, match=r"retain_calibration=True"):
+            calibration.posterior_approximation()
 
     from pyfcirt.models.assembly import ModelGraph
 

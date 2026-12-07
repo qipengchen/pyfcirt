@@ -25,7 +25,8 @@ changing a boundary. Update this map in the same change when responsibilities mo
   path. Subpackage initialization files provide package documentation/exports.
 - `pyfcirt/model.py` owns Model configuration, lazy graph lifetime, sample
   attachment, verified recursive evidence, native fit orchestration and atomic
-  configuration/result replacement.
+  configuration/result replacement. Its calibration handoffs provide the current
+  fit source, point reference and verified respondent exclusions to scoring.
 - `pyfcirt/config.py` owns process device/precision configuration through native APIs.
 - `pyfcirt/simulation.py` generates responses and records generation truth using
   the existing measurement distributions and prepared schedules.
@@ -156,6 +157,7 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
   unconstrained coordinates and applies them to native graphs at runtime.
 - `pyfcirt/inference/conditional_mode.py` owns regional proposals and native independence-MH.
 - `pyfcirt/inference/task.py` owns continuous native BlackJAX task state, warmup and chains.
+  It prepares a shared rewritten graph and freezes its data for targeted compilation.
 - `pyfcirt/inference/runner.py` runs those tasks and converts native outputs; publication
   policy remains with the common result owner.
 - `pyfcirt/inference/gtum.py` supplies the specialized experimental GTUM applicability and
