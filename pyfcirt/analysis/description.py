@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pandas as pd
 
-from pyfcirt.analysis.output import fixed_entries, fixed_reference, resolve_prepared_inputs
+from pyfcirt.analysis.output import fixed_entries, resolve_prepared_inputs
 from pyfcirt.models.priors import PriorPreparation, describe_prior
 
 if TYPE_CHECKING:
@@ -246,7 +246,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         TypeError: If data is neither a Model nor PreparedInputs.
     """
 
-    from pyfcirt.model import Model
+    from pyfcirt.model import Model, model_runtime
 
     prepared = resolve_prepared_inputs(data)
     constant = prepared.constant_data
@@ -302,8 +302,9 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         if details:
             lines.append("    IDs: " + repr(tuple(group.unit)))
 
-    fixed = fixed_reference(prepared, data.idata if isinstance(data, Model) else None) or {}
-    posterior_calibrated = isinstance(data, Model) and data._posterior_calibrated
+    runtime = model_runtime(data) if isinstance(data, Model) else None
+    fixed = (runtime.fixed_reference if runtime is not None else prepared.fixed_parameters) or {}
+    posterior_calibrated = runtime is not None and runtime.posterior_calibrated
     if posterior_calibrated:
         lines.append("Calibration: posterior approximation")
     active = []

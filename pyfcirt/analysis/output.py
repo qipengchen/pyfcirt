@@ -72,15 +72,6 @@ def prepare_output(prepared, dataset, name, *, attached=False):
     return prepared.annotate_coordinates(dataset, positions=positions, require=attached)
 
 
-def fixed_reference(prepared, idata=None):
-    """Read the prepared fixed point, then the result tree's fixed group."""
-    if (fixed := prepared.fixed_parameters) is not None:
-        return fixed
-    if idata is not None and (group := idata.get("fixed_parameters")) is not None:
-        return group.dataset
-    return None
-
-
 def final_parameter_sources(prepared, layouts, fixed, posterior, sample_dims):
     """Yield final node sources in precedence order, retaining lazy labelled arrays."""
     pending = dict(layouts)
@@ -366,6 +357,8 @@ def read_parameter_point(
     model, *, posterior=None, names=None, draw=None, include_person=True, theta=None
 ):
     """Project the requested final variables from fixed values and labelled draws."""
+    from pyfcirt.model import model_runtime
+
     if posterior is None:
         posterior = posterior_samples(model.idata)
     prepared = model.prepared
@@ -393,7 +386,7 @@ def read_parameter_point(
     for source, selected, sample_dims in final_parameter_sources(
         prepared,
         layouts,
-        model._fixed_reference,
+        model_runtime(model).fixed_reference,
         posterior,
         ("chain", "draw") if draw is None else (),
     ):

@@ -10,7 +10,8 @@ Plot marginal posterior distributions with credible intervals.
 
 `data` : xarray.Dataset or xarray.DataTree
 : Posterior with the selected variable and at least two sampled states on
-  the `chain` and `draw` axes.
+  the `chain` and `draw` axes. A tree must contain a `posterior` group.
+  Missing posterior data raises `ValueError`.
 
 `var_name` : str
 : Posterior variable. Default: `"theta"`.

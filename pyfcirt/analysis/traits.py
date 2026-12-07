@@ -98,7 +98,7 @@ def trait_summary(
 
     if type(by_group) is not bool:
         raise TypeError("by_group must be a bool")
-    from pyfcirt.model import Model
+    from pyfcirt.model import Model, model_runtime
 
     if not isinstance(data, Model):
         raise TypeError("trait_summary requires the current Model for population layouts")
@@ -142,7 +142,7 @@ def trait_summary(
             local_positions.reshape(positions.shape),
         )
         required.append("regression_coefficient")
-    fixed = data._fixed_reference
+    fixed = model_runtime(data).fixed_reference
     nodes = {key: fixed_entries(layouts[key], fixed) for key in required}
     if coefficient_entries is not None:
         nodes["regression_coefficient"] = tuple(

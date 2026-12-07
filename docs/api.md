@@ -31,7 +31,7 @@ for counts, proportions, and plots.
 | [`model.set_population()`](reference/population.md#register-a-grouped-population) | Register the person table and group-specific trait distributions. |
 | [`model.add_dif_terms()`](reference/dif.md#add-dif-terms) | Add respondent predictors to selected measurement parameters, with hierarchical or fixed-strength shrinkage, or a point-zero spike-and-slab prior (experimental). |
 | [`model.prior_predictive()`](reference/generated/pyfcirt.prior_predictive.md) | Check which response patterns the priors imply before fitting. |
-| [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Fit the model and save posterior draws for the selected outputs. |
+| [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Fit the model and save posterior draws for the selected outputs. Request ordinary log likelihoods with `True` or a sequence of names. |
 
 Ranking models with a `reference_statements` option accept tuples, sets and frozensets. See the [measurement model reference](reference/measurement.md).
 
@@ -48,7 +48,7 @@ See the [Regression reference](reference/generated/pyfcirt.Regression.md).
 | [`model.posterior_predictive()`](reference/generated/pyfcirt.posterior_predictive.md) | Generate replicated responses to compare with observed answers. |
 | [`fc.predictive_view()`](reference/generated/pyfcirt.predictive_view.md) | Select observed and replicated answers for one block or item. |
 | [`model.chi_ppp()`](reference/generated/pyfcirt.chi_ppp.md) | Run a posterior predictive check for categorical responses using a Pearson discrepancy. |
-| [`fc.plot_ppp()`](reference/generated/pyfcirt.plot_ppp.md) | Plot results of the posterior predictive check. |
+| [`fc.plot_ppp()`](reference/generated/pyfcirt.plot_ppp.md) | Plot results of the posterior predictive check, with group counts when panels are truncated. |
 | [`model.residuals()`](reference/generated/pyfcirt.residuals.md) | Calculate observed-minus-expected responses for an answered form. |
 
 For convergence diagnostics, use [ArviZ summary](https://python.arviz.org/en/stable/api/generated/arviz.summary.html)
@@ -75,7 +75,7 @@ likelihood is reused only for the posterior run that produced it.
 | [`model.trait_summary()`](reference/generated/pyfcirt.trait_summary.md) | Summarize population trait means, standard deviations, and correlations from uniquely labelled samples. |
 | [`model.idata.posterior["theta"]`](reference/results.md#inspect-or-export-results) | Access the posterior draws for each respondent's trait scores. |
 | [`model.parameter_point()`](reference/generated/pyfcirt.parameter_point.md) | Extract posterior means or one joint draw as labelled final parameter values. |
-| [`fc.plot_ridge()`](reference/generated/pyfcirt.plot_ridge.md) | Plot the posterior distributions of selected trait scores. |
+| [`fc.plot_ridge()`](reference/generated/pyfcirt.plot_ridge.md) | Plot selected trait scores from a posterior dataset or a tree containing a `posterior` group. |
 | [`model.information()`](reference/generated/pyfcirt.information.md) | Evaluate how much measurement information the responses provide at a trait level. |
 | [`model.reliability()`](reference/generated/pyfcirt.reliability.md) | Estimate score reliability from posterior trait scores and their uncertainty. |
 | [`model.information_reliability()`](reference/generated/pyfcirt.information_reliability.md) | Approximate score reliability from Fisher information and the population covariance. |

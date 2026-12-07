@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import uuid4
 
+import jax
 import numpy as np
 import pymc as pm
 import xarray as xr
@@ -15,6 +16,7 @@ from pyfcirt import simulation
 from pyfcirt.analysis import (
     checks,
     description,
+    dif,
     information,
     prediction,
     reliability,
@@ -24,14 +26,14 @@ from pyfcirt.analysis import (
 from pyfcirt.analysis.output import (
     POSTERIOR_DEPENDENT_GROUPS,
     finalize_samples,
-    fixed_reference,
     parameter_point,
     posterior_samples,
     prepare_outputs,
     replace_output_groups,
     validate_attached_samples,
 )
-from pyfcirt.data import generation
+from pyfcirt.covariates.specification import dif_declarations, regression_declarations
+from pyfcirt.data import generation, regressions
 from pyfcirt.data.design import (
     ComparisonColumn,
     FCDesignMapping,
@@ -184,9 +186,9 @@ class Model:
         else:
             prepared = PreparedInputs.from_inputs(inputs, **preparation_options)
         if marginal_correlation is not None:
-            from pyfcirt.data.regressions import prepare_regressions
-
-            prepared = prepare_regressions(prepared, marginal_correlation=marginal_correlation)
+            prepared = regressions.prepare_regressions(
+                prepared, marginal_correlation=marginal_correlation
+            )
         candidate = prepared.data
         groups = dict(prepared.result_metadata)
         if (approximation := self._calibration_prior) is not None:
@@ -284,99 +286,13 @@ class Model:
     def idata(self) -> xr.DataTree:
         return self._idata
 
-    @property
-    def _bindings(self):
-        if self._built is None:
-            self._built = ModelGraph.build(self.prepared, approximation=self._calibration_prior)
-        return self._built
-
-    @property
-    def _posterior_calibrated(self) -> bool:
-        return (
-            self.prepared.data.attrs.get("calibration_uncertainty") == scoring.POSTERIOR_CALIBRATION
-            or "calibration_evidence" in self.idata
-        )
-
-    @property
-    def _fixed_reference(self) -> xr.Dataset | None:
-        """Use the prepared point or an externally supplied reference for analysis."""
-        return fixed_reference(self.prepared, self.idata)
-
-    @property
-    def _point_calibrated(self) -> bool:
-        return self.scoring_point_reference() is not None
-
-    def scoring_point_reference(self) -> xr.Dataset | None:
-        """Return the reusable fixed scoring point, if the reference has one."""
-        return None if self._posterior_calibrated else self._fixed_reference
-
-    def _prior_conditioning(self) -> str:
-        """Report the runtime prior and require it for a reconstructed scoring round."""
-        if self._calibration_prior is not None:
-            return scoring.POSTERIOR_CALIBRATION
-        if self._posterior_calibrated:
-            raise ValueError(
-                "This scoring round requires its original incoming approximation. "
-                "Reconstruct it with score_model(..., approximation=...)."
-            )
-        return "fixed_parameters" if self.prepared.fixed_parameters is not None else "full prior"
-
-    def _fit_bindings(self, overwrite):
-        if self.prepared.data.attrs["purpose"] != "observed":
-            raise ValueError("Generate real responses before fitting a generation schedule")
-        if "posterior" in self.idata and not overwrite:
-            raise ValueError("A posterior already exists; pass overwrite=True to replace it")
-        self._prior_conditioning()
-        return self._bindings
-
     def _require_mutable(self):
         if (
             self._calibration_prior is not None
-            or self._fixed_reference is not None
+            or model_runtime(self).fixed_reference is not None
             or any(name in self.idata for name in ("posterior", "estimates"))
         ):
             raise ValueError("Complete model declarations before fitting or attaching samples")
-
-    def _checked_samples(self, idata, *, assume_same_batch=False):
-        """Return an aligned posterior after checking the frozen sample contract."""
-        if idata is self.idata:
-            return posterior_samples(idata)
-        fixed = self.prepared.result_metadata.get("fixed_parameters")
-        posterior = validate_attached_samples(self.prepared, idata, fixed=fixed)
-        if "fixed_parameters" in idata and (
-            fixed is None or not fixed.equals(idata["fixed_parameters"].dataset)
-        ):
-            raise ValueError("Samples use a different fixed calibration snapshot")
-        identity = idata.attrs.get("scoring_batch_identity")
-        if identity is not None and (
-            not isinstance(identity, str) or identity != self.prepared.scoring_batch_identity
-        ):
-            raise ValueError("Samples belong to a different prepared response batch")
-        evidence = idata.get("calibration_evidence")
-        if (approximation := self._calibration_prior) is not None:
-            incoming = None if evidence is None else evidence.attrs.get("incoming_approximation_id")
-            if incoming is not None and (
-                not isinstance(incoming, str) or incoming != approximation.fit_id
-            ):
-                raise ValueError("Scoring samples used a different incoming approximation")
-            if (identity is None or incoming is None) and not assume_same_batch:
-                raise ValueError(
-                    "Scoring samples lack a batch or incoming approximation identity; use "
-                    "assume_same_batch=True only when both match"
-                )
-            if evidence is not None and _read_evidence(evidence) != (
-                approximation.evidence_people,
-                approximation.evidence_batches,
-            ):
-                raise ValueError("Scoring samples contain different incoming evidence")
-        elif evidence is not None:
-            _read_evidence(evidence)
-        elif (
-            self._posterior_calibrated
-            or idata.attrs.get("calibration_uncertainty") == scoring.POSTERIOR_CALIBRATION
-        ):
-            raise ValueError("Recursive scoring samples require the calibration_evidence group")
-        return posterior
 
     def attach_samples(self, idata: xr.DataTree, *, assume_same_batch: bool = False) -> None:
         """Attach samples, optionally affirming the untagged batch and incoming prior."""
@@ -384,7 +300,8 @@ class Model:
             raise TypeError("assume_same_batch must be boolean")
         if "posterior" in self.idata:
             raise ValueError("This model already has samples; create a fresh Model")
-        posterior = self._checked_samples(idata, assume_same_batch=assume_same_batch)
+        runtime = model_runtime(self)
+        posterior = runtime.checked_samples(idata, assume_same_batch=assume_same_batch)
         # Saved predictions/checks may describe different response data. Attach
         # posterior draws and sampler statistics; evaluate analyses on this model.
         attrs = dict(self.idata.attrs)
@@ -404,7 +321,7 @@ class Model:
             inference_method=idata.attrs.get("inference_method", "mcmc"),
             posterior_run_id=idata.attrs.get("posterior_run_id") or uuid4().hex,
         )
-        self._publish_outputs(
+        runtime.publish_outputs(
             {
                 name: idata[name].to_dataset()
                 for name in ("sample_stats", "calibration_evidence")
@@ -417,73 +334,11 @@ class Model:
             ),
         )
 
-    def _publish_outputs(self, groups, **options):
-        self._idata = prepare_outputs(
-            self.prepared, self.idata, groups, variable_attrs=self._output_attrs, **options
-        )
-
-    def _publish_samples(self, sampled, *, sampling_attrs):
-        self._idata = finalize_samples(
-            self.prepared,
-            self.idata,
-            sampled,
-            sampling_attrs={
-                **sampling_attrs,
-                scoring.CALIBRATION_COORDINATES: ModelGraph.calibration_coordinates(self.prepared),
-            },
-            variable_attrs=self._output_attrs,
-        )
-        return self.idata
-
     def build(self) -> pm.Model:
         """Return the cached native model; a scoring graph requires its runtime prior."""
-        self._prior_conditioning()
-        return self._bindings.model
-
-    def _committed_evidence(self) -> tuple[frozenset[str], frozenset[str]]:
-        people, batches = frozenset(), frozenset()
-        if (approximation := self._calibration_prior) is not None:
-            people, batches = approximation.evidence_people, approximation.evidence_batches
-        elif (evidence := self.idata.get("calibration_evidence")) is not None:
-            people, batches = _read_evidence(evidence)
-        elif self._posterior_calibrated:
-            raise ValueError("Restore calibration_evidence before continuing recursive scoring")
-        if "posterior" in self.idata and (observed := self.prepared.observed_person_keys):
-            batch = self.prepared.scoring_batch_identity
-            if self.idata.attrs.get("scoring_batch_identity") != batch:
-                raise ValueError(
-                    "Posterior samples lack a verified batch identity for observed evidence; "
-                    "recreate the model and attach_samples(..., assume_same_batch=True) "
-                    "only when the samples used these prepared answers and predictors"
-                )
-            return people | observed, batches | {batch}
-        return people, batches
-
-    def calibration_state(self) -> CalibrationState:
-        """Resolve the native reference, fixed values and committed evidence for scoring."""
-        people, batches = self._committed_evidence()
-        coordinates = ModelGraph.calibration_coordinates(self.prepared)
-        if coordinates != self.idata.attrs.get(scoring.CALIBRATION_COORDINATES):
-            raise ValueError("Posterior draws require matching native calibration coordinates")
-        return CalibrationState(
-            incoming=self._calibration_prior,
-            people=people,
-            batches=batches,
-            coordinate_identity=coordinates,
-            bindings=self._bindings,
-            fixed=self._fixed_reference,
-        )
-
-    def scoring_exclusions(self, approximation: PosteriorApproximation) -> frozenset[str]:
-        """Return the verified incoming respondent IDs for new data preparation."""
-        people, batches = approximation.evidence_people, approximation.evidence_batches
-        if not isinstance(people, frozenset) or not isinstance(batches, frozenset):
-            raise ValueError("Approximation requires immutable person and batch identities")
-        people, batches = _checked_evidence_ids(people, batches)
-        committed_people, committed_batches = self._committed_evidence()
-        if not (committed_people <= people and committed_batches <= batches):
-            raise ValueError("Approximation omits evidence already committed by the reference")
-        return people
+        runtime = model_runtime(self)
+        runtime.prior_conditioning()
+        return runtime.bindings.model
 
     def available_covariate_targets(
         self,
@@ -496,9 +351,7 @@ class Model:
         Filter by the level of the predicted parameter or by regression kind.
         Prepare the model before calling this method.
         """
-        from pyfcirt.data.regressions import available_covariate_targets
-
-        return available_covariate_targets(self.prepared, level=level, kind=kind)
+        return regressions.available_covariate_targets(self.prepared, level=level, kind=kind)
 
     def add_regressions(
         self,
@@ -526,9 +379,6 @@ class Model:
             TypeError: Declarations, tables or options have invalid types.
             ValueError: The model is ineligible for updates or a regression cannot be prepared.
         """
-        from pyfcirt.covariates.specification import regression_declarations
-        from pyfcirt.data.regressions import prepare_regressions
-
         declarations, qualified_priors = regression_declarations(
             formulas,
             person_data=person_data,
@@ -539,7 +389,7 @@ class Model:
             options=options,
         )
         self._update_parameters(
-            prepare_regressions, declarations, qualified_priors=qualified_priors
+            regressions.prepare_regressions, declarations, qualified_priors=qualified_priors
         )
 
     def add_dif_terms(
@@ -573,9 +423,6 @@ class Model:
             TypeError: A target, predictor or prior option has an invalid type.
             ValueError: Data or targets are invalid, or the model is ineligible for updates.
         """
-        from pyfcirt.covariates.specification import dif_declarations
-        from pyfcirt.data.regressions import prepare_regressions
-
         if person_data is None:
             person_data = self._person_data
         if person_data is None:
@@ -592,7 +439,10 @@ class Model:
             reference_levels=reference_levels,
         )
         self._update_parameters(
-            prepare_regressions, declarations, person_effects=True, dif_options=dif_options
+            regressions.prepare_regressions,
+            declarations,
+            person_effects=True,
+            dif_options=dif_options,
         )
 
     def dif_summary(
@@ -606,27 +456,13 @@ class Model:
         prior_draws: int = 4000,
         random_seed: int | None = None,
     ) -> pd.DataFrame:
-        """Summarize posterior differences and optional per-parameter Bayes factors.
+        """Summarize posterior profile contrasts on the measurement scale.
 
-        Args:
-            contrasts: Predictor or crossed-group names mapped to (from, to) values.
-            at: Predictor values held fixed across the profiles.
-            prob: Posterior equal-tailed interval probability.
-            significant_only: Keep contrasts whose interval excludes zero.
-            bayes_factor: Compare the fitted DIF coefficient against zero for eligible TIRT terms.
-            prior_draws: Number of draws for continuous-prior Bayes factors.
-            random_seed: Nonnegative seed for prior draws.
-
-        Returns:
-            Parameter contrasts and intervals on the measurement scale, with optional evidence.
-
-        Raises:
-            TypeError: Contrast, profile or flag inputs have invalid types.
-            ValueError: Required DIF samples are missing or a contrast is unsupported.
+        Request ``bayes_factor=True`` for per-parameter evidence against zero
+        for eligible TIRT terms. See the DIF reference for contrast and profile
+        options.
         """
-        from pyfcirt.analysis.dif import summarize_dif
-
-        return summarize_dif(
+        return dif.summarize_dif(
             self,
             contrasts=contrasts,
             at=at,
@@ -643,9 +479,7 @@ class Model:
         Unrelated roles and respondent-level DIF terms retain their declarations.
         Complete updates before fitting or fixing.
         """
-        from pyfcirt.data.regressions import prepare_priors
-
-        self._update_parameters(prepare_priors, priors)
+        self._update_parameters(regressions.prepare_priors, priors)
 
     def _update_parameters(self, prepare, declarations, **options):
         """Prepare a candidate with one prior cache, then publish after validation."""
@@ -691,31 +525,6 @@ class Model:
     score_model = scoring.score_model
     score = scoring.score
 
-    def _sampling_names(self, var_names=None) -> list[str]:
-        """Select outputs and retain final calibration parameters needed by consumers."""
-        if isinstance(var_names, str):
-            raise TypeError("var_names must be a sequence of variable names")
-        selected = self._bindings.sampling_names() if var_names is None else list(var_names)
-        if self._calibration_prior is not None:
-            selected.extend(
-                name for name in self._calibration_prior.var_names if name not in selected
-            )
-        return selected
-
-    def _final_sampling_names(self, var_names=None) -> list[str]:
-        """Apply the prepared final-node storage policy for specialized samplers."""
-        selected = self._sampling_names(var_names)
-        required = {"theta"} | {
-            layout.kind
-            for layout in self.prepared.parameters
-            if len(layout.free_flat) and layout.point_parameter
-        }
-        if (fixed := self.prepared.fixed_parameters) is not None:
-            required -= fixed.data_vars.keys()
-        if missing := required - set(selected):
-            raise ValueError(f"Missing required final storage nodes: {sorted(missing)}")
-        return selected
-
     def fit(
         self,
         *,
@@ -739,7 +548,8 @@ class Model:
             target_accept: Target acceptance probability for NUTS.
             nuts_sampler: Native sampler name or None for automatic selection.
             random_seed: Seed, seed sequence or NumPy random state accepted by PyMC.
-            var_names: Additional native outputs to retain alongside final parameters.
+            var_names: Native outputs to retain. An explicit sequence replaces the default
+                selection. Required calibration outputs are appended when applicable.
             retain_calibration: Keep shared native draws for posterior scoring.
             overwrite: Allow the fit to replace an existing posterior.
             **sample_kwargs: Additional options forwarded to PyMC sampling.
@@ -748,21 +558,21 @@ class Model:
             Published result tree with the retained posterior and sampler outputs.
 
         Raises:
+            TypeError: An output name selection is a bare string.
             ValueError: Output options, sampling variables or model state prevent fitting.
         """
         if sample_kwargs.get("return_inferencedata") is False:
             raise ValueError("Model.fit requires native InferenceData output")
-        bindings = self._fit_bindings(overwrite)
-        selected = self._sampling_names(var_names)
-        if retain_calibration and self._calibration_prior is None:
+        runtime = model_runtime(self)
+        bindings = runtime.fit_bindings(overwrite)
+        selected = runtime.sampling_names(var_names)
+        if retain_calibration and runtime.calibration_prior is None:
             native, dependencies = bindings.calibration_source()
             shared = set().union(*dependencies.values())
             selected.extend(
                 rv.name for rv in native.free_RVs if rv in shared and rv.name not in selected
             )
         if nuts_sampler in {"blackjax", "numpyro"}:
-            import jax
-
             # Use the caller's native option name; PyMC validates conflicting options.
             option = (
                 "nuts_sampler_kwargs"
@@ -788,7 +598,10 @@ class Model:
         sample_kwargs.setdefault("compute_convergence_checks", False)
         idata_kwargs = bindings.idata_kwargs(sample_kwargs.pop("idata_kwargs", None))
         response_logp = ()
-        if log_likelihood := idata_kwargs.get("log_likelihood"):
+        log_likelihood = idata_kwargs.get("log_likelihood")
+        if isinstance(log_likelihood, str):
+            raise TypeError("log_likelihood must be a boolean or a sequence of response names")
+        if log_likelihood:
             # PyMC's converter requires all free RVs, including omitted raw values.
             # Evaluate the ordinary factors from the retained final nodes instead.
             ordinary = {
@@ -828,4 +641,213 @@ class Model:
                 value = value.item()
             if isinstance(value, (str, int, float)):
                 sampling_attrs[f"sampling_{key}"] = int(value) if isinstance(value, bool) else value
-        return self._publish_samples(sampled, sampling_attrs=sampling_attrs)
+        return runtime.publish_samples(sampled, sampling_attrs=sampling_attrs)
+
+
+class ModelRuntime:
+    """Package-internal access to one Model's graph, calibration and result lifecycle."""
+
+    def __init__(self, model: Model):
+        self._model = model
+
+    @property
+    def calibration_prior(self) -> PosteriorApproximation | None:
+        return self._model._calibration_prior
+
+    @property
+    def bindings(self) -> ModelGraph:
+        """Return the lazy graph for analysis regardless of prior availability."""
+        if self._model._built is None:
+            self._model._built = ModelGraph.build(
+                self._model.prepared, approximation=self.calibration_prior
+            )
+        return self._model._built
+
+    @property
+    def posterior_calibrated(self) -> bool:
+        return (
+            self._model.prepared.data.attrs.get("calibration_uncertainty")
+            == scoring.POSTERIOR_CALIBRATION
+            or "calibration_evidence" in self._model.idata
+        )
+
+    @property
+    def fixed_reference(self) -> xr.Dataset | None:
+        """Use the prepared point or an externally supplied reference for analysis."""
+        if (fixed := self._model.prepared.fixed_parameters) is not None:
+            return fixed
+        if (group := self._model.idata.get("fixed_parameters")) is not None:
+            return group.dataset
+        return None
+
+    @property
+    def point_calibrated(self) -> bool:
+        return self.scoring_point_reference() is not None
+
+    def scoring_point_reference(self) -> xr.Dataset | None:
+        """Return the reusable fixed scoring point, if the reference has one."""
+        return None if self.posterior_calibrated else self.fixed_reference
+
+    def prior_conditioning(self) -> str:
+        """Report the runtime prior and require it for a reconstructed scoring round."""
+        if self.calibration_prior is not None:
+            return scoring.POSTERIOR_CALIBRATION
+        if self.posterior_calibrated:
+            raise ValueError(
+                "This scoring round requires its original incoming approximation. "
+                "Reconstruct it with score_model(..., approximation=...)."
+            )
+        return (
+            "fixed_parameters"
+            if self._model.prepared.fixed_parameters is not None
+            else "full prior"
+        )
+
+    def fit_bindings(self, overwrite: bool) -> ModelGraph:
+        if self._model.prepared.data.attrs["purpose"] != "observed":
+            raise ValueError("Generate real responses before fitting a generation schedule")
+        if "posterior" in self._model.idata and not overwrite:
+            raise ValueError("A posterior already exists; pass overwrite=True to replace it")
+        self.prior_conditioning()
+        return self.bindings
+
+    def checked_samples(self, idata: xr.DataTree, *, assume_same_batch: bool = False) -> xr.Dataset:
+        """Return an aligned posterior after checking the frozen sample contract."""
+        if idata is self._model.idata:
+            return posterior_samples(idata)
+        prepared = self._model.prepared
+        fixed = prepared.result_metadata.get("fixed_parameters")
+        posterior = validate_attached_samples(prepared, idata, fixed=fixed)
+        if "fixed_parameters" in idata and (
+            fixed is None or not fixed.equals(idata["fixed_parameters"].dataset)
+        ):
+            raise ValueError("Samples use a different fixed calibration snapshot")
+        identity = idata.attrs.get("scoring_batch_identity")
+        if identity is not None and (
+            not isinstance(identity, str) or identity != prepared.scoring_batch_identity
+        ):
+            raise ValueError("Samples belong to a different prepared response batch")
+        evidence = idata.get("calibration_evidence")
+        if (approximation := self.calibration_prior) is not None:
+            incoming = None if evidence is None else evidence.attrs.get("incoming_approximation_id")
+            if incoming is not None and (
+                not isinstance(incoming, str) or incoming != approximation.fit_id
+            ):
+                raise ValueError("Scoring samples used a different incoming approximation")
+            if (identity is None or incoming is None) and not assume_same_batch:
+                raise ValueError(
+                    "Scoring samples lack a batch or incoming approximation identity; use "
+                    "assume_same_batch=True only when both match"
+                )
+            if evidence is not None and _read_evidence(evidence) != (
+                approximation.evidence_people,
+                approximation.evidence_batches,
+            ):
+                raise ValueError("Scoring samples contain different incoming evidence")
+        elif evidence is not None:
+            _read_evidence(evidence)
+        elif (
+            self.posterior_calibrated
+            or idata.attrs.get("calibration_uncertainty") == scoring.POSTERIOR_CALIBRATION
+        ):
+            raise ValueError("Recursive scoring samples require the calibration_evidence group")
+        return posterior
+
+    def publish_outputs(self, groups, **options) -> None:
+        self._model._idata = prepare_outputs(
+            self._model.prepared,
+            self._model.idata,
+            groups,
+            variable_attrs=self._model._output_attrs,
+            **options,
+        )
+
+    def publish_samples(self, sampled, *, sampling_attrs) -> xr.DataTree:
+        self._model._idata = finalize_samples(
+            self._model.prepared,
+            self._model.idata,
+            sampled,
+            sampling_attrs={
+                **sampling_attrs,
+                scoring.CALIBRATION_COORDINATES: ModelGraph.calibration_coordinates(
+                    self._model.prepared
+                ),
+            },
+            variable_attrs=self._model._output_attrs,
+        )
+        return self._model.idata
+
+    def _committed_evidence(self) -> tuple[frozenset[str], frozenset[str]]:
+        people, batches = frozenset(), frozenset()
+        if (approximation := self.calibration_prior) is not None:
+            people, batches = approximation.evidence_people, approximation.evidence_batches
+        elif (evidence := self._model.idata.get("calibration_evidence")) is not None:
+            people, batches = _read_evidence(evidence)
+        elif self.posterior_calibrated:
+            raise ValueError("Restore calibration_evidence before continuing recursive scoring")
+        if "posterior" in self._model.idata and (
+            observed := self._model.prepared.observed_person_keys
+        ):
+            batch = self._model.prepared.scoring_batch_identity
+            if self._model.idata.attrs.get("scoring_batch_identity") != batch:
+                raise ValueError(
+                    "Posterior samples lack a verified batch identity for observed evidence; "
+                    "recreate the model and attach_samples(..., assume_same_batch=True) "
+                    "only when the samples used these prepared answers and predictors"
+                )
+            return people | observed, batches | {batch}
+        return people, batches
+
+    def calibration_state(self) -> CalibrationState:
+        """Resolve the native reference, fixed values and committed evidence for scoring."""
+        people, batches = self._committed_evidence()
+        coordinates = ModelGraph.calibration_coordinates(self._model.prepared)
+        if coordinates != self._model.idata.attrs.get(scoring.CALIBRATION_COORDINATES):
+            raise ValueError("Posterior draws require matching native calibration coordinates")
+        return CalibrationState(
+            incoming=self.calibration_prior,
+            people=people,
+            batches=batches,
+            coordinate_identity=coordinates,
+            bindings=self.bindings,
+            fixed=self.fixed_reference,
+        )
+
+    def scoring_exclusions(self, approximation: PosteriorApproximation) -> frozenset[str]:
+        """Return the verified incoming respondent IDs for new data preparation."""
+        people, batches = approximation.evidence_people, approximation.evidence_batches
+        if not isinstance(people, frozenset) or not isinstance(batches, frozenset):
+            raise ValueError("Approximation requires immutable person and batch identities")
+        people, batches = _checked_evidence_ids(people, batches)
+        committed_people, committed_batches = self._committed_evidence()
+        if not (committed_people <= people and committed_batches <= batches):
+            raise ValueError("Approximation omits evidence already committed by the reference")
+        return people
+
+    def sampling_names(self, var_names=None) -> list[str]:
+        """Select outputs and retain final calibration parameters needed by consumers."""
+        if isinstance(var_names, str):
+            raise TypeError("var_names must be a sequence of variable names")
+        selected = self.bindings.sampling_names() if var_names is None else list(var_names)
+        if (approximation := self.calibration_prior) is not None:
+            selected.extend(name for name in approximation.var_names if name not in selected)
+        return selected
+
+    def final_sampling_names(self, var_names=None) -> list[str]:
+        """Apply the prepared final-node storage policy for specialized samplers."""
+        selected = self.sampling_names(var_names)
+        required = {"theta"} | {
+            layout.kind
+            for layout in self._model.prepared.parameters
+            if len(layout.free_flat) and layout.point_parameter
+        }
+        if (fixed := self._model.prepared.fixed_parameters) is not None:
+            required -= fixed.data_vars.keys()
+        if missing := required - set(selected):
+            raise ValueError(f"Missing required final storage nodes: {sorted(missing)}")
+        return selected
+
+
+def model_runtime(model: Model) -> ModelRuntime:
+    """Get the internal lifecycle interface for a Model."""
+    return ModelRuntime(model)

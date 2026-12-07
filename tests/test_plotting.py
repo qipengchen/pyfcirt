@@ -49,8 +49,29 @@ def test_ppp_rejects_overflow_and_wrong_group_selection(check, quantile_range, i
     with pytest.raises(ValueError, match="existing grouping"):
         fc.plot_ppp(check, coords={"person": [0]})
     check.D_diff.values[0, 0, 0] = invalid
+    before = plt.get_fignums()
     with pytest.raises(FloatingPointError, match="plotting range"):
         fc.plot_ppp(check, quantile_range=quantile_range)
+    assert plt.get_fignums() == before
+
+
+def test_ppp_closes_only_its_figure_when_histogram_raises(check):
+    plt.figure()
+    before = plt.get_fignums()
+
+    with pytest.raises(ValueError, match="bins"):
+        fc.plot_ppp(check, bins=0)
+
+    assert plt.get_fignums() == before
+
+
+def test_ppp_truncates_checks_without_groupby_metadata(check):
+    del check.attrs["groupby"]
+
+    figure = fc.plot_ppp(check, max_panels=1)
+
+    assert [axis.get_title() for axis in figure.axes] == ["observed"]
+    assert figure._suptitle.get_text() == "Showing 1 of 2 groups"
 
 
 @pytest.fixture
@@ -210,6 +231,12 @@ def test_ridge_rejects_invalid_options(options):
         fc.plot_ridge(posterior, **options)
 
 
+def test_ridge_rejects_unfitted_tree():
+    pytest.importorskip("arviz_plots")
+    with pytest.raises(ValueError, match="requested posterior variable"):
+        fc.plot_ridge(xr.DataTree.from_dict({"observed_data": xr.Dataset({"response": 1})}))
+
+
 def test_ppp_scalar_truncation_empty_selection_and_panel_shape_contracts(check):
     with pytest.raises(TypeError, match="Dataset"):
         fc.plot_ppp(xr.Dataset())
@@ -220,7 +247,7 @@ def test_ppp_scalar_truncation_empty_selection_and_panel_shape_contracts(check):
     with pytest.raises(ValueError, match="at least one"):
         fc.plot_ppp(check, coords={"unit": []})
     truncated = fc.plot_ppp(check, max_panels=1)
-    assert "Showing 1 of 2" in truncated._suptitle.get_text()
+    assert truncated._suptitle.get_text() == "Showing 1 of 2 block groups"
     scalar = check.isel(unit=0, drop=True)
     scalar.attrs["groupby"] = "overall"
     figure = fc.plot_ppp(scalar, max_panels=None)

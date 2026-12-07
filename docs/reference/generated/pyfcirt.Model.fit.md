@@ -28,8 +28,9 @@ Fit a prepared measurement model using PyMC's native sampler.
 : Sampling seed passed to PyMC.
 
 `var_names` : sequence of str or None
-: Native variables to save. `None` retains final parameters and omits
-  names ending in `_raw`. Retain the variables needed by later analyses.
+: An explicit sequence replaces the default selection. `None` retains final
+  parameters and omits names ending in `_raw`. Required calibration outputs are
+  appended when applicable. Retain the variables needed by later analyses.
 
 `retain_calibration` : bool
 : Default: `False`. Save the native shared calibration draws needed for
@@ -40,9 +41,10 @@ Fit a prepared measurement model using PyMC's native sampler.
 : Replace current samples and their derived results. Default: `False`.
 
 `sample_kwargs`
-: Additional PyMC sampling options. `idata_kwargs={"log_likelihood": True}`
-  saves ordinary response factors. Use `log_likelihood()` for marginal
-  TIRTRank probabilities.
+: Additional PyMC sampling options. Set `idata_kwargs["log_likelihood"]` to
+  `True` to save all ordinary response factors or pass a sequence of response
+  variable names to select factors. A bare string, including an empty string,
+  raises `TypeError`. Use `log_likelihood()` for marginal TIRTRank probabilities.
 
 ## Returns
 

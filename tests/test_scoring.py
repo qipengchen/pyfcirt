@@ -7,6 +7,7 @@ import xarray as xr
 from pytensor.graph.traversal import ancestors
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.helpers import (
     labelled_point,
     mixed_inputs,
@@ -623,9 +624,9 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     monkeypatch.setattr(regressions, "finalize_parameters", unexpected_refinalization)
     scored = fc.score_model(reference, responses, parameters=parameters)
     graph = scored.build()
-    response = scored._bindings.responses[0]
+    response = model_runtime(scored).bindings.responses[0]
     auxiliary, indicator = response.augmentation
-    original_auxiliary, _ = reference._bindings.responses[0].augmentation
+    original_auxiliary, _ = model_runtime(reference).bindings.responses[0].augmentation
     assert graph is not calibration and auxiliary is not original_auxiliary
     assert set(graph.free_RVs) == {graph["theta"], auxiliary}
     initial = graph.initial_point(random_seed=81)
@@ -677,7 +678,7 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     derivative = graph.compile_dlogp(vars=[graph["theta"], auxiliary], mode="JAX")
     np.testing.assert_allclose(derivative(initial), np.r_[dtheta.ravel(), dz], atol=1e-12)
     (probability_name,) = response.batch.distribution_names
-    forward = scored._bindings.evaluation(var_names=[probability_name])
+    forward = model_runtime(scored).bindings.evaluation(var_names=[probability_name])
     point = parameters.assign(theta=(("person", "trait"), theta))
     (probabilities,) = forward.evaluate_at([forward.model[probability_name]], point)
     np.testing.assert_allclose(

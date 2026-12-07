@@ -13,6 +13,7 @@ from scipy.special import expit
 from scipy.stats import multivariate_normal, norm
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.data.test_schema import pair_input
 
 
@@ -478,7 +479,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
         reference, _responses("first"), calibration="posterior", approximation=approximation
     )
     scoring_graph = scored.build()
-    response = scored._bindings.responses[0]
+    response = model_runtime(scored).bindings.responses[0]
     assert scoring_graph.coords["person"] == ("first",)
     contrast, indicator = response.augmentation
     assert indicator in scoring_graph.observed_RVs
@@ -498,7 +499,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
     schedule = fc.generation_schedule(scored, ["simulated"])
     result = fc.simulate(scored, administration=schedule, random_seed=34)
     assert result.prepared.coords["person"].tolist() == ["simulated"]
-    _attach_draws(scored, intercept, seed=63)
+    _attach_draws(scored, [intercept, "statement_intercept"], seed=63)
     assert "posterior_approximation" not in scored.idata
     next_prior = scored.posterior_approximation(random_seed=64)
     assert next_prior.evidence_people == (
@@ -575,7 +576,10 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
         assert replayed.idata is before_replay
         replayed.attach_samples(saved)
         xr.testing.assert_identical(replayed.idata.posterior, scored.idata.posterior)
-        assert replayed._committed_evidence() == scored._committed_evidence()
+        replayed_state = model_runtime(replayed).calibration_state()
+        scored_state = model_runtime(scored).calibration_state()
+        assert replayed_state.people == scored_state.people
+        assert replayed_state.batches == scored_state.batches
 
         legacy = saved.copy(deep=True)
         del legacy.calibration_evidence.attrs["incoming_approximation_id"]
@@ -622,6 +626,10 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
     with pytest.raises(ValueError, match="original incoming approximation"):
         fc.simulate(restored, administration=schedule)
     assert restored.idata is attached
+    xr.testing.assert_identical(
+        restored.log_likelihood(store=False, progressbar=False),
+        scored.log_likelihood(store=False, progressbar=False),
+    )
     rebuilt = restored.posterior_approximation(var_names=selected, random_seed=65)
     assert rebuilt.evidence_people == next_prior.evidence_people
     assert rebuilt.evidence_batches == next_prior.evidence_batches
@@ -670,8 +678,8 @@ def test_native_draw_reuse_checks_noncentered_coordinates(tmp_path, monkeypatch)
     altered = changed.build()
     (coefficient,) = set(native.free_RVs) & set(ancestors([native["regression_coefficient"]]))
     assert coefficient.name.endswith("_noncentered_raw")
-    assert coefficient.name not in original._sampling_names()
-    assert original._sampling_names([coefficient.name]) == [coefficient.name]
+    assert coefficient.name not in model_runtime(original).sampling_names()
+    assert model_runtime(original).sampling_names([coefficient.name]) == [coefficient.name]
     assert native.eval_rv_shapes()[coefficient.name] == altered.eval_rv_shapes()[coefficient.name]
     for graph, location in ((native, 0.4), (altered, 1.4)):
         raw, final = pm.draw(

@@ -319,8 +319,10 @@ def _empty_statistics(options):
 
 def summary_samples(model, idata):
     """Select the saved samples or validate an external trace against this model."""
+    from pyfcirt.model import model_runtime
+
     if idata is not None:
-        posterior = model._checked_samples(idata)
+        posterior = model_runtime(model).checked_samples(idata)
     else:
         idata = model.idata
         posterior = posterior_samples(idata) if "posterior" in idata else xr.Dataset()
@@ -479,7 +481,7 @@ def coef(
         TypeError: data or the supplied posterior has an invalid type.
         ValueError: The requested component, selections or samples are invalid.
     """
-    from pyfcirt.model import Model
+    from pyfcirt.model import Model, model_runtime
 
     if not isinstance(data, Model):
         raise TypeError("coef requires the matching Model and its prepared parameter catalogue")
@@ -496,7 +498,8 @@ def coef(
         ci_kind=ci_kind,
     )
     layouts = prepared.parameter_layouts
-    point_scoring = data._point_calibrated
+    runtime = model_runtime(data)
+    point_scoring = runtime.point_calibrated
     masks = {}
     for name, layout in layouts.items():
         entries = layout.entry_data
@@ -531,7 +534,15 @@ def coef(
         )
     )
     entries, formatting = _entry_tables(
-        prepared, layouts, masks, fields, options, columns, posterior, method, data._fixed_reference
+        prepared,
+        layouts,
+        masks,
+        fields,
+        options,
+        columns,
+        posterior,
+        method,
+        runtime.fixed_reference,
     )
     if entries.empty:
         return pd.DataFrame(

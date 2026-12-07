@@ -114,6 +114,8 @@ def native_forward(
 
 def _prediction_result(model, groups, *, source, attrs, store, save_responses=True):
     """Publish prepared observations and support with prior or posterior predictions."""
+    from pyfcirt.model import model_runtime
+
     prepared = model.prepared
     predictive = f"{source}_predictive"
     for dataset in groups.values():
@@ -136,7 +138,7 @@ def _prediction_result(model, groups, *, source, attrs, store, save_responses=Tr
                 "discrepancy",
             )
         )
-        model._publish_outputs(selected, remove=remove)
+        model_runtime(model).publish_outputs(selected, remove=remove)
         stored = selected.keys()
     groups = {
         name: model.idata[name].to_dataset()
@@ -159,9 +161,11 @@ def _prediction_result(model, groups, *, source, attrs, store, save_responses=Tr
 
 def sample_responses(model, posterior, batches, outputs, *, draws, seed, progressbar):
     """Draw selected response RVs and graph outputs at validated posterior states."""
+    from pyfcirt.model import model_runtime
+
     response_names = [batch.response_name for batch in batches]
     evaluated = native_forward(
-        model._bindings,
+        model_runtime(model).bindings,
         posterior,
         [*response_names, *outputs],
         sample_names=response_names,
@@ -221,13 +225,16 @@ def prior_predictive(
     model: Model, *, draws=500, random_seed=None, save_responses=False, store=True
 ) -> xr.DataTree:
     """Sample actual parameter and response priors, excluding calibration auxiliaries."""
+    from pyfcirt.model import model_runtime
+
     if isinstance(draws, (bool, np.bool_)) or not isinstance(draws, Integral) or draws <= 0:
         raise ValueError("draws must be a positive integer")
     if not isinstance(save_responses, bool) or not isinstance(store, bool):
         raise TypeError("save_responses and store must be boolean")
     seed = validate_seed(random_seed)
-    conditioning = model._prior_conditioning()
-    bindings = model._bindings.evaluation()
+    runtime = model_runtime(model)
+    conditioning = runtime.prior_conditioning()
+    bindings = runtime.bindings.evaluation()
     response_names = [batch.response_name for batch in model.prepared.batches]
     parameter_names = list(bindings.parameters)
     sampled = bindings.prior_draws(draws=int(draws), random_seed=seed)
@@ -250,6 +257,8 @@ def response_log_densities(bindings, posterior, batches, *, progressbar):
 
 def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArray:
     """Evaluate missing marginal factors at the current posterior's final nodes."""
+    from pyfcirt.model import model_runtime
+
     if not isinstance(store, bool):
         raise TypeError("store must be boolean")
     posterior = posterior_samples(model.idata, mcmc=True)
@@ -278,8 +287,9 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
     missing = [
         batch for batch in batches if positions is None or (positions[batch.obs_slice] < 0).any()
     ]
+    runtime = model_runtime(model)
     values = (
-        response_log_densities(model._bindings, posterior, missing, progressbar=progressbar)
+        response_log_densities(runtime.bindings, posterior, missing, progressbar=progressbar)
         if missing
         else {}
     )
@@ -287,7 +297,7 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
     if run is not None:
         result.attrs["posterior_run_id"] = run
     if store:
-        model._publish_outputs({"log_likelihood": result})
+        runtime.publish_outputs({"log_likelihood": result})
         return model.idata["log_likelihood"]["response"]
     return prepare_output(model.prepared, result, "log_likelihood")["response"]
 

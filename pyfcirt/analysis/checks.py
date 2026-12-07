@@ -151,6 +151,8 @@ def _pearson_event_terms(
     model, batches, posterior, replicas, probabilities, *, positions, native_logs, progressbar
 ):
     """Gather matched event terms, evaluating missing log probabilities in one call."""
+    from pyfcirt.model import model_runtime
+
     terms, missing = [None] * len(batches), {}
     for index, batch in enumerate(batches):
         replicated = replicas[batch.response_name]
@@ -179,7 +181,9 @@ def _pearson_event_terms(
                 posterior = take_states(
                     posterior, positions, chains=replicas.chain.values, draws=replicas.draw.values
                 )
-            evaluated = native_forward(model._bindings, posterior, missing, progressbar=progressbar)
+            evaluated = native_forward(
+                model_runtime(model).bindings, posterior, missing, progressbar=progressbar
+            )
         for name, (index, batch, codes) in missing.items():
             log_p = evaluated[name].transpose("chain", "draw", batch.obs_dim, batch.category_dim)
             terms[index] = _pearson_terms(_event_values(log_p.values, batch.y, codes))
@@ -225,6 +229,7 @@ def chi_ppp(
         NotImplementedError: If selected responses are Beta or posterior draws are not MCMC.
     """
     from pyfcirt.data.coordinates import select_units
+    from pyfcirt.model import model_runtime
 
     prepared = model.prepared
     constant = prepared.constant_data
@@ -365,7 +370,9 @@ def chi_ppp(
                 },
                 attrs=result.attrs,
             )
-        model._publish_outputs(groups, remove=("posterior_predictive_checks", "discrepancy"))
+        model_runtime(model).publish_outputs(
+            groups, remove=("posterior_predictive_checks", "discrepancy")
+        )
     return result
 
 
@@ -413,6 +420,8 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
         ValueError: If observed responses or usable posterior samples are missing.
         NotImplementedError: If the posterior was obtained by a method other than MCMC.
     """
+    from pyfcirt.model import model_runtime
+
     posterior = posterior_samples(model.idata, mcmc=True)
     prepared = model.prepared
     if not prepared.batches or any(batch.y is None for batch in prepared.batches):
@@ -426,7 +435,9 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
     evaluated = _cached_residual_inputs(model, posterior, expected)
     if missing := [name for name in expected if name not in evaluated]:
         evaluated.update(
-            native_forward(model._bindings, posterior, missing, progressbar=progressbar).data_vars
+            native_forward(
+                model_runtime(model).bindings, posterior, missing, progressbar=progressbar
+            ).data_vars
         )
     result = {}
     for batch in prepared.batches:

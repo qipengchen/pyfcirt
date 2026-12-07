@@ -6,6 +6,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
+from pyfcirt.model import model_runtime
 from tests.helpers import labelled_point, mixed_model, supplied_posterior
 
 
@@ -1227,7 +1228,7 @@ def test_regression_coefficients_use_final_native_nodes_and_resolved_scales(monk
 
     model = _item_regression_draws("mixed")
     prepared, graph = model.prepared, model.build()
-    bindings = dict(model._bindings.parameters)
+    bindings = dict(model_runtime(model).bindings.parameters)
     before = model.idata.copy(deep=True)
     monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary assembled a graph"))
     layout = next(p for p in prepared.parameters if p.kind == "regression_coefficient")
@@ -1257,7 +1258,10 @@ def test_regression_coefficients_use_final_native_nodes_and_resolved_scales(monk
     assert selected.attrs["scale"] == "trait"
     assert set(result.xs("loading", level="target")["scale"]) == {"log_loading"}
     for key, binding in bindings.items():
-        assert model._bindings.parameters[key] is binding and binding is graph[binding.name]
+        assert (
+            model_runtime(model).bindings.parameters[key] is binding
+            and binding is graph[binding.name]
+        )
     for selection in [dict(blocks=[]), dict(items=["pair"])]:
         with pytest.raises(ValueError, match="blocks/items"):
             fc.coef(model, component="regression", **selection)
