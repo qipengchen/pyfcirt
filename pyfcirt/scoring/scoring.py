@@ -35,32 +35,30 @@ def posterior_approximation(
         raise TypeError("joint must be a bool or None")
     if joint and var_names is not None:
         raise ValueError("joint=True requires automatic selection; omit var_names")
-    previous = model._calibration_prior
+    state = model.calibration_state()
+    previous = state.incoming
     if joint is None:
         joint = var_names is None and previous is None
     if var_names is None and previous is not None:
         var_names = previous.groups
         if transforms is None:
             transforms = previous.transforms
-    people, batches = model._committed_evidence()
-    coordinates = ModelGraph.calibration_coordinates(model.prepared)
-    if coordinates != model.idata.attrs.get(CALIBRATION_COORDINATES):
-        raise ValueError("Posterior draws require matching native calibration coordinates")
-    bindings = model._bindings
+    bindings = state.bindings
     native, dependencies = bindings.calibration_source()
     posterior = posterior_samples(model.idata)
     if var_names is None:
         var_names = bindings.calibration_groups(native, dependencies)
         if not var_names:
             raise ValueError("No supported free shared calibration variables")
-        if missing := {name for group in var_names.values() for name in group} - posterior.keys():
+        names = {name for group in var_names.values() for name in group}
+        if missing := names - posterior.data_vars.keys():
             raise ValueError(
                 f"Missing calibration draws for {sorted(missing)}. "
                 "Use Model.fit(retain_calibration=True) when fitting the initial calibration."
             )
     if joint:
         var_names = {"joint": tuple(name for group in var_names.values() for name in group)}
-    approximation = PosteriorApproximation._from_native(
+    approximation = PosteriorApproximation.from_native(
         posterior,
         model=native,
         var_names=var_names,
@@ -72,7 +70,7 @@ def posterior_approximation(
     )
     finals, free = bindings.calibration_complement(native, dependencies, approximation.var_names)
     point = read_parameter_point(model, posterior=posterior, names=sorted(finals))
-    fixed = model._fixed_reference
+    fixed = state.fixed
     if fixed is not None:
         free -= fixed.data_vars.keys()
     if missing := free - posterior.data_vars.keys():
@@ -80,10 +78,10 @@ def posterior_approximation(
     means = {name: posterior[name].mean(("chain", "draw"), skipna=False) for name in sorted(free)}
     return replace(
         approximation,
-        evidence_people=people,
-        evidence_batches=batches,
+        evidence_people=state.people,
+        evidence_batches=state.batches,
         design_identity=model.prepared.calibration_identity,
-        coordinate_identity=coordinates,
+        coordinate_identity=state.coordinate_identity,
         fixed_parameters=xr.merge(
             (point, fixed if fixed is not None else xr.Dataset(), means),
             compat="equals",
@@ -120,10 +118,7 @@ def score_model(
             raise ValueError("approximation requires posterior calibration")
         if parameters is not None:
             fixed, point_source = parameters, "explicit_parameters"
-        elif (
-            not reference._posterior_calibrated
-            and (fixed := reference._fixed_reference) is not None
-        ):
+        elif (fixed := reference.scoring_point_reference()) is not None:
             point_source = "fixed_parameters"
         else:
             fixed, point_source = parameter_point(reference, include_person=False), "posterior_mean"
@@ -144,7 +139,7 @@ def score_model(
                 reference.prepared
             ):
                 raise ValueError("Approximation requires matching native calibration coordinates")
-            excluded_people = reference._scoring_exclusions(approximation)
+            excluded_people = reference.scoring_exclusions(approximation)
         fixed = approximation.fixed_parameters
         attrs = {"calibration_uncertainty": POSTERIOR_CALIBRATION}
     else:

@@ -68,6 +68,23 @@ def test_empty_intervals_are_inactive_and_invalid_regional_curvature_is_reported
     assert_allclose(bad.logdensity(0.4), norm.logpdf(0.4), atol=1e-12)
 
 
+@pytest.mark.parametrize("breakpoint_dtype", [jnp.int32, jnp.float64])
+def test_breakpoints_use_the_common_proposal_dtype(breakpoint_dtype):
+    breakpoint = jnp.array([1], dtype=breakpoint_dtype)
+    mean = jnp.array(0, dtype=jnp.float32)
+    scale = jnp.array(1, dtype=jnp.float32)
+    proposal = ModeProposal.from_target(
+        lambda x: -(x**2) / 2,
+        breakpoints=breakpoint,
+        search_bounds=(-4, 4),
+        tail_location=mean,
+        tail_scale=scale,
+    )
+    assert proposal.breakpoints.dtype == proposal.centers.dtype == jnp.result_type(mean, breakpoint)
+    assert_allclose(proposal.breakpoints, [1])
+    assert_allclose(np.exp(proposal.log_weights).sum(), 1, rtol=1e-7)
+
+
 @pytest.mark.parametrize("batched", [False, True])
 def test_native_independence_correction_and_key_replay(batched):
     location = jnp.array([0.2, -0.4]) if batched else jnp.asarray(0.2)

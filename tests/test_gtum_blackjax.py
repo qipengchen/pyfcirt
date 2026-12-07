@@ -152,9 +152,10 @@ def test_native_person_factors_equal_the_actual_full_task_up_to_global_prior_con
     graph = _conditional_task(model._bindings)
     (initial,) = graph.initial_positions([5])
     theta = initial["theta"]
+    person_logp = graph.compile_outputs(("__mode_person_logp",))
 
     def person(value):
-        return graph.outputs({**initial, "theta": value})["__mode_person_logp"]
+        return person_logp({**initial, "theta": value})[0]
 
     def full(value):
         return graph.logdensity({**initial, "theta": value})

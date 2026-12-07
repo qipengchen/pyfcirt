@@ -5,6 +5,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from numbers import Integral
 from types import MappingProxyType
 from uuid import uuid4
 
@@ -28,7 +29,7 @@ def _paired_draws(model, posterior, names, inputs_only, shapes):
     selected = set(names)
     paired = {}
     for name in (*names, *inputs_only):
-        if name not in posterior:
+        if name not in posterior.data_vars:
             purpose = "native RV" if name in selected else "transform input"
             raise ValueError(f"Missing posterior draws for {purpose} {name!r}")
         values = posterior[name].transpose("chain", "draw", ...)
@@ -73,8 +74,7 @@ def _options(method, components, random_seed):
         raise TypeError("components must be a sequence of distinct integers at least two")
     components = tuple(components)
     if not components or any(
-        isinstance(k, (bool, np.bool_)) or not isinstance(k, (int, np.integer)) or k < 2
-        for k in components
+        isinstance(k, (bool, np.bool_)) or not isinstance(k, Integral) or k < 2 for k in components
     ):
         raise ValueError("components must contain distinct integers at least two")
     if len(set(components)) != len(components):
@@ -152,16 +152,22 @@ def _fit(states, *, method, components, random_seed):
                 for array in (fitted.weights_, fitted.means_, fitted.covariances_)
             ) or np.any(fitted.weights_ <= 0):
                 raise ValueError("GaussianMixture returned invalid parameters")
+            cholesky = None
             if diagonal:
                 if np.any(fitted.covariances_ <= 0):
                     raise ValueError("GaussianMixture returned nonpositive variances")
             else:
-                np.linalg.cholesky(fitted.covariances_)
+                cholesky = np.linalg.cholesky(fitted.covariances_)
         except (ValueError, np.linalg.LinAlgError, FloatingPointError) as error:
             record.update(status="invalid", reason=str(error))
             raise ValueError(f"{stage}: invalid GaussianMixture fit: {error}") from error
         record.update(status="converged", iterations=int(fitted.n_iter_))
-        return fitted
+        return fitted, cholesky
+
+    def fallback(reason, message):
+        if method == "gmm":
+            raise ValueError(message)
+        diagnostics["selection_reason"] = reason
 
     diagnostics = {
         "requested_method": method,
@@ -180,21 +186,23 @@ def _fit(states, *, method, components, random_seed):
     if method in {"mvn", "mean_field"}:
         diagnostics["selection_reason"] = f"explicit_{method}"
     elif chains < 4:
-        if method == "gmm":
-            raise ValueError("Explicit GMM requires at least four independently labelled chains")
-        diagnostics["selection_reason"] = "insufficient_independent_chains"
+        fallback(
+            "insufficient_independent_chains",
+            "Explicit GMM requires at least four independently labelled chains",
+        )
     elif block_count < 2:
-        if method == "gmm":
-            raise ValueError("Explicit GMM requires at least two complete audit blocks")
-        diagnostics["selection_reason"] = "insufficient_audit_blocks"
+        fallback(
+            "insufficient_audit_blocks", "Explicit GMM requires at least two complete audit blocks"
+        )
     elif (chains - 2) * draws <= dimension:
-        if method == "gmm":
-            raise ValueError("GMM audit needs more training states than support dimensions")
-        diagnostics["selection_reason"] = "insufficient_audit_training_states"
+        fallback(
+            "insufficient_audit_training_states",
+            "GMM audit needs more training states than support dimensions",
+        )
     else:
         train = states[:-2].reshape((-1, dimension))
         scaler, standardized = scale(train)
-        baseline = fit(standardized, 1, "training_mvn")
+        baseline, _ = fit(standardized, 1, "training_mvn")
         audit_fit = baseline
         selection = scaler.transform(states[-2])
         audit = scaler.transform(states[-1])
@@ -206,7 +214,7 @@ def _fit(states, *, method, components, random_seed):
             candidate = {"components": int(candidate_count)}
             diagnostics["candidates"].append(candidate)
             try:
-                fitted = fit(standardized, candidate_count, "training_gmm")
+                fitted, _ = fit(standardized, candidate_count, "training_gmm")
                 scores = fitted.score_samples(selection)
                 if not np.isfinite(scores).all():
                     raise ValueError("Component-selection scores are not finite")
@@ -217,9 +225,7 @@ def _fit(states, *, method, components, random_seed):
             candidate.update(status="eligible", selection_score=score)
             eligible.append((score, int(candidate_count), fitted))
         if not eligible:
-            if method == "gmm":
-                raise ValueError("No eligible full-covariance GMM candidate")
-            diagnostics["selection_reason"] = "no_eligible_gmm"
+            fallback("no_eligible_gmm", "No eligible full-covariance GMM candidate")
         else:
             _, candidate_count, selected = max(eligible, key=lambda item: item[0])
             difference = selected.score_samples(audit) - baseline.score_samples(audit)
@@ -254,13 +260,13 @@ def _fit(states, *, method, components, random_seed):
 
     # The chosen family is refitted once, with fresh scaling and an independent seed.
     scaler, standardized = scale(states.reshape((-1, dimension)))
-    final = fit(standardized, count, "all_state_refit")
+    final, cholesky = fit(standardized, count, "all_state_refit")
     means = scaler.inverse_transform(final.means_)
     if diagonal:
         scales = scaler.scale_[None, :] * np.sqrt(final.covariances_)
         family = "mean_field"
     else:
-        scales = scaler.scale_[None, :, None] * np.linalg.cholesky(final.covariances_)
+        scales = scaler.scale_[None, :, None] * cholesky
         family = "mvn" if count == 1 else "gmm"
     diagnostics["marginal_pit"]["in_sample_refit"] = _marginal_pit(standardized, final)
     diagnostics.update(family=family, components=count, numerical_status="converged")
@@ -282,6 +288,11 @@ class PosteriorApproximation:
     coordinate_identity: str | None = None
     fixed_parameters: xr.Dataset | None = None
     _fit_id: str = field(default_factory=lambda: uuid4().hex, init=False, repr=False, compare=False)
+
+    @property
+    def fit_id(self) -> str:
+        """Return the runtime identity used to verify incoming calibration evidence."""
+        return self._fit_id
 
     @property
     def var_names(self):
@@ -319,7 +330,7 @@ class PosteriorApproximation:
             ValueError: If options, selected RVs, transforms, or posterior draws are unsuitable.
             ImportError: If the posterior density fitting dependencies are unavailable.
         """
-        return cls._from_native(
+        return cls.from_native(
             posterior_samples(idata),
             model=model,
             var_names=var_names,
@@ -330,7 +341,7 @@ class PosteriorApproximation:
         )
 
     @classmethod
-    def _from_native(
+    def from_native(
         cls,
         posterior,
         *,
@@ -342,6 +353,7 @@ class PosteriorApproximation:
         transforms,
         eligible=None,
     ):
+        """Fit selected native RVs from a validated posterior dataset."""
         components, random_seed = _options(method, components, random_seed)
         if isinstance(var_names, str) or not var_names:
             raise ValueError("Select at least one native free RV in var_names")
@@ -420,9 +432,10 @@ class PosteriorApproximation:
 
     def apply(self, model):
         """Return a native model with selected priors replaced. The input model is unchanged."""
-        return self._apply(model, {})
+        return self.apply_to_model(model, {})
 
-    def _apply(self, model, fixed):
+    def apply_to_model(self, model, fixed):
+        """Replace fitted priors and apply fixed interventions in one native model."""
         candidate = clone_model(model)
         free = {rv.name: rv for rv in candidate.free_RVs}
         names = self.var_names

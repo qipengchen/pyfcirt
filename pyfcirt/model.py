@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, Self
 from uuid import uuid4
 
@@ -53,6 +54,7 @@ if TYPE_CHECKING:
 
     from pyfcirt.analysis.dif import DIFContrasts, DIFProfile
     from pyfcirt.covariates.specification import Regression, RegressionOptions
+    from pyfcirt.scoring.approximation import PosteriorApproximation
 
 
 _EVIDENCE_DIMS = {"people": "evidence_person", "batches": "evidence_batch"}
@@ -74,6 +76,18 @@ def _read_evidence(evidence: xr.DataTree) -> tuple[frozenset[str], frozenset[str
     return _checked_evidence_ids(
         evidence["people"].values.tolist(), evidence["batches"].values.tolist()
     )
+
+
+@dataclass(frozen=True)
+class CalibrationState:
+    """The verified reference for fitting a new runtime calibration prior."""
+
+    incoming: PosteriorApproximation | None
+    people: frozenset[str]
+    batches: frozenset[str]
+    coordinate_identity: str
+    bindings: ModelGraph
+    fixed: xr.Dataset | None
 
 
 class Model:
@@ -184,7 +198,7 @@ class Model:
                         ("batches", approximation.evidence_batches),
                     )
                 },
-                attrs={"incoming_approximation_id": approximation._fit_id},
+                attrs={"incoming_approximation_id": approximation.fit_id},
             )
         idata = xr.DataTree.from_dict(groups)
         for name in ("calibration_uncertainty", "point_source"):
@@ -290,7 +304,11 @@ class Model:
 
     @property
     def _point_calibrated(self) -> bool:
-        return self._fixed_reference is not None and not self._posterior_calibrated
+        return self.scoring_point_reference() is not None
+
+    def scoring_point_reference(self) -> xr.Dataset | None:
+        """Return the reusable fixed scoring point, if the reference has one."""
+        return None if self._posterior_calibrated else self._fixed_reference
 
     def _prior_conditioning(self) -> str:
         """Report the runtime prior and require it for a reconstructed scoring round."""
@@ -338,7 +356,7 @@ class Model:
         if (approximation := self._calibration_prior) is not None:
             incoming = None if evidence is None else evidence.attrs.get("incoming_approximation_id")
             if incoming is not None and (
-                not isinstance(incoming, str) or incoming != approximation._fit_id
+                not isinstance(incoming, str) or incoming != approximation.fit_id
             ):
                 raise ValueError("Scoring samples used a different incoming approximation")
             if (identity is None or incoming is None) and not assume_same_batch:
@@ -441,7 +459,22 @@ class Model:
             return people | observed, batches | {batch}
         return people, batches
 
-    def _scoring_exclusions(self, approximation) -> frozenset[str]:
+    def calibration_state(self) -> CalibrationState:
+        """Resolve the native reference, fixed values and committed evidence for scoring."""
+        people, batches = self._committed_evidence()
+        coordinates = ModelGraph.calibration_coordinates(self.prepared)
+        if coordinates != self.idata.attrs.get(scoring.CALIBRATION_COORDINATES):
+            raise ValueError("Posterior draws require matching native calibration coordinates")
+        return CalibrationState(
+            incoming=self._calibration_prior,
+            people=people,
+            batches=batches,
+            coordinate_identity=coordinates,
+            bindings=self._bindings,
+            fixed=self._fixed_reference,
+        )
+
+    def scoring_exclusions(self, approximation: PosteriorApproximation) -> frozenset[str]:
         """Return the verified incoming respondent IDs for new data preparation."""
         people, batches = approximation.evidence_people, approximation.evidence_batches
         if not isinstance(people, frozenset) or not isinstance(batches, frozenset):

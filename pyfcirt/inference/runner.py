@@ -2,7 +2,6 @@
 
 from functools import partial
 from numbers import Integral, Real
-from secrets import randbits
 from time import perf_counter
 
 import jax
@@ -65,17 +64,16 @@ def sample_task(
     random_seed = validate_seed(random_seed)
     if isinstance(var_names, str):
         raise TypeError("var_names must be a sequence of native output names")
-    available = set(graph.output_names).intersection(graph.model.named_vars)
-    selected = (
-        [name for name in graph.output_names if name in available]
-        if var_names is None
-        else list(var_names)
-    )
-    if not selected or len(set(selected)) != len(selected) or set(selected) - available:
+    selected = graph.model_output_names if var_names is None else tuple(var_names)
+    if (
+        not selected
+        or len(set(selected)) != len(selected)
+        or set(selected) - set(graph.model_output_names)
+    ):
         raise ValueError("Storage selection must contain distinct available native output names")
     draws, tune, chains, max_treedepth = map(int, (draws, tune, chains, max_treedepth))
     target_accept, initial_step_size = float(target_accept), float(initial_step_size)
-    seeds = np.random.SeedSequence(randbits(128) if random_seed is None else random_seed)
+    seeds = np.random.SeedSequence(random_seed)
     key = jax.random.wrap_key_data(jnp.asarray(seeds.generate_state(2, dtype=np.uint32)))
     warm_key, draw_key = jax.random.split(key)
     start = perf_counter()
@@ -136,7 +134,7 @@ def sample_task(
 
     result = _native_result(
         graph,
-        samples.position,
+        samples,
         info.nuts,
         selected,
         extra_statistics=info.extra if extra_step is not None else {},
@@ -166,10 +164,10 @@ def _native_result(graph, positions, nuts, selected, *, extra_statistics):
     from pymc.backends.arviz import find_observations
     from pymc.sampling.jax import _postprocess_samples
 
+    evaluate = graph.compile_outputs(selected, include_logdensity=True)
+
     def transform(*values):
-        logp, *outputs = graph.evaluate(*values)
-        named = dict(zip(graph.output_names, outputs, strict=True))
-        return [logp, *(named[name] for name in selected)]
+        return evaluate(dict(zip(graph.value_names, values, strict=True)))
 
     values = _postprocess_samples(
         transform,
