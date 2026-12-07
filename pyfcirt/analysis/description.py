@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from pyfcirt.analysis.output import fixed_entries, fixed_reference, resolve_prepared_inputs
-from pyfcirt.models.priors import PriorPreparation
+from pyfcirt.models.priors import PriorPreparation, describe_prior
 
 if TYPE_CHECKING:
     from pyfcirt.data.prepare import PreparedInputs
@@ -54,8 +54,6 @@ def _value_text(value, *, details=False):
 
 def _prior_text(prior, *, details=False, multiplier=None):
     """Format saved native arguments without restoring a distribution or sampler transform."""
-    from pyfcirt.models.priors import describe_prior
-
     family, arguments = describe_prior(prior)
     parameters = []
     for label, values in arguments:
@@ -83,33 +81,6 @@ class _LawPart(NamedTuple):
     shared: bool
 
 
-def _add_law(
-    laws,
-    block,
-    model,
-    selected,
-    law,
-    unit_membership,
-    unit_models,
-    *,
-    role=None,
-    is_fixed=False,
-    identity=None,
-):
-    kind = block.kind
-    if not len(selected) or (kind == "trait_correlation" and is_fixed):
-        return
-    memberships = [unit_membership.get((kind, entry), ()) for entry in selected]
-    units = {unit for members in memberships for unit in members}
-    applicable = model or ", ".join(dict.fromkeys(unit_models[unit] for unit in sorted(units)))
-    label = "R" if kind == "trait_correlation" else kind
-    if role is not None and block.orientation is not None:
-        label += f" ({role})"
-    shared = any(len(members) > 1 for members in memberships)
-    key = _LawKey(applicable, label, law, identity, is_fixed)
-    laws.setdefault(key, []).append(_LawPart(len(selected), units, shared))
-
-
 def _model_laws(prepared, fixed, active, *, details):
     """Describe declared laws for the canonical entries supplied by each binding."""
     population_ids = {block.binding_id for block in prepared.population.blocks}
@@ -124,6 +95,21 @@ def _model_laws(prepared, fixed, active, *, details):
         for target in targets
     }
     laws, regressions, known_population = {}, [], {}
+
+    def add_law(selected, law, *, role=None, identity=None):
+        is_fixed = role is None
+        if not len(selected) or (kind == "trait_correlation" and is_fixed):
+            return
+        memberships = [unit_membership.get((kind, entry), ()) for entry in selected]
+        units = {unit for members in memberships for unit in members}
+        applicable = model or ", ".join(dict.fromkeys(unit_models[unit] for unit in sorted(units)))
+        label = "R" if kind == "trait_correlation" else kind
+        if role is not None and block.orientation is not None:
+            label += f" ({role})"
+        shared = any(len(members) > 1 for members in memberships)
+        key = _LawKey(applicable, label, law, identity, is_fixed)
+        laws.setdefault(key, []).append(_LawPart(len(selected), units, shared))
+
     active_regression_blocks = set()
     for plan, targets in active:
         active_regression_blocks.update(block.binding_id for block in plan.blocks)
@@ -176,29 +162,11 @@ def _model_laws(prepared, fixed, active, *, details):
 
         known = entries[fixed_mask]
         if supplied and not details:
-            _add_law(
-                laws,
-                block,
-                model,
-                known,
-                "supplied parameter values",
-                unit_membership,
-                unit_models,
-                is_fixed=True,
-            )
+            add_law(known, "supplied parameter values")
         else:
             known_values = values.ravel()[known]
             for value in np.unique(known_values):
-                _add_law(
-                    laws,
-                    block,
-                    model,
-                    known[known_values == value],
-                    "fixed=" + _value_text(value),
-                    unit_membership,
-                    unit_models,
-                    is_fixed=True,
-                )
+                add_law(known[known_values == value], "fixed=" + _value_text(value))
         roles = prepared.parameter_layouts[kind].entry_data.prior_role.values[entries]
         for role in dict.fromkeys(roles[~fixed_mask]):
             if not role:
@@ -230,14 +198,9 @@ def _model_laws(prepared, fixed, active, *, details):
                 if block.bounds is not None:
                     lower_kind, _, upper = block.bounds
                     law = f"Truncated({law}, lower={lower_kind}, upper={upper})"
-            _add_law(
-                laws,
-                block,
-                model,
+            add_law(
                 entries[(roles == role) & ~fixed_mask],
                 law + ("; ordered" if block.ordered else ""),
-                unit_membership,
-                unit_models,
                 role=role,
                 identity=identity,
             )

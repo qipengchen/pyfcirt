@@ -20,6 +20,8 @@ Count administrations, recorded answers and likelihood events before fitting.
 : Include response support, link, refusal and nonadministration counts, and
   likelihood-event count. Default: `False`.
 
+For item rows, the link precedes category counts whenever both are shown.
+
 
 ## Returns
 

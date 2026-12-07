@@ -52,6 +52,12 @@ def test_data_summary_without_posterior_or_graph(monkeypatch):
     assert items.loc["pair", "model_response_format"] == "DichotomousIRT"
     assert items.loc["pair", "link"] == "logit"
     assert pd.isna(items.loc["ordinal", "link"])
+    assert list(items.columns[:4]) == [
+        "model_response_format",
+        "link",
+        "n_categories",
+        "n_response_categories",
+    ]
     text = model.summary()
     assert "Population:" in text and "fixed=" in text
     assert "X @" not in text
@@ -1149,6 +1155,14 @@ def test_trait_summary_rejects_unknown_or_empty_sample_labels(coords, error):
         fc.trait_summary(model, kind="stats", coords=coords)
 
 
+@pytest.mark.parametrize("axis", ["chain", "draw"])
+def test_trait_summary_rejects_repeating_a_sample_label(axis):
+    model, _ = _population_model()
+    label = model.idata["posterior"][axis].values[0]
+    with pytest.raises(ValueError, match="unique chain and draw labels"):
+        fc.trait_summary(model, kind="stats", coords={axis: [label, label]})
+
+
 def test_trait_summary_no_regression_baseline_and_one_trait_fixed_diagonal():
     model, _ = _population_model(regression=False, grouped=False)
     result = fc.trait_summary(model, kind="stats")
@@ -1983,3 +1997,24 @@ def test_r_posterior_label_export_roundtrips_large_integers_and_literal_strings(
         assert selected.theta.item() == 4
         assert selected.person.item() == people[1]
         assert selected.draw.item() == wide
+
+
+@pytest.mark.parametrize(
+    ("value", "label"),
+    [((None, None), ""), ((None, "A"), "A (worst)"), (("A", None), "A (best)")],
+)
+def test_response_label_formats_partial_best_worst_choices(value, label):
+    from pyfcirt.analysis.output import response_label
+
+    assert response_label(value) == label
+
+
+def test_posterior_draw_selection_skips_parameter_without_unit_membership():
+    from pyfcirt.analysis.output import select_posterior_draws
+
+    model = coefficient_model()
+    entry = model.idata["posterior"].item_intercept_id.values[0]
+    with pytest.raises(ValueError, match="No posterior entries match"):
+        select_posterior_draws(
+            model, ["item_intercept"], {"block": ["pair"], "item_intercept_id": [entry]}
+        )

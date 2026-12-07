@@ -561,6 +561,10 @@ def test_response_checks_reject_generation_schedules_and_empty_actual_forms(monk
     empty = fc.Model(fc.PreparedInputs.from_inputs(missing))
     with pytest.raises(ValueError, match="actual observed events"):
         fc.chi_ppp(empty, progressbar=False)
+    assert not empty.prepared.batches
+    supplied_posterior(empty, workflow_point(empty), inference_method="mcmc")
+    with pytest.raises(ValueError, match="actual observed"):
+        fc.residuals(empty, progressbar=False)
     assert pool_log_likelihood(empty.prepared, xr.Dataset()) is None
     assert fc.data_coverage(empty, by="item", details=True).loc["pair", "n_categories"] == 2
 

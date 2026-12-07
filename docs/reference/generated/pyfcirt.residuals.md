@@ -9,7 +9,8 @@ Compute observed-minus-expected responses at each posterior state.
 ## Parameters
 
 `model` : Model
-: Fitted MCMC model with observed responses.
+: Fitted MCMC model with at least one batch of observed responses. An empty
+  answered form raises `ValueError`.
 
 `progressbar` : bool
 : Display forward evaluation progress. Default: `True`.

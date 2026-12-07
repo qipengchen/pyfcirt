@@ -1,5 +1,6 @@
 """Reliability from labelled variances and explicitly supplied posterior states."""
 
+import jax
 import numpy as np
 import pytest
 import xarray as xr
@@ -30,6 +31,16 @@ def test_explicit_moments_use_variance_and_align_labels(method):
     assert actual.attrs["ddof"] == 1
     assert_allclose(actual.mean_posterior_variance, 0.4)
     assert list(mean.person.values) == [7, "7", "p"]
+
+
+def test_empirical_reliability_preserves_host_float64_with_jax_x64_disabled():
+    scores = np.array([0, 0.25, 0.5], dtype=np.float64) + 2**24
+    mean = xr.DataArray(scores, dims="person", coords={"person": ["a", "b", "c"]})
+    with jax.enable_x64(False):
+        result = empirical_reliability(mean, xr.full_like(mean, 0.125))
+    assert result.reliability.dtype == np.dtype("float64")
+    assert_allclose(result.score_variance, 0.0625, rtol=0, atol=1e-15)
+    assert_allclose(result.reliability, 1 / 3, rtol=0, atol=1e-15)
 
 
 @pytest.mark.parametrize("bad", ["negative", "nan", "boolean", "labels", "one_person"])
@@ -154,7 +165,12 @@ def test_information_reliability_small_nested_grid_matches_independent_scalar_fo
 
     model = _fixed_information_reliability_case()
     actual = information_reliability(
-        model, points=32, refine_points=64, scrambles=2, random_seed=17, chunk_size=16
+        model,
+        points=np.int64(32),
+        refine_points=np.int64(64),
+        scrambles=np.int64(2),
+        random_seed=17,
+        chunk_size=np.int64(16),
     )
 
     def variance(theta):

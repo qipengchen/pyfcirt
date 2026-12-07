@@ -123,7 +123,8 @@ the measurement parameter axes are unchanged.
 
 - `pyfcirt/analysis/output.py` resolves analysis inputs and owns validated posterior access, final
   parameter sources, labelled draw selection, point extraction and atomic result
-  publication. It attaches prepared identities and replaces posterior-dependent results.
+  publication. It projects prepared entry labels, provides shared result and
+  sample-coordinate helpers, and replaces posterior-dependent results.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction
   and pooled marginal response log likelihood.
 - `pyfcirt/analysis/summary.py` presents data and response summaries and coefficient

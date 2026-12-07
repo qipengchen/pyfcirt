@@ -14,7 +14,11 @@ import xarray as xr
 from arviz_stats import bayes_factor as arviz_bayes_factor
 from arviz_stats import eti
 
-from pyfcirt.analysis.output import final_parameter_sources, posterior_samples
+from pyfcirt.analysis.output import (
+    final_parameter_sources,
+    measurement_entry_labels,
+    posterior_samples,
+)
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design
 from pyfcirt.covariates.model import effective_coefficients, offset_parameter
@@ -28,7 +32,24 @@ type ContrastEndpoint = PredictorValue | tuple[PredictorValue, ...]
 type DIFContrasts = Mapping[str, tuple[ContrastEndpoint, ContrastEndpoint]]
 type DIFProfile = Mapping[str, PredictorValue]
 
-_ENTRY_COLUMNS = ("parameter_id", "units", "statement", "pair", "trait", "position")
+_DIF_RESULT_COLUMNS = (
+    "parameter_id",
+    "units",
+    "statement",
+    "pair",
+    "trait",
+    "position",
+    "parameter",
+    "predictor",
+    "reference",
+    "compared",
+    "reference_mean",
+    "compared_mean",
+    "mean",
+    "lower",
+    "upper",
+    "detected",
+)
 _BF_SCALES = {("loading", "log"): "log_loading", ("threshold", "identity"): "threshold"}
 
 
@@ -64,14 +85,22 @@ def _profiles(plans, at, contrasts):
             endpoints = combinations(levels, 2)
         else:
             center = at.get(key, center)
+            if not isinstance(center, Real) or pd.isna(center):
+                raise ValueError(f"{key}: numeric contrast center must be a nonmissing number")
             endpoints = [(center, center + 1)]
+        crossed = len(columns) > 1
         for low, high in endpoints:
-            if low == high:
-                raise ValueError(f"{key}: contrast endpoints must differ")
-            if len(columns) > 1 and any(
+            if crossed and any(
                 not isinstance(value, tuple) or len(value) != len(columns) for value in (low, high)
             ):
                 raise ValueError(f"{key}: compare tuples in the declared group column order")
+            if any(
+                not isinstance(part, (str, Real, np.bool_)) or pd.isna(part)
+                for part in (low + high if crossed else (low, high))
+            ):
+                raise ValueError(f"{key}: contrast endpoints must be nonmissing predictor values")
+            if low == high:
+                raise ValueError(f"{key}: contrast endpoints must differ")
             pairs.setdefault((key, columns, low, high), {}).update(
                 dict.fromkeys(active_plans, len(levels))
             )
@@ -139,31 +168,18 @@ def _coefficients(plan, read):
 
 
 def _entry_labels(prepared, kind, positions):
-    from pyfcirt.analysis.output import entity_labels, measurement_pair_labels
-
     constant = prepared.constant_data
-    layout = prepared.parameter_layouts[kind]
-    labels = layout.entry_data[
-        ["unit_index", "statement_index", "pair_index", "trait_index", "threshold_position"]
-    ].isel({next(iter(layout.entry_data.dims)): positions})
-    parameter = labels.to_dataframe().reset_index()
-    parameter["parameter_id"] = labels.coords[next(iter(labels.dims))].values
-    units = prepared.parameter_units.loc[kind].groupby(level="entry_index")["unit_index"]
-    unit_labels = {
-        entry: tuple(constant.unit_id.values[indices.unique()]) for entry, indices in units
-    }
-    parameter["units"] = [unit_labels.get(entry, ()) for entry in positions]
-    parameter["statement"] = entity_labels(
-        parameter.statement_index, constant.statement_label.values
+    entries = prepared.parameter_layouts[kind].entry_data
+    axis = next(iter(entries.dims))
+    selected = entries.isel({axis: positions})
+    units = prepared.parameter_units.loc[kind].groupby(level="entry_index").unit_index
+    membership = units.agg(lambda unit: tuple(constant.unit_id.values[unit.unique()]))
+    labels = pd.DataFrame(measurement_entry_labels(constant, selected))
+    return labels.assign(
+        parameter_id=selected[axis].values,
+        units=[membership.get(entry, ()) for entry in positions],
+        position=labels.position.where(labels.position > 0),
     )
-    parameter["pair"] = measurement_pair_labels(
-        constant, parameter.pair_index.to_numpy(dtype=int), parameter.unit_index.to_numpy(dtype=int)
-    )
-    parameter["trait"] = entity_labels(parameter.trait_index, constant.trait.values)
-    parameter["position"] = (
-        parameter.threshold_position.where(parameter.threshold_position >= 0) + 1
-    )
-    return parameter[list(_ENTRY_COLUMNS)]
 
 
 def _contrast_offsets(matrix, coefficients):
@@ -373,7 +389,8 @@ def summarize_dif(
                     evidence = _spike_evidence(contrast_draws, inclusion_prob)
                 evidence["bf_scale"] = scale
             results.append(
-                _entry_labels(prepared, kind, positions).assign(
+                _entry_labels(prepared, kind, positions)
+                .assign(
                     parameter=kind,
                     predictor=name,
                     reference=[low] * len(positions),
@@ -386,21 +403,10 @@ def summarize_dif(
                     detected=detected,
                     **evidence,
                 )
+                .loc[:, [*_DIF_RESULT_COLUMNS, *evidence]]
             )
     if not results:
-        columns = [
-            *_ENTRY_COLUMNS,
-            "parameter",
-            "predictor",
-            "reference",
-            "compared",
-            "reference_mean",
-            "compared_mean",
-            "mean",
-            "lower",
-            "upper",
-            "detected",
-        ]
+        columns = list(_DIF_RESULT_COLUMNS)
         if bayes_factor:
             columns.extend(("BF10", "BF01"))
             if any(

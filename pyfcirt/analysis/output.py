@@ -24,6 +24,8 @@ from pyfcirt.data.validation import (
 if TYPE_CHECKING:
     from pyfcirt.model import Model
 
+APPROXIMATE_METHODS = {"advi", "fullrank_advi", "map_laplace"}
+SOURCE_COORDS = ("source_chain", "source_draw")
 POSTERIOR_DEPENDENT_GROUPS = (
     "posterior_predictive",
     "response_probabilities",
@@ -123,6 +125,31 @@ def posterior_samples(idata, *, mcmc=False):
     return posterior
 
 
+def source_coords(values):
+    return {name: values[name] for name in SOURCE_COORDS if name in values.coords}
+
+
+def matches_cached_samples(values, posterior, run, cached_run):
+    """Check full sample labels and provenance before reusing an output."""
+    axes = ("chain", "draw")
+    return (
+        run is not None
+        and run == cached_run
+        and has_labelled_axes(values, axes)
+        and all(values.indexes[axis].equals(posterior.indexes[axis]) for axis in axes)
+    )
+
+
+def compact_indexer(positions):
+    if len(positions) and np.all(np.diff(positions) == 1):
+        return slice(positions[0], positions[-1] + 1)
+    return positions
+
+
+def entries_by_kind(relations):
+    return relations.index.to_frame(index=False).groupby("kind", sort=False).entry_index.unique()
+
+
 def fixed_entries(layout, fixed):
     """Read the sole constraint template, overridden by an explicit conditioning point."""
     if fixed is not None and layout.kind in fixed:
@@ -135,14 +162,16 @@ def response_label(value, *, separator=" > "):
     """Format a display label while keeping ambiguous typed IDs distinguishable."""
     if not isinstance(value, tuple):
         return str(value)
-    identifiers = [part for part in value if part is not None]
-    names = list(map(str, identifiers))
-    if len(set(names)) != len(set(identifiers)) or any(
+    parts = [part for part in value if part is not None]
+    names = list(map(str, parts))
+    if len(set(names)) != len(set(parts)) or any(
         operator in name for name in names for operator in (" > ", " < ")
     ):
-        names = list(map(repr, identifiers))
+        names = list(map(repr, parts))
     if None in value:
-        return f"{names[0]} (best)" + (f" / {names[-1]} (worst)" if value[-1] is not None else "")
+        best = [f"{names[0]} (best)"] if value[0] is not None else []
+        worst = [f"{names[-1]} (worst)"] if value[-1] is not None else []
+        return " / ".join(best + worst)
     return separator.join(names)
 
 
@@ -238,15 +267,14 @@ def select_posterior_draws(
     prepared = model.prepared
     constant = prepared.constant_data
     memberships = {
-        axis: prepared.parameter_unit_table(
-            select_units(
-                constant,
-                **{f"{axis}s": _draw_label_choices(constant[axis].values, selectors[axis])},
+        axis: entries_by_kind(
+            prepared.parameter_unit_table(
+                select_units(
+                    constant,
+                    **{f"{axis}s": _draw_label_choices(constant[axis].values, selectors[axis])},
+                )
             )
         )
-        .index.to_frame(index=False)
-        .groupby("kind", sort=False)
-        .entry_index.unique()
         for axis in ("block", "item")
         if axis in selectors
     }
@@ -268,6 +296,8 @@ def select_posterior_draws(
             elif axis in memberships and f"{name}_id" in value.dims:
                 entry_axis = f"{name}_id"
                 members = memberships[axis].get(name, [])
+                if not len(members):
+                    break
                 ids = np.asarray(prepared.coords[entry_axis])[members]
                 value = value.isel({entry_axis: value[entry_axis].isin(ids)})
             elif axis in labels and identity in value.coords:
@@ -295,6 +325,18 @@ def entity_labels(indices, labels):
     active = indices >= 0
     result[active] = np.asarray(labels, dtype=object)[indices[active]]
     return result
+
+
+def measurement_entry_labels(constant, entries):
+    """Project canonical entry references into display labels and one-based positions."""
+    return {
+        "statement": entity_labels(entries.statement_index, constant.statement_label.values),
+        "pair": measurement_pair_labels(
+            constant, np.asarray(entries.pair_index), np.asarray(entries.unit_index)
+        ),
+        "trait": entity_labels(entries.trait_index, constant.trait.values),
+        "position": np.asarray(entries.threshold_position) + 1,
+    }
 
 
 def parameter_point(
@@ -387,7 +429,7 @@ def read_parameter_point(
         attrs={
             "inference_method": method or "unspecified",
             "point": "final-node mean" if draw is None else "joint sample",
-            "approximate": int(method in {"advi", "fullrank_advi", "map_laplace"}),
+            "approximate": int(method in APPROXIMATE_METHODS),
         },
     )
     return prepared.annotate_coordinates(point, positions={})
@@ -494,10 +536,7 @@ def pool_log_likelihood(prepared, values, *, cached=None, positions=None):
 
     def retain(stop):
         if cached is not None and start < stop:
-            indices = positions[start:stop]
-            if np.all(np.diff(indices) == 1):
-                indices = slice(indices[0], indices[-1] + 1)
-            arrays.append(cached.isel(obs=indices))
+            arrays.append(cached.isel(obs=compact_indexer(positions[start:stop])))
 
     for batch in prepared.batches:
         if batch.response_name in values:
