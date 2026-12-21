@@ -234,8 +234,10 @@ def prior_support(prior: TensorVariable) -> tuple[float | np.ndarray, float | np
     except ValueError:
         # Joint/circular transforms have no scalar interval to validate.
         return -np.inf, np.inf
+    # PyMC represents an open transform endpoint by None. Restore the
+    # historical sentinel explicitly without casting supplied finite bounds.
     endpoints = tuple(
-        default if bound is None else bound
+        np.float32(default) if bound is None else bound
         for bound, default in zip(bounds, (-np.inf, np.inf), strict=True)
     )
     if any(isinstance(bound, TensorVariable) for bound in endpoints):

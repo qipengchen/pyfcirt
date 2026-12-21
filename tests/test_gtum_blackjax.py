@@ -354,3 +354,17 @@ def test_package_import_keeps_blackjax_lazy():
         ],
         check=True,
     )
+
+
+def test_conditional_geometry_rejects_unresolved_location_dif():
+    import pandas as pd
+
+    from pyfcirt.inference.gtum import _require_gtum
+
+    model = gtum_model()
+    people = pd.DataFrame({"person_id": [1, 2], "site": ["A", "B"]})
+    model.add_dif_terms(
+        "fc.location", person_data=people, formula="site", reference_levels={"site": "A"}
+    )
+    with pytest.raises(NotImplementedError, match="location DIF"):
+        _require_gtum(model_runtime(model).bindings)

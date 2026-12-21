@@ -150,9 +150,12 @@ _RESIDUAL_VARIANCE = _Parameter(
     domain="positive",
     person_link="log",
 )
+# Native coordinate identities include the historical dtype of the signed cut.
+_POSITIVE_LOCATION = (np.int8(0), None)
+_NEGATIVE_LOCATION = (None, np.int8(0))
 _STATEMENT_LOCATION_PRIORS = {
-    "location_positive": _normal_role(2, bounds=(0, None)),
-    "location_negative": _normal_role(-2, bounds=(None, 0)),
+    "location_positive": _normal_role(2, bounds=_POSITIVE_LOCATION),
+    "location_negative": _normal_role(-2, bounds=_NEGATIVE_LOCATION),
     "location_free": _normal_role(),
 }
 _RESIDUAL_VARIANCE_PRIOR = _RoleDefault(lambda: pm.HalfNormal.dist(sigma=1))
@@ -471,8 +474,8 @@ class GGUM(MeasurementSpec):
 
     defaults: ClassVar = {
         "loading_magnitude": _loading_role(),
-        "location_positive": _normal_role(1, bounds=(0, None)),
-        "location_negative": _normal_role(-1, bounds=(None, 0)),
+        "location_positive": _normal_role(1, bounds=_POSITIVE_LOCATION),
+        "location_negative": _normal_role(-1, bounds=_NEGATIVE_LOCATION),
         "location_free": _normal_role(),
         "threshold": _normal_role(),
     }

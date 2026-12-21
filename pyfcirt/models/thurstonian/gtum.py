@@ -121,8 +121,9 @@ class GTUMDistribution(pm.Distribution):
         contrast = GTUMDistribution._contrast(theta, loading, location) + jnp.asarray(
             person_block_effect
         )
-        z = jnp.asarray(thresholds) - jnp.asarray(direction)[..., None] * contrast[..., None]
-        return interval_log_probs(z, link="logit")
+        return interval_log_probs(
+            thresholds, link="logit", contrast=jnp.asarray(direction) * contrast
+        )
 
     @staticmethod
     def _beta_parameters(theta, loading, location, intercept, precision, direction):

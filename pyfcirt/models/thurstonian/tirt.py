@@ -137,10 +137,11 @@ class TIRTDistribution(pm.Distribution):
         """Use raw utility thresholds with the categorical residual comparison scale."""
         contrast = TIRTDistribution._contrast(theta, loading, statement_effect)
         scale = jnp.sqrt(jnp.sum(jnp.asarray(residual_variance), axis=-1))
-        z = jnp.asarray(thresholds) - jnp.asarray(direction)[..., None] * contrast[..., None]
-        z = z / scale[..., None]
         return interval_log_probs(
-            (TIRT_LOGIT_MULTIPLIER if link == "logit" else 1.0) * z, link=link
+            thresholds,
+            link=link,
+            contrast=jnp.asarray(direction) * contrast,
+            multiplier=(TIRT_LOGIT_MULTIPLIER if link == "logit" else 1.0) / scale,
         )
 
     @staticmethod

@@ -121,7 +121,10 @@ Inactive item–trait cells have no loading entry. Shared entries have one
 construction rule and can have several uses. Fixed entry values, ordered groups
 and dependent bounds are explicit. For example, a 4PL upper asymptote links to
 the corresponding lower asymptote. The native distribution uses that lower
-bound along with its own support. External parameter values are checked against
+bound along with its own support. For a Beta upper prior the conditional
+density divides the prior density by the survival probability at the lower
+asymptote. The interval transform still maps to the original upper value.
+External parameter values are checked against
 the same fixed and joint constraints. Fixed-value validation allows absolute
 roundoff of eight machine epsilons at the supplied floating-point precision
 with zero relative tolerance. Fixed integer values must match exactly.
@@ -133,6 +136,9 @@ categorical TIRT and GTUM threshold prior overrides and regression targets.
 Existing joint priors and ordered threshold distributions retain their joint law.
 A regression target uses
 its fitted predictor rows, coefficient pool and prepared target entries.
+Noncentered Normal slopes require finite positive scales in every entry.
+Built-in signed location intervals retain the same endpoint dtypes across
+PyTensor casting policies. Native coordinate identities retain dtype information.
 Known predictor encodings carry over to new respondents. Measurement parameters
 normally remain shared across population groups; group-specific trait
 distributions retain their own labelled axes.

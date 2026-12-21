@@ -118,3 +118,49 @@ def test_row_specific_partial_events_and_all_parameter_gradients(size, family):
         hi, lo = reference(point + delta), reference(point - delta)
         finite.append((hi[np.arange(4), selected] - lo[np.arange(4), selected]).sum() / 2e-5)
     assert_allclose(jax.grad(objective)(jnp.array(point)), finite, atol=2e-9, rtol=2e-8)
+
+
+@pytest.mark.parametrize("offset", [1e7, 1e8])
+@pytest.mark.parametrize("family", [TwoPLRankDistribution, GGUMRankDistribution])
+def test_sequential_large_common_offset_preserves_mass_and_gradient(offset, family):
+    for size in (2, 3):
+        orders = np.array(list(permutations(range(size))))
+        first = orders[:, 0] == 0
+        events = np.stack([first, ~first])
+
+        def logs(utility, membership=None, orders=orders):
+            zeros, ones = jnp.zeros_like(utility), jnp.ones_like(utility)
+            args = (
+                (zeros, ones, -utility)
+                if family is TwoPLRankDistribution
+                else (zeros, ones, zeros, -utility)
+            )
+            return family.kernel(*args, orders=orders, membership=membership)
+
+        point = jnp.full(size, offset, dtype=jnp.float32)
+        actual = logs(point)
+        assert actual.dtype == jnp.float32
+        assert_allclose(actual, -np.log(len(orders)), atol=3e-7)
+        assert_allclose(jnp.exp(actual).sum(), 1, atol=2e-7)
+        assert_allclose(logs(point), logs(jnp.zeros_like(point)), atol=2e-7)
+        # Score of each choice is its indicator minus the suffix softmax.
+        expected = np.zeros(orders.shape)
+        for score, order in zip(expected, orders, strict=True):
+            for k, winner in enumerate(order[:-1]):
+                score[winner] += 1
+                score[order[k:]] -= 1 / (size - k)
+        assert_allclose(jax.jacrev(logs)(point), expected, atol=2e-7)
+        assert_allclose(jnp.exp(logs(point, events)), [1 / size, 1 - 1 / size], atol=2e-7)
+        assert_allclose(jax.jacrev(logs)(point, events)[0], expected[first].mean(0), atol=2e-7)
+
+
+def test_sequential_suffix_ties_after_dominant_choice():
+    from pyfcirt.models.sequential import sequential_log_probs
+
+    orders = np.array(list(permutations(range(3))))
+    point = jnp.array([1e8, 0.0, 0.0], dtype=jnp.float32)
+    logs = sequential_log_probs(point, orders)
+    assert_allclose(sequential_log_probs(point.astype(jnp.int32), orders), logs, atol=1e-7)
+    assert_allclose(jnp.exp(logs), [0.5, 0.5, 0, 0, 0, 0], atol=1e-7)
+    score = jax.grad(lambda x: sequential_log_probs(x, orders)[0])(point)
+    assert_allclose(score, [0.0, 0.5, -0.5], atol=1e-7)

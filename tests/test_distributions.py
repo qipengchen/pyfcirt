@@ -1021,3 +1021,166 @@ def test_ggum_native_density_accepts_signed_unordered_thresholds(threshold):
     invalid = likert.GGUMDistribution.dist(theta, [1.2], [-0.3], [0.1, *threshold[1:]])
     with pytest.raises(ValueError, match="start at zero"):
         pm.logp(invalid, values).eval()
+
+
+@pytest.mark.parametrize("dtype,width", [(np.float32, 1e-8), (np.float64, 1e-17)])
+@pytest.mark.parametrize("link", ["logit", "probit"])
+def test_graded_narrow_intervals_keep_all_category_adjoints(dtype, width, link):
+    from scipy.integrate import quad
+    from scipy.stats import logistic
+
+    law, factor = (logistic, 1.702) if link == "logit" else (norm, 1.0)
+    cuts = np.array([0, width], dtype=dtype)
+    ones = np.ones(2, dtype=dtype)
+    tolerance = 4e-6 if dtype == np.float32 else 2e-13
+    for contrast in (0.0, 2.0):
+        theta = np.array([contrast, 0.0], dtype=dtype)
+
+        def logs(t, theta=theta):
+            return tirt.TIRTDistribution.kernel(theta, ones, t, 0.0, ones / 2, 1, link=link)
+
+        left = -factor * contrast
+        delta = factor * float(cuts[1])
+        # Integrate on the unit interval so even a shifted sub-ulp width survives.
+        middle = delta * quad(lambda u, x=left, w=delta: law.pdf(x + u * w), 0, 1)[0]
+        mass = np.array([law.cdf(left), middle, law.sf(left + delta)])
+        a, b = factor * law.pdf([left, left + delta])
+        expected = np.array([[a, 0], [-a, b], [0, -b]]) / mass[:, None]
+        assert_allclose(logs(cuts), np.log(mass), rtol=tolerance, atol=tolerance)
+        for jacobian in (jax.jacfwd(logs), jax.jit(jax.jacrev(logs))):
+            actual = jacobian(cuts)
+            assert actual.dtype == dtype and np.isfinite(actual).all()
+            assert_allclose(actual, expected, rtol=tolerance, atol=tolerance)
+
+    thresholds = pt.vector("thresholds", shape=(2,), dtype=np.dtype(dtype).name)
+    rv = tirt.TIRTDistribution.dist(
+        theta, ones, thresholds, statement_effect=ones * 0, residual_variance=ones / 2, link=link
+    )
+    category = pt.iscalar()
+    logp = pm.logp(rv, category)
+    evaluate = pytensor.function(
+        [thresholds, category], [logp, pt.grad(logp, thresholds)], mode="JAX"
+    )
+    for k in range(3):
+        value, gradient = evaluate(cuts, k)
+        assert_allclose(value, np.log(mass[k]), rtol=tolerance, atol=tolerance)
+        assert_allclose(gradient, expected[k], rtol=tolerance, atol=tolerance)
+
+
+@pytest.mark.parametrize("link,eta,precision", [("logit", 90, 1e6), ("probit", 14, 1e8)])
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_beta_shapes_preserve_representable_tail_after_precision(link, eta, precision, sign):
+    from scipy.special import log_expit, log_ndtr
+
+    from pyfcirt.models.thurstonian.normal import beta_shapes
+
+    eta *= sign
+    logcdf = log_expit if link == "logit" else log_ndtr
+    tails = logcdf(np.array([eta, -eta], dtype=float))
+    expected = np.exp(np.log(precision) + tails)
+    log_pdf = tails.sum() if link == "logit" else norm.logpdf(eta)
+    slope = np.exp(np.log(precision) + log_pdf)
+
+    def shapes(x, phi):
+        return jnp.stack(beta_shapes(x, phi, link=link))
+
+    args = (np.float32(eta), np.float32(precision))
+    actual = shapes(*args)
+    assert actual.dtype == np.float32 and np.all(actual > 0)
+    assert_allclose(actual, expected, rtol=2e-5)
+    for diff in (jax.jacfwd, jax.jacrev):
+        contrast, scale = diff(shapes, argnums=(0, 1))(*args)
+        assert_allclose(contrast, [slope, -slope], rtol=3e-5, atol=np.finfo(np.float32).tiny)
+        # d(shape)/d(phi) itself can be below the float32 normal range.
+        assert_allclose(scale, np.exp(tails), rtol=2e-5, atol=np.finfo(np.float32).tiny)
+    value = 0.5
+    rv = tirt.TIRTDistribution.dist(
+        np.array([eta, 0], np.float32),
+        np.ones(2, np.float32),
+        np.float32(0),
+        link="beta_" + link,
+        precision=args[1],
+    )
+    logp = pytensor.function([], pm.logp(rv, value), mode="JAX")()
+    assert_allclose(logp, beta.logpdf(value, *expected), rtol=2e-5)
+
+
+@pytest.mark.parametrize("squared", [0.0, 0.9999e-4, 1e-4, 1.0001e-4])
+def test_ggum_series_switch_value_and_gradient(squared):
+    function = likert.GGUMDistribution._logcosh_sqrt
+    root = np.sqrt(squared)
+    gradient = np.tanh(root) / (2 * root) if root else 0.5
+    hessian = (root / np.cosh(root) ** 2 - np.tanh(root)) / (4 * root**3) if root else -1 / 6
+    assert_allclose(function(squared), np.log(np.cosh(root)), atol=2e-16)
+    assert_allclose(jax.grad(function)(squared), gradient, atol=1e-13)
+    assert_allclose(jax.hessian(function)(squared), hessian, atol=2e-10)
+    single = jnp.float32(squared)
+    assert_allclose(function(single), np.log(np.cosh(root)), atol=2e-11)
+    assert_allclose(jax.grad(function)(single), gradient, atol=2e-7)
+    assert_allclose(jax.hessian(function)(single), hessian, atol=3e-4)
+
+    def logits(distance):
+        return likert.GGUMDistribution.kernel(
+            jnp.array([distance]), jnp.ones(1), jnp.zeros(1), jnp.array([0.0, -0.4])
+        )
+
+    # For two categories the second log-cosh argument is (distance / 2)**2.
+    def reference(distance):
+        return jax.nn.log_softmax(
+            jnp.log(jnp.cosh(jnp.array([1.5, 0.5]) * distance)) + jnp.array([0.0, 0.4])
+        )
+
+    for derivative in (jax.jacfwd, jax.hessian):
+        assert_allclose(derivative(logits)(2 * root), derivative(reference)(2 * root), atol=1e-11)
+
+
+@pytest.mark.parametrize("lower,upper", [(0.0, 1.0), (0.2, 1.0), (0.0, 0.85)])
+def test_binary_asymptote_boundary_derivatives(lower, upper):
+    def logs(point):
+        theta, c, d = point
+        return likert.DichotomousIRTDistribution.kernel(theta[None], jnp.ones(1), 0.0, c, d)
+
+    point = jnp.array([0.7, lower, upper])
+    s = expit(0.7)
+    p = lower + (upper - lower) * s
+    dp = np.array([(upper - lower) * s * (1 - s), 1 - s, s])
+    assert_allclose(logs(point), np.log([1 - p, p]), atol=1e-14)
+    for diff in (jax.jacfwd, jax.jacrev):
+        assert_allclose(diff(logs)(point), [-dp / (1 - p), dp / p], atol=1e-14)
+
+
+@pytest.mark.parametrize("contrast", [-1000.0, 1000.0])
+def test_probit_tail_preserves_width_below_shifted_ulp(contrast):
+    from scipy.integrate import quad
+
+    from pyfcirt.models.thurstonian.normal import interval_log_probs
+
+    cuts = np.array([0.0, 1e-5], dtype=np.float32)
+    width = float(cuts[1])
+
+    # Factor out the density at the left endpoint before quadrature.
+    def relative_density(u):
+        return np.exp(contrast * u - u**2 / 2)
+
+    mass = quad(relative_density, 0, width)[0]
+    expected = norm.logpdf(contrast) + np.log(mass)
+    derivative = np.array([-1.0, relative_density(width)]) / mass
+
+    def logs(t):
+        return interval_log_probs(t, contrast=contrast)
+
+    assert_allclose(logs(cuts)[1], expected, atol=0.04, rtol=0)
+    for diff in (jax.jacfwd, jax.jacrev):
+        jacobian = diff(logs)(cuts)
+        assert np.isfinite(jacobian).all()
+        assert_allclose(jacobian[1], derivative, rtol=2e-5)
+
+
+@pytest.mark.parametrize("link", ["probit", "logit"])
+def test_graded_integer_threshold_width_uses_evaluation_dtype(link):
+    from pyfcirt.models.thurstonian.normal import interval_log_probs
+
+    cuts = np.array([-100, 100], dtype=np.int8)
+    assert_allclose(
+        interval_log_probs(cuts, link=link), interval_log_probs(cuts.astype(float), link=link)
+    )

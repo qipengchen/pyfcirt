@@ -143,25 +143,30 @@ def independence_step(key, value, *, logdensity, proposal: ModeProposal):
 
     previous_proposal = proposal.logdensity(value)
     candidate_proposal = proposal.logdensity(candidate)
+    # A target of -inf is an ordinary support rejection. A nonfinite current
+    # state or proposal density invalidates the correction for this block.
+    invalid = (
+        ~jnp.isfinite(value)
+        | ~jnp.isfinite(previous_logp)
+        | ~jnp.isfinite(previous_proposal)
+        | ~jnp.isfinite(candidate)
+        | ~jnp.isfinite(candidate_proposal)
+        | jnp.isnan(candidate_logp)
+        | jnp.isposinf(candidate_logp)
+    )
     ratio = safe_energy_diff(
         -previous_logp - candidate_proposal,
         -candidate_logp - previous_proposal,
     )
     updated, (accepted, probability, _) = jax.vmap(static_binomial_sampling)(
         jax.random.split(accept_key, value.size),
-        ratio.reshape(-1),
+        jnp.where(invalid, -jnp.inf, ratio).reshape(-1),
         value.reshape(-1),
         candidate.reshape(-1),
     )
     accepted, probability = accepted.reshape(value.shape), probability.reshape(value.shape)
     crossed = jnp.sum(value[..., None] >= proposal.breakpoints, axis=-1) != jnp.sum(
         candidate[..., None] >= proposal.breakpoints, axis=-1
-    )
-    invalid = (
-        ~jnp.isfinite(candidate)
-        | ~jnp.isfinite(candidate_proposal)
-        | jnp.isnan(candidate_logp)
-        | jnp.isposinf(candidate_logp)
     )
     return updated.reshape(value.shape), ModeInfo(
         accepted,

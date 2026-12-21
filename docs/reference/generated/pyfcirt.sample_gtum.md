@@ -11,6 +11,9 @@ Fit a logistic GTUM model with the experimental NUTS and conditional MH sampler.
 `model` : Model
 : Prepared model with ordinary logistic GTUM only, centered traits, and
   no population groups or covariates. Use the original native graph.
+  The conditional proposal uses shared statement locations as the points
+  where utility slopes change. Respondent-specific location DIF moves
+  those points and requires [standard fitting](pyfcirt.Model.fit.md).
 
 `draws`, `tune`, `chains` : int
 : Retained draws and warmup iterations per chain, and number of chains.

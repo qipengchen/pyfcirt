@@ -26,6 +26,14 @@ def _require_gtum(bindings) -> None:
     ):
         raise ValueError("Conditional MH requires original logistic GTUM measurements only")
     population = prepared.parameters.population
+    if any(
+        target.kind == "location"
+        for plan in prepared.parameters.person_effect_regressions
+        for target in plan.targets
+    ):
+        raise NotImplementedError(
+            "Conditional MH requires shared location knots and does not support location DIF"
+        )
     if (
         population.theta_parameterization != "centered"
         or population.regression_name is not None
@@ -101,7 +109,7 @@ def _conditional_task(bindings):
 def _mode_update(graph, bindings):
     """Supply verified GTUM geometry; generic proposal/MH code knows no model names."""
     slots, present = _trait_slots(bindings)
-    theta_name = graph.model.rvs_to_values[graph.model[bindings.parameters["theta"].name]].name
+    theta_name = bindings.model.rvs_to_values[bindings.parameters["theta"]].name
     location_name = bindings.parameters["location"].name
     mean_name, covariance_name = (
         bindings.parameters["population_mean"].name,
@@ -183,7 +191,7 @@ def sample_gtum(
     """Run NUTS and corrected regional-mode proposals through the common runner.
 
     This convenience interface supplies geometry for centered logistic GTUM
-    without population groups/covariates. Generic native tasks can instead use
+    without population groups, population covariates or location DIF. Generic native tasks use
     ModeProposal and sample_task directly with their own validated geometry.
     Warmup is ordinary full-parameter NUTS; extra moves adapt nothing.
     """

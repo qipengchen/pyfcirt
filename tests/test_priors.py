@@ -579,3 +579,75 @@ def test_truncated_normal_extreme_location_scale_gradients(side):
         (reference(location, scale + h) - reference(location, scale - h)) / (2 * h),
     ]
     assert_allclose(evaluate(location, scale), expected, rtol=1e-5, atol=1e-8)
+
+
+def test_four_pl_truncated_beta_tail_normalizer_and_lower_gradient():
+    import pandas as pd
+    from pytensor.graph.replace import graph_replace
+    from scipy.special import logit
+    from scipy.stats import beta
+
+    source = fc.ItemInput(
+        {"traits": {"A": ["a", "b"]}},
+        fc.ResponseTable(
+            pd.DataFrame({"person_id": [1, 1], "item_id": ["a", "b"], "response": [1, 0]}),
+            format="item_long",
+        ),
+        model=fc.DichotomousIRT(
+            kind="4PL",
+            priors={
+                "lower_asymptote": pm.Uniform.dist(0, 1),
+                "upper_asymptote": pm.Beta.dist(alpha=2, beta=10),
+            },
+        ),
+    )
+    graph = fc.Model(source).build()
+    free = set(graph.free_RVs)
+    lower = graph["lower_asymptote"]
+    (c_rv,) = free.intersection(ancestors([lower]))
+    (d_rv,) = free.intersection(ancestors([graph["upper_asymptote"]], blockers=[lower]))
+    c = pt.dvector("lower", shape=(2,))
+    d = pt.dvector("upper", shape=(2,))
+    natural = graph_replace(pm.logp(d_rv, d), replace={lower: c})
+    c0 = np.array([0.99, 0.999])
+    d0 = (1 + c0) / 2
+    expected = beta.logpdf(d0, 2, 10) - beta.logsf(c0, 2, 10)
+    slope = np.exp(beta.logpdf(c0, 2, 10) - beta.logsf(c0, 2, 10))
+    for mode in ("FAST_COMPILE", "JAX"):
+        evaluate = pytensor.function([c, d], [natural, pt.grad(natural.sum(), c)], mode=mode)
+        value, gradient = evaluate(c0, d0)
+        assert_allclose(value, expected, atol=2e-11)
+        assert_allclose(gradient, slope, rtol=1e-10)
+        assert np.isneginf(evaluate(c0, c0 - 0.001)[0]).all()
+
+    # Check the entire transformed model, including the moving Jacobian and response.
+    point = graph.initial_point(random_seed=51)
+    c_name, d_name = (graph.rvs_to_values[rv].name for rv in (c_rv, d_rv))
+    point[c_name], point[d_name] = logit(c0), np.zeros_like(d0)
+    logp = graph.compile_logp(mode="JAX")
+    gradient = graph.compile_dlogp(vars=[c_rv, d_rv], mode="JAX")(point)
+    finite = []
+    for name in (c_name, d_name):
+        for step in np.eye(2) * 1e-5:
+            right = logp({**point, name: point[name] + step})
+            left = logp({**point, name: point[name] - step})
+            finite.append((right - left) / 2e-5)
+    assert_allclose(gradient, finite, rtol=2e-6, atol=2e-6)
+
+    fixed = pm.do(graph, {lower: c0}, make_interventions_shared=False)
+    draws = pm.draw(fixed["upper_asymptote"], draws=1024, random_seed=43)
+    assert np.all((draws > c0) & (draws < 1))
+    conditional_survival = np.exp(beta.logsf(draws, 2, 10) - beta.logsf(c0, 2, 10))
+    assert_allclose(conditional_survival.mean(0), 0.5, atol=0.035)
+
+
+def test_native_interval_coordinates_retain_supplied_endpoint_dtype():
+    from pyfcirt.data.projection import identity_digest
+    from pyfcirt.models.priors import prior_coordinates
+
+    def identity(lower):
+        prior = pm.TruncatedNormal.dist(lower=lower)
+        return identity_digest(prior_coordinates(prior, noncentered=False))
+
+    assert identity(np.float32(0.25)) != identity(np.float64(0.25))
+    assert identity(np.float64(0.25)) != identity(np.float64(0.5))

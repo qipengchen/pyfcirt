@@ -10,10 +10,22 @@ from pyfcirt.models.graph import keyed_loading, response_rv
 
 def sequential_log_probs(utility, orders, membership=None):
     """Sum successive choices, then aggregate complete orders into observed events."""
-    ordered = jnp.take(jnp.asarray(utility), jnp.asarray(orders), axis=-1)
-    remaining = lax.associative_scan(jnp.logaddexp, ordered, axis=ordered.ndim - 1, reverse=True)
+    utility = jnp.asarray(utility)
+    ordered = jnp.take(utility.astype(jnp.result_type(utility, 0.0)), jnp.asarray(orders), axis=-1)
+
+    # Combine suffixes as (maximum, sum of exponentials relative to that maximum).
+    # A single global shift loses small ties after an earlier winner is removed.
+    def combine(left, right):
+        a, total_a = left
+        b, total_b = right
+        peak = lax.stop_gradient(jnp.maximum(a, b))
+        return peak, total_a * jnp.exp(a - peak) + total_b * jnp.exp(b - peak)
+
+    peak, total = lax.associative_scan(
+        combine, (ordered, jnp.ones_like(ordered)), axis=ordered.ndim - 1, reverse=True
+    )
     # The final remaining statement is selected with probability one.
-    pattern_logp = jnp.sum(ordered[..., :-1] - remaining[..., :-1], axis=-1)
+    pattern_logp = jnp.sum((ordered - peak - jnp.log(total))[..., :-1], axis=-1)
     return categorical.event_log_probs(pattern_logp, membership)
 
 

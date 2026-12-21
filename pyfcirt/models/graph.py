@@ -127,13 +127,41 @@ class ParameterFactory:
         floor, ceiling = scalar_prior_bounds(prior)
         dtype = np.result_type(prior.dtype, lower_binding.dtype)
         lower = pt.reshape(pt.reshape(lower_binding, (-1,))[lower_entries], shape)
+        name = f"_parameter_{block.binding_id}_raw"
+        lower = pt.maximum(lower, pt.cast(floor, dtype))
+        if isinstance(prior.owner.op, pm.Beta.rv_type) and upper_limit == 1:
+            # S(c) = I_(1-c)(beta, alpha). Reflect the native truncated draw
+            # as well, so inverse-CDF sampling never subtracts a tiny tail from 1.
+            alpha, beta = (pt.cast(p, dtype) for p in prior.owner.op.dist_params(prior.owner))
+            return pm.CustomDist(
+                name,
+                lower,
+                alpha,
+                beta,
+                dist=self._upper_beta_dist,
+                logp=self._upper_beta_logp,
+                support_point=lambda rv, size, c, a, b: (1 + c) / 2,
+                default_transform=IntervalTransform(lambda size, c, *args: (c, pt.ones_like(c))),
+                shape=shape,
+            )
         return pm.Truncated(
-            f"_parameter_{block.binding_id}_raw",
+            name,
             prior,
-            lower=pt.maximum(lower, pt.cast(floor, dtype)),
+            lower=lower,
             upper=pt.minimum(pt.cast(ceiling, dtype), pt.cast(upper_limit, dtype)),
             shape=shape,
         )
+
+    @staticmethod
+    def _upper_beta_dist(lower, alpha, beta, size):
+        complement = pm.Beta.dist(alpha=beta, beta=alpha)
+        return 1 - pm.Truncated.dist(complement, upper=1 - lower, size=size)
+
+    @staticmethod
+    def _upper_beta_logp(value, lower, alpha, beta):
+        density = pm.logp(pm.Beta.dist(alpha=alpha, beta=beta), value)
+        log_tail = pm.logcdf(pm.Beta.dist(alpha=beta, beta=alpha), 1 - lower)
+        return pt.where(value >= lower, density - log_tail, -np.inf)
 
     def _free_draws(self, block, regressions):
         """Yield native free draws in each prepared prior group."""

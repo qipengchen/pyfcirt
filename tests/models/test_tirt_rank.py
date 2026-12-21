@@ -560,3 +560,41 @@ def test_partial_difference_density_integrates_common_level_without_ordering_mid
         expected,
         atol=1e-10,
     )
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_sobol_nodes_remain_open_in_evaluation_dtype(dtype):
+    from pyfcirt.models.thurstonian.normal import _open_nodes, sobol_nodes
+
+    raw = sobol_nodes(2, n_points=65536, seed=1207)
+    assert raw.max() < 1 and raw.astype(np.float32).max() == 1
+    nodes = np.asarray(_open_nodes(raw, dtype))
+    assert nodes.dtype == dtype and np.all((0 < nodes) & (nodes < 1))
+    unchanged = raw.astype(dtype) < 1
+    np.testing.assert_array_equal(nodes[unchanged], raw.astype(dtype)[unchanged])
+
+
+def test_float32_rank_tail_has_finite_adjoint():
+    from pyfcirt.models.thurstonian.normal import region_logcdf, sobol_nodes
+
+    nodes = sobol_nodes(2, n_points=65536, seed=1207)
+    cov = np.array([[1.0, -0.5], [-0.5, 1.0]], dtype=np.float32)
+
+    def log_mass(upper):
+        return region_logcdf(upper, jnp.zeros_like(upper), cov, nodes=nodes)
+
+    def reference(upper):
+        integral, _ = quad(
+            lambda x: norm.pdf(x) * norm.cdf((upper[1] + 0.5 * x) / np.sqrt(0.75)),
+            -np.inf,
+            upper[0],
+            epsabs=1e-12,
+        )
+        return np.log(integral)
+
+    upper = np.array([20.0, 0.0])
+    value, gradient = jax.jit(jax.value_and_grad(log_mass))(upper.astype(np.float32))
+    finite = [(reference(upper + dx) - reference(upper - dx)) / 2e-5 for dx in np.eye(2) * 1e-5]
+    assert gradient.dtype == np.float32 and np.isfinite(gradient).all()
+    assert_allclose(value, reference(upper), atol=3e-6)
+    assert_allclose(gradient, finite, atol=1e-5)

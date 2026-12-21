@@ -3484,3 +3484,45 @@ def test_marginal_toggle_reuses_unchanged_preparation(formulae):
     assert after.parameters.uses is before.parameters.uses
     assert "theta_correlation_marginal" not in graph.named_vars
     assert model.build() is not graph and "theta_correlation_marginal" in model.build().named_vars
+
+
+@pytest.mark.parametrize(
+    "sigma", [-1.0, 0.0, np.inf, np.nan, [1.0, 0.0], [1.0, np.inf], [0.6, 1.5]]
+)
+def test_noncentered_normal_rejects_invalid_native_scale(formulae, sigma):
+    from tests.helpers import mixed_inputs
+
+    state = fc.PreparedData.from_inputs(mixed_inputs()[1])
+    spec = fc.Regression(
+        "x",
+        pd.DataFrame({"person": [1, 2], "x": [-1.0, 1.0]}),
+        id="person",
+        coefficient_noncentered=True,
+        priors={"common": pm.Normal.dist(mu=0.3, sigma=sigma)},
+    )
+    if not np.all(np.isfinite(sigma) & (np.asarray(sigma) > 0)):
+        with pytest.raises(ValueError, match="Normal scale must be finite and positive"):
+            prepare_regressions(state, {"theta": spec})
+        return
+
+    z = np.array([0.4, -0.7])
+    for noncentered in (False, True):
+        prepared = prepare_regressions(
+            state, {"theta": replace(spec, coefficient_noncentered=noncentered)}
+        )
+        with pm.Model(coords=prepared.coords) as graph:
+            final = ParameterFactory(prepared).build(["regression_coefficient"])[
+                "regression_coefficient"
+            ]
+        (value,) = graph.value_vars
+        (coefficients,) = graph.replace_rvs_by_values([final])
+        density = graph.logp()
+        evaluate = pytensor.function(
+            [value], [coefficients, density, pt.grad(density, value)], mode="JAX"
+        )
+        expected = 0.3 + np.asarray(sigma) * z
+        actual, logp, gradient = evaluate(z if noncentered else expected)
+        assert_allclose(actual.ravel(), expected.ravel())
+        jacobian = 0 if noncentered else np.log(sigma).sum()
+        assert_allclose(logp + jacobian, stats.norm.logpdf(z).sum())
+        assert_allclose(gradient, -z if noncentered else -z / sigma)

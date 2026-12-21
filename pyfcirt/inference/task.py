@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import NamedTuple
 
 import jax
@@ -102,11 +103,28 @@ class TaskGraph:
     a mapping keyed by the active transformed value names.
     """
 
-    model: object
+    _model: object
     value_names: tuple[str, ...]
     model_output_names: tuple[str, ...]
     logdensity: Callable
     compile_outputs: Callable
+
+    @cached_property
+    def model(self):
+        """Expose a detached inspection clone, keeping the task snapshot private."""
+        from pymc.model.fgraph import clone_model
+
+        return clone_model(self._model)
+
+    def conversion_metadata(self):
+        """Read observations and labelled axes from the same snapshot as initialization."""
+        from pymc.backends.arviz import find_observations
+
+        return (
+            find_observations(self._model),
+            self._model.coords.copy(),
+            dict(self._model.named_vars_to_dims),
+        )
 
     @classmethod
     def from_model(cls, model, *, extra_outputs=None):
@@ -216,7 +234,7 @@ class TaskGraph:
                 raise ValueError("initvals must contain one native initial-value mapping per chain")
             overrides = [dict(values or {}) for values in overrides]
         initialize = make_initial_point_fns_per_chain(
-            model=self.model, overrides=overrides, chains=len(seeds)
+            model=self._model, overrides=overrides, chains=len(seeds)
         )
         positions = []
         for function, seed in zip(initialize, seeds, strict=True):

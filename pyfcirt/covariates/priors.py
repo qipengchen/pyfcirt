@@ -236,6 +236,13 @@ def coefficient_law(
 
     def register(prior, *, term=None, family=None):
         template = require_proper(prior, role=f"Regression {term or 'residual_sd'}")
+        if spec.coefficient_noncentered and term is not None and term != intercept_term:
+            if not isinstance(prior.owner.op, pm.Normal.rv_type):
+                raise NotImplementedError("Noncentered coefficients require a native Normal prior")
+            # The affine graph replaces the native Normal and its scale check.
+            _, sigma = template.arguments
+            if not np.all(np.isfinite(sigma) & (sigma > 0)):
+                raise ValueError(f"Regression {term}: Normal scale must be finite and positive")
         # A non-scalar model override describes only that model's pools.
         scope = family if family is not None and (template.batch or template.event) else None
         key = term, scope, template.key
@@ -275,12 +282,6 @@ def coefficient_law(
             roles[pool, column] = register(
                 prior, term=str(term), family=default.model if model_override else None
             )
-            if (
-                spec.coefficient_noncentered
-                and not is_intercept
-                and not isinstance(prior.owner.op, pm.Normal.rv_type)
-            ):
-                raise NotImplementedError("Noncentered coefficients require a native Normal prior")
     residual_roles, fixed = None, None
     scale = spec.parameter_residual_sd
     if scale is not None and not isinstance(scale, Real):

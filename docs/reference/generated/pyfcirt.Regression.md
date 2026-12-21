@@ -34,7 +34,9 @@ Define a fixed-effect formula and its input table for one parameter target.
 : Divide numeric predictors by their training SDs. Default: `False`.
 
 `coefficient_noncentered` : bool
-: Noncenter regression coefficients. Default: `False`.
+: Noncenter slope coefficients. Each slope prior must be a native Normal
+  with a finite, strictly positive scale in every batch entry. The intercept
+  stays centered. The default is `False`.
 
 `deviation_noncentered` : bool or None
 : Noncenter remaining measurement deviations where supported.

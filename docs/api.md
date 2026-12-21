@@ -49,7 +49,11 @@ Laplace shrinkage and reject pairwise-only options.
 See [DIF group and formula options](reference/dif.md#add-dif-terms).
 
 `Regression.id_columns` exposes the declared identifier columns as a tuple.
+Noncentered coefficient priors require finite, strictly positive Normal scales.
 See the [Regression reference](reference/generated/pyfcirt.Regression.md).
+
+The experimental [GTUM sampler](reference/generated/pyfcirt.sample_gtum.md)
+requires shared statement locations. Use `model.fit()` for location DIF.
 
 ## Check sampling and model fit
 

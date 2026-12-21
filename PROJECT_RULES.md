@@ -94,7 +94,7 @@ results atomically.
   their shared immutable prior contract, and role defaults for ordinary and regression laws.
   It declares parameter meaning, admissible roles, statistical constraints and reporting policy.
 - `pyfcirt/models/priors.py` owns native template validation, subsetting and direct
-  PyMC binding, including access to the native default transform. Prior descriptions
+  PyMC binding, including native value coordinates and default transforms. Prior descriptions
   support equality and display. Data code selects concrete targets and validates
   external final values from the prepared entries.
 - `pyfcirt/models/graph.py` owns canonical final parameter construction, keyed loading,
@@ -199,7 +199,8 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
   unconstrained coordinates and applies them to native graphs at runtime.
 - `pyfcirt/inference/conditional_mode.py` owns regional proposals and native independence-MH.
 - `pyfcirt/inference/task.py` owns continuous native BlackJAX task state, warmup and chains.
-  It prepares a shared rewritten graph and freezes its data for targeted compilation.
+  Its construction-time snapshot supplies the target, outputs, initialization,
+  observations and conversion metadata.
 - `pyfcirt/inference/runner.py` runs those tasks and converts native outputs; publication
   policy remains with the common result owner.
 - `pyfcirt/inference/gtum.py` supplies the specialized experimental GTUM applicability and

@@ -180,3 +180,49 @@ def test_original_executed_stan_binary_and_graded_likelihood_values():
         eta = utility[0] - utility[1] + group["native_person_block_effect"][person]
         stable = gtum_log_probs(eta, thresholds)[row["category"]]
         assert_allclose(production, stable, atol=contract["independent_stable_log_atol"], rtol=0)
+
+
+def test_positive_infinite_target_proposal_is_rejected():
+    proposal = ModeProposal(
+        jnp.array([2.0]), jnp.array([0.01]), jnp.array([0.0]), jnp.array([0.0]), jnp.array([False])
+    )
+
+    def target(x):
+        return jnp.where(x < 0, -0.5 * x**2, jnp.inf)
+
+    update = jax.jit(partial(independence_step, logdensity=target, proposal=proposal))
+    value, info = update(jax.random.key(3), jnp.asarray(-1.0))
+    assert value == -1 and info.invalid_proposal
+    assert not info.is_accepted and not info.crossed_region and info.acceptance_rate == 0
+
+
+def test_invalid_proposal_density_never_changes_state():
+    from types import SimpleNamespace
+
+    old = -jnp.ones(8)
+    proposed = jnp.array([1.0] * 7 + [jnp.inf])
+    proposal = SimpleNamespace(
+        centers=old[:, None],
+        breakpoints=jnp.zeros((8, 1)),
+        invalid_regions=jnp.zeros((8, 2), dtype=bool),
+        sample=lambda key: proposed,
+        logdensity=lambda x: jnp.where(
+            x < 0,
+            jnp.array([0.0, 0, 0, jnp.inf, 0, 0, 0, 0]),
+            jnp.array([-jnp.inf, jnp.nan, jnp.inf, 0, 0, 0, 0, 0]),
+        ),
+    )
+
+    def target(x):
+        return jnp.where(
+            x < 0,
+            jnp.array([0.0, 0, 0, 0, -jnp.inf, 0, 0, 0]),
+            jnp.array([1.0, 1, 1, 1, 1, -jnp.inf, 1, 1]),
+        )
+
+    update = jax.jit(partial(independence_step, logdensity=target, proposal=proposal))
+    value, info = update(jax.random.key(10), old)
+    assert_allclose(value, [-1, -1, -1, -1, -1, -1, 1, -1])
+    assert_allclose(info.is_accepted, [0, 0, 0, 0, 0, 0, 1, 0])
+    assert_allclose(info.acceptance_rate, [0, 0, 0, 0, 0, 0, 1, 0])
+    assert_allclose(info.invalid_proposal, [1, 1, 1, 1, 1, 0, 0, 1])

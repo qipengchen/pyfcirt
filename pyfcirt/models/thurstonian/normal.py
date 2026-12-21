@@ -8,7 +8,7 @@ import numpy as np
 import pytensor.tensor as pt
 from jax import lax, vmap
 from jax.nn import log_sigmoid
-from jax.scipy.special import log_ndtr, ndtri_exp
+from jax.scipy.special import erf, erfcx, log_ndtr, ndtri_exp
 from scipy.stats import qmc
 
 from pyfcirt.models import categorical
@@ -86,25 +86,66 @@ def _link_logcdf(link, message):
     raise ValueError(message)
 
 
-def interval_log_probs(boundaries, *, link="probit"):
-    """Return ordered-interval log probabilities without subtracting rounded CDFs."""
-    boundaries = jnp.asarray(boundaries)
+def _normal_interval(lower, upper, width):
+    """Integrate narrow intervals about their midpoint, including in either tail."""
+    midpoint = lower + width / 2
+    narrow = width * (1 + jnp.abs(midpoint)) < 0.01
+    # Integrate the Gaussian Taylor series through order four relative to the
+    # midpoint density. The next term scales as (width * (1 + |midpoint|))**6 / 322560.
+    w = jnp.where(narrow, width, 1.0)
+    m = jnp.where(narrow, midpoint, 0.0)
+    mw2, w2 = (m * w) ** 2, w**2
+    correction = (mw2 - w2) / 24 + (mw2**2 - 6 * mw2 * w2 + 3 * w2**2) / 1920
+    local = jnp.log(w) - (m**2 + jnp.log(2 * jnp.pi)) / 2 + jnp.log1p(correction)
+
+    # Across zero the two erf terms have opposite signs. In a single tail,
+    # factor the Gaussian exponential out of the survival ratio so its log
+    # uses width * (near + width / 2) even if the shifted endpoints coincide.
+    crossing = (lower < 0) & (upper > 0)
+    central = crossing & ~narrow
+    lo = jnp.where(central, lower, -1.0)
+    hi = jnp.where(central, upper, 1.0)
+    root_two = jnp.sqrt(2.0)
+    center = jnp.log((erf(hi / root_two) - erf(lo / root_two)) / 2)
+    tail = ~crossing & ~narrow
+    near = jnp.where(tail, jnp.where(lower >= 0, lower, -upper), 0.0)
+    step = jnp.where(tail, width, 1.0)
+    scaled = jnp.log(erfcx(near / root_two))
+    ratio = jnp.log(erfcx((near + step) / root_two)) - scaled - step * (near + step / 2)
+    outside = scaled - jnp.log(2.0) - near**2 / 2 + jnp.log(-jnp.expm1(ratio))
+    return jnp.where(narrow, local, jnp.where(crossing, center, outside))
+
+
+def interval_log_probs(thresholds, *, link="probit", contrast=0.0, multiplier=1.0):
+    """Transform raw thresholds and their widths independently of the common shift."""
+    thresholds = jnp.asarray(thresholds)
+    factor = jnp.asarray(multiplier)[..., None]
+    boundaries = (thresholds - jnp.asarray(contrast)[..., None]) * factor
     logcdf = _link_logcdf(link, "Interval link must be 'probit' or 'logit'")
     first = logcdf(boundaries[..., :1])
+    last = logcdf(-boundaries[..., -1:])
+    if boundaries.shape[-1] == 1:
+        return jnp.concatenate((first, last), axis=-1)
+    width = jnp.diff(thresholds.astype(boundaries.dtype), axis=-1) * factor
     lower, upper = boundaries[..., :-1], boundaries[..., 1:]
-    # Reflect right-tail intervals before evaluating either CDF branch.
-    left = jnp.where(upper <= 0, lower, -upper)
-    right = jnp.where(upper <= 0, upper, -lower)
-    log_right = logcdf(right)
-    middle = log_right + jnp.log(-jnp.expm1(logcdf(left) - log_right))
-    return jnp.concatenate((first, middle, logcdf(-boundaries[..., -1:])), axis=-1)
+    if link == "logit":
+        middle = log_sigmoid(upper) + log_sigmoid(-lower) + jnp.log(-jnp.expm1(-width))
+    else:
+        middle = _normal_interval(lower, upper, width)
+    return jnp.concatenate((first, middle, last), axis=-1)
 
 
 def beta_shapes(eta, precision, *, link):
     """Compute complementary Beta shapes, exposing underflow rather than clipping it."""
-    eta, precision = jnp.asarray(eta), jnp.asarray(precision)
+    dtype = jnp.result_type(eta, precision, 0.0)
+    eta, precision = jnp.asarray(eta, dtype), jnp.asarray(precision, dtype)
     logcdf = _link_logcdf(link, "Beta comparison link must be 'probit' or unscaled 'logit'")
-    return precision * jnp.exp(logcdf(eta)), precision * jnp.exp(logcdf(-eta))
+    # Only subtract the smaller shape from precision. This also preserves the
+    # opposite derivative when the large tail's CDF has rounded to one.
+    log_tail = logcdf(-jnp.abs(eta))
+    small = jnp.sign(precision) * jnp.exp(jnp.log(jnp.abs(precision)) + log_tail)
+    large = precision - small
+    return jnp.where(eta < 0, small, large), jnp.where(eta < 0, large, small)
 
 
 def _beta_parameters(contrast, intercept, precision, direction, *, link):
@@ -145,6 +186,15 @@ def _sobol_nodes(dimension, n_points, seed):
     return nodes
 
 
+def _open_nodes(nodes, dtype):
+    """Round interior Sobol nodes inward when conversion hits a unit endpoint."""
+    nodes = jnp.asarray(nodes, dtype=dtype)
+    # Positive points of this 30-bit rule are at least 2**-30, exact in
+    # either precision. Only the upper endpoint can be reached by rounding.
+    one = jnp.asarray(1, dtype=dtype)
+    return jnp.where(nodes == one, jnp.nextafter(one, 0.0), nodes)
+
+
 def region_logcdf(upper, mean, covariance, *, nodes, chunk_size=128):
     """Approximate P(X <= upper) by chunked Genz conditional integration.
 
@@ -156,7 +206,7 @@ def region_logcdf(upper, mean, covariance, *, nodes, chunk_size=128):
     upper, mean, covariance = jnp.asarray(upper), jnp.asarray(mean), jnp.asarray(covariance)
     dtype = jnp.result_type(upper, mean, covariance, 0.0)
     upper, mean, covariance = upper.astype(dtype), mean.astype(dtype), covariance.astype(dtype)
-    nodes = jnp.asarray(nodes, dtype=dtype)
+    nodes = _open_nodes(nodes, dtype)
     dimension = mean.shape[-1]
     if covariance.shape[-2:] != (dimension, dimension) or upper.shape[-1] != dimension:
         raise ValueError("upper, mean and covariance must have aligned Gaussian dimensions")

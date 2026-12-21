@@ -74,7 +74,11 @@ def sample_task(
     draws, tune, chains, max_treedepth = map(int, (draws, tune, chains, max_treedepth))
     target_accept, initial_step_size = float(target_accept), float(initial_step_size)
     seeds = np.random.SeedSequence(random_seed)
-    key = jax.random.wrap_key_data(jnp.asarray(seeds.generate_state(2, dtype=np.uint32)))
+    # SeedSequence mixes every word of the input entropy. Generate the word
+    # count required by the configured PRNG, preserving the default key stream.
+    shape = jax.random.key_data(jax.random.key(0)).shape
+    words = seeds.generate_state(np.prod(shape), dtype=np.uint32).reshape(shape)
+    key = jax.random.wrap_key_data(jnp.asarray(words))
     warm_key, draw_key = jax.random.split(key)
     start = perf_counter()
     chain_seeds = [int(seed.generate_state(1, dtype=np.uint32)[0]) for seed in seeds.spawn(chains)]
@@ -161,7 +165,6 @@ def sample_task(
 def _native_result(graph, positions, nuts, selected, *, extra_statistics):
     """Convert retained positions and sampler diagnostics with native PyMC and ArviZ."""
     from arviz_base import from_dict
-    from pymc.backends.arviz import find_observations
     from pymc.sampling.jax import _postprocess_samples
 
     evaluate = graph.compile_outputs(selected, include_logdensity=True)
@@ -188,19 +191,18 @@ def _native_result(graph, positions, nuts, selected, *, extra_statistics):
     statistics.update(extra_statistics)
     # Native tuples can contain e.g. integer 1 and string "1". A native Index
     # preserves those identities where NumPy's default tuple conversion does not.
-    coords = {
-        name: pd.Index(labels) for name, labels in graph.model.coords.items() if labels is not None
-    }
+    observations, labels, dims = graph.conversion_metadata()
+    coords = {name: pd.Index(values) for name, values in labels.items() if values is not None}
     result = from_dict(
         data=dict(
             posterior={
                 name: np.asarray(value) for name, value in zip(selected, values[1:], strict=True)
             },
             sample_stats={name: np.asarray(value) for name, value in statistics.items()},
-            observed_data=find_observations(graph.model),
+            observed_data=observations,
         ),
         coords=coords,
-        dims=dict(graph.model.named_vars_to_dims),
+        dims=dims,
         sample_dims=["chain", "draw"],
     )
     result["sample_stats"].attrs["energy_scope"] = "NUTS substep only; not full-chain BFMI"
