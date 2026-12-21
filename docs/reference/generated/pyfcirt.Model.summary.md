@@ -15,7 +15,10 @@ Describe a prepared model and its priors and fixed values.
 
 str
 : Declared models, observation counts, trait population, priors and fixed
-  references. Use `coef()` for posterior estimates.
+  references. In point scoring, ordinary regressions for fixed measurement
+  baselines are omitted. Respondent DIF terms still apply fixed coefficients
+  to the new predictor rows, so their formulas and reference levels remain visible.
+  Use `coef()` for posterior estimates.
 
 ## Examples
 

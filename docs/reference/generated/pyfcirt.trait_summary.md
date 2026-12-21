@@ -33,12 +33,14 @@ Summarize the population's trait means, SDs and correlations.
 ## Returns
 
 xarray.Dataset
-: `population_mean` and `population_sd` have `trait` and `summary`
+: `trait_mean` and `trait_sd` have `trait` and `summary`
   dimensions. `trait_correlation` adds `trait_aux`. With groups selected,
   `population_group` labels the groups. Fixed moments have missing uncertainty.
 
 ## Notes
 
+A constant predictor adds no variation to predicted means when all selected people
+share its coefficient.
 With predictors, marginal correlations incorporate differences in predicted means across the reference people as well as the conditional residual variation.
 
 ## Examples

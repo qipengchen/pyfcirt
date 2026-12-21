@@ -18,7 +18,7 @@ def plot_response_distribution(summary: pd.DataFrame, *, statistic="proportion",
     """Plot reusable response labels; return Seaborn's native FacetGrid."""
     import seaborn as sns
 
-    from pyfcirt.analysis.summary import response_counts
+    from pyfcirt.analysis.observed import response_counts
 
     if "n_valid" not in summary:
         summary = response_counts(summary, groupby=kwargs.get("hue"))

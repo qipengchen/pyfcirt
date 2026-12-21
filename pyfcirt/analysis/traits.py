@@ -4,18 +4,22 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
+import jax
+import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
 from pyfcirt.analysis.inputs import resolve_runtime, summary_source
-from pyfcirt.analysis.samples import fixed_entries, select_sample_axes
-from pyfcirt.analysis.summary import summary_options
+from pyfcirt.analysis.samples import SAMPLE_AXES, SampleSource, fixed_entries
+from pyfcirt.analysis.summary import SummarySpec
+from pyfcirt.covariates.model import indexed_mean
+from pyfcirt.models.population import PopulationFactory
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
 
 
-def _fixed_moments(prepared, nodes, selected, regression):
+def _fixed_moments(prepared, nodes, selected):
     """Propagate known constraints, including cancellation of common person means."""
     groups = prepared.cohort.person_group[selected]
     present = np.unique(groups)
@@ -25,12 +29,11 @@ def _fixed_moments(prepared, nodes, selected, regression):
     person_mean = means[groups].copy()
     mean_fixed = mean_known[present].all(axis=0)
     centered_fixed = mean_fixed.copy() if len(present) > 1 else np.ones(trait_count, dtype=bool)
-    if regression is not None:
-        matrix, rows, pools, positions = regression
-        matrix, rows, pools = matrix, rows[selected], pools[selected]
+    if (plan := prepared.parameters.theta_regression) is not None:
+        (binding,) = plan.targets
+        matrix = plan.design.X.values
+        rows, pools = binding.row_index[selected], binding.pool_index[selected]
         coefficients, coefficient_known = nodes["regression_coefficient"]
-        coefficients = coefficients.ravel()[positions]
-        coefficient_known = coefficient_known.ravel()[positions]
         for trait in range(trait_count):
             x = matrix[rows[:, trait]]
             indices = pools[:, trait]
@@ -40,11 +43,12 @@ def _fixed_moments(prepared, nodes, selected, regression):
                 if not unknown.any():
                     continue
                 weights = x * (indices == pool)[:, None]
-                average = weights.mean(axis=0)
-                mean_fixed[trait] &= not np.any(average[unknown] != 0)
-                centered_fixed[trait] &= not np.any((weights - average)[:, unknown] != 0)
-    centered = person_mean - person_mean.mean(axis=0)
-    zero = centered_fixed & np.all(centered == 0, axis=0)
+                unknown_weights = weights[:, unknown]
+                mean_fixed[trait] &= np.all(weights.mean(axis=0)[unknown] == 0)
+                # A mean can round away from identical rows. Even one ULP of real
+                # variation must still count as a stochastic contribution.
+                centered_fixed[trait] &= np.all(unknown_weights == unknown_weights[0])
+    zero = centered_fixed & np.all(person_mean == person_mean[0], axis=0)
     residual_fixed = (
         covariance_known[present].all(axis=0) if covariance.ndim == 3 else covariance_known.copy()
     )
@@ -56,6 +60,176 @@ def _fixed_moments(prepared, nodes, selected, regression):
     correlation_fixed = total_fixed & sd_fixed[:, None] & sd_fixed[None, :]
     np.fill_diagonal(correlation_fixed, True)
     return mean_fixed, sd_fixed, correlation_fixed
+
+
+_MOMENT_DIMS = {
+    "trait_mean": ("trait",),
+    "trait_sd": ("trait",),
+    "trait_correlation": ("trait", "trait_aux"),
+}
+
+
+def _population_nodes(source: SampleSource):
+    """Restrict coefficient rows to the population plan and resolve fixed templates."""
+    parameters = source.prepared.parameters
+    nodes = {}
+    for name in ("population_mean", "covariance", "regression_coefficient"):
+        if name == "regression_coefficient" and parameters.theta_regression is None:
+            continue
+        value, known = fixed_entries(parameters.layouts[name], source.fixed)
+        if name == "regression_coefficient":
+            entries = parameters.theta_regression.coefficient_entries
+            value, known = value.ravel()[entries], known.ravel()[entries]
+        # Unknown reference values are zero only for evaluating invariant outputs.
+        nodes[name] = np.where(known, value, 0), known
+    return nodes
+
+
+def _select_moments(prepared, nodes, spec: SummarySpec, grouped):
+    """Label output positions and their analytical fixed masks before expanding draws."""
+    indices = (
+        [
+            np.flatnonzero(prepared.cohort.person_group == index)
+            for index in range(len(prepared.coords["population_group"]))
+        ]
+        if grouped
+        else [np.arange(len(prepared.coords["person"]))]
+    )
+    for index, selected in enumerate(indices):
+        if not len(selected):
+            raise ValueError(
+                f"Population group {prepared.coords['population_group'][index]!r} has no people"
+            )
+    known = [_fixed_moments(prepared, nodes, selected) for selected in indices]
+    group_dims = ("population_group",) if grouped else ()
+    coordinates = {dim: prepared.coords[dim] for dim in (*group_dims, "trait", "trait_aux")}
+    variables = {}
+    for index, (name, dims) in enumerate(_MOMENT_DIMS.items()):
+        axes = (*group_dims, *dims)
+        fixed = np.stack([flags[index] for flags in known]) if grouped else known[0][index]
+        variables[name] = xr.DataArray(
+            np.arange(fixed.size).reshape(fixed.shape),
+            dims=axes,
+            coords={f"{name}_fixed": (axes, fixed)},
+        )
+    selectors = spec.select_variables(xr.Dataset(variables, coords=coordinates)).sel(spec.coords)
+    return indices, selectors
+
+
+def _evaluate_moments(source: SampleSource, nodes, indices, selectors):
+    """Evaluate invariant entries once and retain only requested stochastic draws."""
+    prepared, posterior = source.prepared, source.posterior
+    layouts = prepared.parameters.layouts
+    plan = prepared.parameters.theta_regression
+    fixed_positions, free_positions = {}, {}
+    for name, selector in selectors.data_vars.items():
+        positions = selector.values.ravel()
+        mask = selector[f"{name}_fixed"].values.ravel()
+        if mask.any():
+            fixed_positions[name] = positions[mask]
+        if not mask.all():
+            free_positions[name] = positions[~mask]
+    stochastic = [
+        key
+        for key in nodes
+        if free_positions
+        and not nodes[key][1].all()
+        and (key != "covariance" or free_positions.keys() != {"trait_mean"})
+    ]
+    if stochastic and source.inference_method != "mcmc":
+        raise NotImplementedError("Trait summaries require MCMC posterior samples")
+    for key in stochastic:
+        if key not in posterior:
+            raise ValueError(f"Missing required final posterior node: {key}")
+    group_index = jnp.asarray(prepared.cohort.person_group)
+    if plan is not None:
+        (binding,) = plan.targets
+        matrix = plan.design.X.values
+
+    def moments(positions, *values):
+        final = dict(zip(nodes, values, strict=True))
+        regression_mean = None
+        if plan is not None:
+            regression_mean = indexed_mean(
+                matrix, final["regression_coefficient"], binding.row_index, binding.pool_index
+            )
+        person_mean, person_covariance = PopulationFactory.moments(
+            group_index,
+            final["population_mean"],
+            final["covariance"],
+            regression_mean=regression_mean,
+        )
+        group_moments = [
+            PopulationFactory.marginal_moments(person_mean[selected], person_covariance[selected])
+            for selected in indices
+        ]
+        grouped = dict(zip(_MOMENT_DIMS, zip(*group_moments, strict=True), strict=True))
+        return tuple(jnp.stack(grouped[name]).ravel()[index] for name, index in positions.items())
+
+    fixed_values = {}
+    if fixed_positions:
+        with jax.enable_x64():
+            known = jax.jit(lambda *values: moments(fixed_positions, *values))(
+                *(nodes[key][0] for key in nodes)
+            )
+        fixed_values = dict(zip(fixed_positions, known, strict=True))
+    if not free_positions:
+        return fixed_values, xr.Dataset()
+    chain_count, draw_count = (posterior.sizes[axis] for axis in SAMPLE_AXES)
+    output = {
+        name: np.empty((chain_count, draw_count, len(positions)))
+        for name, positions in free_positions.items()
+    }
+    transform = jax.jit(jax.vmap(lambda *values: moments(free_positions, *values)))
+    # Keep person-by-trait/matrix intermediates bounded; retain only selected free draws.
+    predictor_count = 0 if plan is None else matrix.shape[1]
+    trait_count = len(prepared.coords["trait"])
+    cells_per_draw = len(prepared.coords["person"]) * trait_count * (trait_count + predictor_count)
+    batch_size = max(1, min(32, 262144 // cells_per_draw))
+    for chain in range(chain_count):
+        for start in range(0, draw_count, batch_size):
+            stop = min(start + batch_size, draw_count)
+            inputs = []
+            for key, (value, mask) in nodes.items():
+                if key in stochastic:
+                    draws = posterior[key].isel(chain=chain, draw=slice(start, stop))
+                    if key == "regression_coefficient":
+                        (axis,) = layouts[key].dims
+                        draws = draws.isel({axis: plan.coefficient_entries.ravel()})
+                    batch = draws.transpose("draw", *layouts[key].dims).values
+                    inputs.append(np.where(mask, value, batch.reshape(stop - start, *value.shape)))
+                else:
+                    inputs.append(np.broadcast_to(value, (stop - start, *value.shape)))
+            with jax.enable_x64():
+                transformed = transform(*inputs)
+            for name, values in zip(output, transformed, strict=True):
+                output[name][chain, start:stop] = np.asarray(values)
+    return fixed_values, xr.Dataset(
+        {name: ((*SAMPLE_AXES, f"{name}_entry"), draws) for name, draws in output.items()},
+        coords={dim: posterior[dim] for dim in SAMPLE_AXES},
+    )
+
+
+def _summarize_moments(spec: SummarySpec, selectors, fixed_values, draws):
+    columns = spec.columns(fixed=bool(fixed_values))
+    if draws:
+        native = spec.summarize(draws).reindex(summary=columns)
+    result = {}
+    for name, selector in selectors.data_vars.items():
+        mask = selector[f"{name}_fixed"].values.ravel()
+        table = np.full((selector.size, len(columns)), np.nan)
+        if name in draws:
+            table[~mask] = native[name].transpose(f"{name}_entry", "summary").values
+        if name in fixed_values:
+            table[mask, columns.index("mean")] = fixed_values[name]
+        result[name] = xr.DataArray(
+            table.reshape((*selector.shape, len(columns))),
+            dims=(*selector.dims, "summary"),
+            coords={**{dim: selector[dim].variable for dim in selector.dims}, "summary": columns},
+        )
+    return xr.Dataset(
+        result, attrs=dict(target="marginal_population", reference_distribution="current_persons")
+    )
 
 
 def trait_summary(
@@ -82,216 +256,23 @@ def trait_summary(
         **summary_kwargs: ArviZ options such as variable and coordinate selection.
 
     Returns:
-        A labelled dataset of trait means, standard deviations, and correlations.
+        A labelled dataset with trait_mean, trait_sd and trait_correlation.
 
     Raises:
         TypeError: If data is not a Model, by_group is not boolean, or options have invalid types.
         ValueError: If a requested population is empty or samples or summary settings are invalid.
     """
-    import jax
-    import jax.numpy as jnp
-    from arviz_base import extract
-    from arviz_stats import summary
-
-    from pyfcirt.covariates.model import indexed_mean
-    from pyfcirt.models.population import PopulationFactory
-
     if type(by_group) is not bool:
         raise TypeError("by_group must be a bool")
     source = summary_source(data, resolve_runtime(data), idata)
     prepared = source.prepared
     if not len(prepared.coords["person"]):
         raise ValueError("Marginal moments require at least one current person")
-    options, statistics = summary_options(
-        summary_kwargs, fmt="xarray", ci_prob=ci_prob, ci_kind=ci_kind
+    source, spec = SummarySpec.prepare(
+        source, dict(summary_kwargs, ci_prob=ci_prob, ci_kind=ci_kind), fmt="xarray"
     )
-    selection = {key: options.pop(key, None) for key in ("var_names", "filter_vars", "coords")}
+    nodes = _population_nodes(source)
     grouped = by_group and bool(prepared.design.population.groups)
-    indices = (
-        [
-            np.flatnonzero(prepared.cohort.person_group == index)
-            for index in range(len(prepared.coords["population_group"]))
-        ]
-        if grouped
-        else [np.arange(len(prepared.coords["person"]))]
-    )
-    for index, selected in enumerate(indices):
-        if not len(selected):
-            raise ValueError(
-                f"Population group {prepared.coords['population_group'][index]!r} has no people"
-            )
-    layouts = prepared.parameters.layouts
-    required = ["population_mean", "covariance"]
-    regression = None
-    coefficient_entries = None
-    if (plan := prepared.parameters.theta_regression) is not None:
-        (binding,) = plan.targets
-        # Other regressions can share the kind without affecting population moments.
-        positions = plan.coefficient_entries
-        coefficient_entries, local_positions = np.unique(positions, return_inverse=True)
-        regression = (
-            plan.design.X.values,
-            binding.row_index,
-            binding.pool_index,
-            local_positions.reshape(positions.shape),
-        )
-        required.append("regression_coefficient")
-    nodes = {key: fixed_entries(layouts[key], source.fixed) for key in required}
-    if coefficient_entries is not None:
-        nodes["regression_coefficient"] = tuple(
-            value.ravel()[coefficient_entries] for value in nodes["regression_coefficient"]
-        )
-    # Unknown reference values are zero only for evaluating invariant outputs.
-    nodes = {key: (np.where(known, value, 0), known) for key, (value, known) in nodes.items()}
-    posterior, coords = select_sample_axes(source.posterior, selection["coords"])
-    trait_count = len(prepared.coords["trait"])
-    shapes = ((trait_count,), (trait_count,), (trait_count, trait_count))
-    names = ("trait_mean", "trait_sd", "trait_correlation")
-    dims = (("trait",), ("trait",), ("trait", "trait_aux"))
-    coordinates = {"trait": prepared.coords["trait"], "trait_aux": prepared.coords["trait_aux"]}
-    if grouped:
-        coordinates["population_group"] = prepared.coords["population_group"]
-    axes = [(("population_group",) if grouped else ()) + dimensions for dimensions in dims]
-    shapes = [((len(indices),) if grouped else ()) + shape for shape in shapes]
-    # Select integer output positions first, without chain/draw-sized placeholders.
-    selectors = extract(
-        xr.Dataset(
-            {
-                name: (dimensions, np.arange(int(np.prod(shape))).reshape(shape))
-                for name, shape, dimensions in zip(names, shapes, axes, strict=True)
-            },
-            coords=coordinates,
-        ),
-        var_names=selection["var_names"],
-        filter_vars=selection["filter_vars"],
-        combined=False,
-        keep_dataset=True,
-        sample_dims=[],
-    ).sel(coords)
-    output_positions = {name: value.values.ravel() for name, value in selectors.data_vars.items()}
-    moment_index = {name: index for index, name in enumerate(names)}
-    known = [_fixed_moments(prepared, nodes, selected, regression) for selected in indices]
-    fixed_masks = {
-        name: np.stack([flags[moment_index[name]] for flags in known]).ravel()[positions]
-        for name, positions in output_positions.items()
-    }
-    fixed_positions, free_positions = {}, {}
-    for name, mask in fixed_masks.items():
-        positions = output_positions[name]
-        if mask.any():
-            fixed_positions[name] = positions[mask]
-        if not mask.all():
-            free_positions[name] = positions[~mask]
-    stochastic = [
-        key
-        for key in required
-        if free_positions
-        and not nodes[key][1].all()
-        and (key != "covariance" or free_positions.keys() != {"trait_mean"})
-    ]
-    if stochastic and source.inference_method != "mcmc":
-        raise NotImplementedError("Trait summaries require MCMC posterior samples")
-    for key in stochastic:
-        if key not in posterior:
-            raise ValueError(f"Missing required final posterior node: {key}")
-    group_index = jnp.asarray(prepared.cohort.person_group)
-
-    def moments(positions, *values):
-        final = dict(zip(required, values, strict=True))
-        regression_mean = None
-        if regression is not None:
-            matrix, rows, pools, entries = regression
-            coefficients = final["regression_coefficient"].ravel()[entries]
-            regression_mean = indexed_mean(matrix, coefficients, rows, pools)
-        person_mean, person_covariance = PopulationFactory.moments(
-            group_index,
-            final["population_mean"],
-            final["covariance"],
-            regression_mean=regression_mean,
-        )
-        group_moments = [
-            PopulationFactory.marginal_moments(person_mean[selected], person_covariance[selected])
-            for selected in indices
-        ]
-        return tuple(
-            jnp.stack([entry[moment_index[name]] for entry in group_moments]).ravel()[index]
-            for name, index in positions.items()
-        )
-
-    fixed_values = {}
-    if fixed_positions:
-        with jax.enable_x64():
-            known = jax.jit(lambda *values: moments(fixed_positions, *values))(
-                *(nodes[key][0] for key in required)
-            )
-        fixed_values = dict(zip(fixed_positions, known, strict=True))
-    chain_count = posterior.sizes["chain"] if free_positions else 0
-    draw_count = posterior.sizes["draw"] if free_positions else 0
-    output = {
-        name: np.empty((chain_count, draw_count, len(positions)))
-        for name, positions in free_positions.items()
-    }
-    if free_positions:
-        transform = jax.jit(jax.vmap(lambda *values: moments(free_positions, *values)))
-    # Keep person-by-trait/matrix intermediates bounded; retain only selected free draws.
-    predictor_count = 0 if regression is None else regression[0].shape[1]
-    cells_per_draw = len(prepared.coords["person"]) * trait_count * (trait_count + predictor_count)
-    batch_size = max(1, min(32, 262144 // cells_per_draw))
-    coefficient_index = (
-        {layouts["regression_coefficient"].dims[0]: coefficient_entries}
-        if coefficient_entries is not None
-        else {}
-    )
-    for chain in range(chain_count):
-        for start in range(0, draw_count, batch_size):
-            stop = min(start + batch_size, draw_count)
-            inputs = []
-            for key in required:
-                value, mask = nodes[key]
-                if key in stochastic:
-                    indexers = coefficient_index if key == "regression_coefficient" else {}
-                    draws = (
-                        posterior[key]
-                        .isel(chain=chain, draw=slice(start, stop), **indexers)
-                        .transpose("draw", *layouts[key].dims)
-                        .values
-                    )
-                    inputs.append(np.where(mask, value, draws))
-                else:
-                    inputs.append(np.broadcast_to(value, (stop - start, *value.shape)))
-            with jax.enable_x64():
-                transformed = transform(*inputs)
-            for name, values in zip(output, transformed, strict=True):
-                output[name][chain, start:stop] = np.asarray(values)
-    columns = statistics
-    if "mean" not in columns and fixed_values:
-        columns = ["mean", *columns]
-    if output:
-        native = summary(
-            xr.Dataset(
-                {
-                    name: (("chain", "draw", f"{name}_entry"), draws)
-                    for name, draws in output.items()
-                },
-                coords={dim: posterior[dim] for dim in ("chain", "draw")},
-            ),
-            fmt="xarray",
-            sample_dims=["chain", "draw"],
-            **options,
-        ).reindex(summary=columns)
-    result = {}
-    for name, selector in selectors.data_vars.items():
-        mask = fixed_masks[name]
-        table = np.full((selector.size, len(columns)), np.nan)
-        if name in output:
-            table[~mask] = native[name].transpose(f"{name}_entry", "summary").values
-        if name in fixed_values:
-            table[mask, columns.index("mean")] = fixed_values[name]
-        result[name] = xr.DataArray(
-            table.reshape((*selector.shape, len(columns))),
-            dims=(*selector.dims, "summary"),
-            coords={**{dim: selector[dim] for dim in selector.dims}, "summary": columns},
-        )
-    return xr.Dataset(
-        result, attrs=dict(target="marginal_population", reference_distribution="current_persons")
-    )
+    indices, selectors = _select_moments(prepared, nodes, spec, grouped)
+    fixed, draws = _evaluate_moments(source, nodes, indices, selectors)
+    return _summarize_moments(spec, selectors, fixed, draws)

@@ -8,9 +8,11 @@ from pyfcirt.config import set_platform
 # isort: split
 
 from pyfcirt.analysis.checks import chi_ppp, residuals
+from pyfcirt.analysis.coefficients import coef
 from pyfcirt.analysis.comparison import dic, waic
 from pyfcirt.analysis.information import information
 from pyfcirt.analysis.inputs import parameter_point
+from pyfcirt.analysis.observed import data_coverage, response_counts, response_data
 from pyfcirt.analysis.prediction import (
     log_likelihood,
     posterior_predictive,
@@ -22,7 +24,6 @@ from pyfcirt.analysis.reliability import (
     information_reliability,
     reliability,
 )
-from pyfcirt.analysis.summary import coef, data_coverage, response_counts, response_data
 from pyfcirt.analysis.traits import trait_summary
 from pyfcirt.covariates.specification import Regression, RegressionOptions
 from pyfcirt.data import (

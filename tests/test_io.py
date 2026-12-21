@@ -407,7 +407,7 @@ def test_attachment_locks_declarations_and_does_not_import_saved_configuration()
         model.set_priors({"fc.loading_magnitude": object()})
 
 
-def test_explicit_summary_samples_are_read_only():
+def test_explicit_summary_inputs_are_read_only():
     model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     idata = samples(model)
     result = fc.coef(model, idata=idata, kind="stats")

@@ -25,7 +25,9 @@ xarray.Dataset
 
 ## Notes
 
-These are unstandardized residuals.
+These are unstandardized residuals. Cached probabilities must be finite and
+within [0, 1]. Both Beta shapes must be finite and positive. Invalid cached
+values are recomputed from the posterior before calculating residuals.
 
 ## Examples
 

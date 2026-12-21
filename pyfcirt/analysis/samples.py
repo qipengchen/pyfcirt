@@ -27,6 +27,18 @@ class SampleSource:
     fixed: xr.Dataset | None
     inference_method: str | None
 
+    def entry_draws(self, kind: str, entries: np.ndarray) -> np.ndarray:
+        """Read selected final entries as (state, *entries.shape), broadcasting constants."""
+        layout = self.prepared.parameters.layouts[kind]
+        source, _, dimensions = next(final_parameter_sources(self, {kind: layout}))
+        values = source[kind].transpose(*dimensions, *layout.dims)
+        flat = values.stack(parameter_entry=layout.dims, create_index=False)
+        selected = flat.isel(parameter_entry=compact_indexer(entries.ravel())).values
+        states = self.posterior.sizes["chain"] * self.posterior.sizes["draw"]
+        if not dimensions:
+            return np.broadcast_to(selected.reshape(entries.shape), (states, *entries.shape))
+        return selected.reshape(states, *entries.shape)
+
 
 def posterior_samples(idata, *, mcmc=False):
     """Read the posterior with its original, unique chain and draw labels."""
@@ -48,7 +60,7 @@ def select_sample_axes(posterior: xr.Dataset, coords) -> tuple[xr.Dataset, dict]
     selection = {axis: remaining.pop(axis) for axis in SAMPLE_AXES if axis in remaining}
     if not selection:
         return posterior, remaining
-    if not set(SAMPLE_AXES) <= posterior.coords.keys():
+    if not has_labelled_axes(posterior, SAMPLE_AXES):
         raise ValueError("Sample selection requires a labelled posterior")
     selected = posterior.sel(selection)
     # Scalar selection retains a coordinate. Restore only the axes it dropped.
@@ -79,13 +91,42 @@ def source_coords(values):
     return {name: values[name] for name in SOURCE_COORDS if name in values.coords}
 
 
+def _same_sample_labels(values, posterior):
+    return all(values.indexes[axis].equals(posterior.indexes[axis]) for axis in SAMPLE_AXES)
+
+
+def prediction_positions(posterior, replicas):
+    """Match full or paired predictive draws against the validated posterior axes."""
+    if not has_labelled_axes(replicas, SAMPLE_AXES):
+        raise ValueError("Prediction sample labels must be explicit and unique")
+    sources = source_coords(replicas)
+    positions = None
+    if sources:
+        if len(sources) != len(SOURCE_COORDS) or replicas.sizes["chain"] != 1:
+            raise ValueError(
+                "Selected predictions require paired source_chain/source_draw coordinates"
+            )
+        if any(value.dims != ("draw",) for value in sources.values()):
+            raise ValueError("Predictive source labels must use the draw dimension")
+        chain = posterior.indexes["chain"].get_indexer(replicas.source_chain.values)
+        draw = posterior.indexes["draw"].get_indexer(replicas.source_draw.values)
+        if ((chain < 0) | (draw < 0)).any():
+            raise ValueError("Prediction source labels do not match the posterior")
+        positions = chain * posterior.sizes["draw"] + draw
+        if np.unique(positions).size != positions.size:
+            raise ValueError("Predictions repeat a source posterior state")
+    elif not _same_sample_labels(replicas, posterior):
+        raise ValueError("Prediction sample labels do not match the posterior")
+    return positions
+
+
 def matches_cached_samples(values, posterior, run, cached_run):
     """Check full sample labels and provenance before reusing an output."""
     return (
         run is not None
         and run == cached_run
         and has_labelled_axes(values, SAMPLE_AXES)
-        and all(values.indexes[axis].equals(posterior.indexes[axis]) for axis in SAMPLE_AXES)
+        and _same_sample_labels(values, posterior)
     )
 
 

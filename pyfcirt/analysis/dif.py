@@ -16,7 +16,7 @@ from arviz_stats import eti
 
 from pyfcirt.analysis.inputs import resolve_runtime, sample_source
 from pyfcirt.analysis.labels import measurement_entry_labels
-from pyfcirt.analysis.samples import SampleSource, final_parameter_sources
+from pyfcirt.analysis.samples import SampleSource
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design
 from pyfcirt.covariates.model import effective_coefficients, offset_parameter
@@ -128,49 +128,22 @@ def _profiles(plans, at, contrasts):
     return pairs, encode
 
 
-def _draw_reader(samples: SampleSource):
-    posterior = samples.posterior
-    sample_shape = (posterior.sizes["chain"], posterior.sizes["draw"])
-    cache = {}
-
-    def read(kind, entries):
-        if kind not in cache:
-            layout = samples.prepared.parameters.layouts[kind]
-            source, _, dimensions = next(final_parameter_sources(samples, {kind: layout}))
-            cache[kind] = (
-                source[kind]
-                .transpose(*dimensions, *layout.dims)
-                .stack(parameter_entry=layout.dims, create_index=False)
-            )
-        values = cache[kind]
-        flattened = entries.ravel()
-        shape = (int(np.prod(sample_shape)), *entries.shape)
-        selected = values.isel(parameter_entry=flattened).values
-        if selected.ndim == 1:
-            return np.broadcast_to(selected.reshape(entries.shape), shape)
-        return selected.reshape(shape)
-
-    return read
-
-
-def _coefficients(plan, read):
-    draws = read("regression_coefficient", plan.coefficient_entries)
+def _coefficients(plan, source: SampleSource):
+    draws = source.entry_draws("regression_coefficient", plan.coefficient_entries)
     scale = plan.residual_sd_block
-    scale_draws = None if scale is None else read(scale.kind, scale.entry_index)
+    scale_draws = None if scale is None else source.entry_draws(scale.kind, scale.entry_index)
     return effective_coefficients(plan, draws, scale_draws, tensor=np)
 
 
-def _entry_labels(prepared, kind, positions):
+def _entry_labels(prepared, membership, kind, positions):
     design = prepared.design
     entries = prepared.parameters.layouts[kind].entry_data
     axis = next(iter(entries.dims))
     selected = entries.isel({axis: positions})
-    units = prepared.parameter_unit_table().loc[kind].groupby(level="entry_index").unit_index
-    membership = units.agg(lambda unit: tuple(design.unit_ids[unit.unique()]))
     labels = pd.DataFrame(measurement_entry_labels(design, selected))
     return labels.assign(
         parameter_id=selected[axis].values,
-        units=[membership.get(entry, ()) for entry in positions],
+        units=[membership.get((kind, entry), ()) for entry in positions],
         position=labels.position.where(labels.position > 0),
     )
 
@@ -274,6 +247,20 @@ def _bf_prior_reader(runtime, *, fixed, draws, random_seed):
     return read
 
 
+def _result_columns(plans, tested):
+    """Choose one evidence schema for all rows, including empty and filtered results."""
+    if tested is None:
+        return _DIF_RESULT_COLUMNS
+    spike = any(
+        isinstance(prior.owner.op, SpikeAndSlabRV)
+        for plan in plans
+        if plan.name in tested
+        for prior in plan.priors.values()
+    )
+    indicators = ("bf_status", "inclusion_probability") if spike else ()
+    return (*_DIF_RESULT_COLUMNS, "BF10", "BF01", *indicators, "bf_scale")
+
+
 def summarize_dif(
     model: Model,
     *,
@@ -326,8 +313,15 @@ def summarize_dif(
         prior_reader = _bf_prior_reader(
             runtime, fixed=fixed, draws=prior_draws, random_seed=random_seed
         )
-    read = _draw_reader(sample_source(model, fixed))
-    coefficients = {plan.name: _coefficients(plan, read) for plan in plans}
+    columns = _result_columns(plans, next(iter(pairs.values())) if bayes_factor else None)
+    source = sample_source(model, fixed)
+    unit_ids = prepared.design.unit_ids
+    membership = (
+        prepared.parameter_unit_table()
+        .groupby(level=["kind", "entry_index"], sort=False)
+        .unit_index.agg(lambda units: tuple(unit_ids[units.unique()]))
+    )
+    coefficients = {}
     results = []
     for kind, bindings in prepared.parameters.person_effect_pools.items():
         entries = prepared.parameters.layouts[kind].fixed.size
@@ -340,13 +334,16 @@ def summarize_dif(
             positions = np.flatnonzero(affected)
             if not positions.size:
                 continue
-            base = read(kind, positions)
+            base = source.entry_draws(kind, positions)
             values = np.broadcast_to(base, (2, *base.shape)).copy()
             tested = []
             for plan, pools, link in bindings:
                 active_pools = pools[positions]
                 active = active_pools >= 0
                 if active.any():
+                    # Held predictors still contribute when they share a tested target.
+                    if plan.name not in coefficients:
+                        coefficients[plan.name] = _coefficients(plan, source)
                     matrix = encode(plan.name, comparison)
                     selected = active_pools[active]
                     offsets = _contrast_offsets(matrix, coefficients[plan.name][:, selected])
@@ -379,8 +376,7 @@ def summarize_dif(
                     evidence = _spike_evidence(contrast_draws, inclusion_prob)
                 evidence["bf_scale"] = scale
             results.append(
-                _entry_labels(prepared, kind, positions)
-                .assign(
+                _entry_labels(prepared, membership, kind, positions).assign(
                     parameter=kind,
                     predictor=name,
                     reference=[low] * len(positions),
@@ -393,19 +389,8 @@ def summarize_dif(
                     detected=detected,
                     **evidence,
                 )
-                .loc[:, [*_DIF_RESULT_COLUMNS, *evidence]]
             )
     if not results:
-        columns = list(_DIF_RESULT_COLUMNS)
-        if bayes_factor:
-            columns.extend(("BF10", "BF01"))
-            if any(
-                isinstance(prior.owner.op, SpikeAndSlabRV)
-                for plan in plans
-                for prior in plan.priors.values()
-            ):
-                columns.extend(("bf_status", "inclusion_probability"))
-            columns.append("bf_scale")
         return pd.DataFrame(columns=columns)
-    summary = pd.concat(results, ignore_index=True)
+    summary = pd.concat(results, ignore_index=True).reindex(columns=columns)
     return summary.loc[summary.detected].reset_index(drop=True) if significant_only else summary

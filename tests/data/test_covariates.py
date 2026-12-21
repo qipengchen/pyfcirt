@@ -1076,7 +1076,7 @@ def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
         assert_allclose(replayed.design.X, training.design.X.values[[2, 4]])
 
 
-def test_dif_summary_encodes_only_profiles_used_by_each_target(formulae):
+def test_dif_summary_encodes_only_profiles_used_by_each_target(formulae, monkeypatch):
     source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
     people = pd.DataFrame(
         {
@@ -1097,12 +1097,38 @@ def test_dif_summary_encodes_only_profiles_used_by_each_target(formulae):
     prior = fc.prior_predictive(model, draws=3, random_seed=19, store=False)
     model.attach_samples(xr.DataTree.from_dict({"posterior": prior.prior.dataset}))
 
-    result = model.dif_summary()
-    assert result.groupby("predictor").parameter.unique().map(list).to_dict() == {
-        "site": ["item_intercept"],
-        "site:language": ["loading"],
-    }
-    assert len(result) == 8
+    from pyfcirt.analysis import dif
+
+    read, tables = [], []
+    coefficients = dif._coefficients
+    membership = fc.PreparedData.parameter_unit_table
+
+    def load(plan, source):
+        read.append(plan.name)
+        return coefficients(plan, source)
+
+    def usage(prepared):
+        tables.append(prepared)
+        return membership(prepared)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(dif, "_coefficients", load)
+        patch.setattr(fc.PreparedData, "parameter_unit_table", usage)
+        result = model.dif_summary()
+        assert result.groupby("predictor").parameter.unique().map(list).to_dict() == {
+            "site": ["item_intercept"],
+            "site:language": ["loading"],
+        }
+        assert len(result) == 8
+
+        assert len(tables) == 1
+        assert len(read) == 2
+        tables.clear()
+        read.clear()
+        selected = model.dif_summary({"site": ("A", "B")})
+        assert selected.parameter.tolist() == ["item_intercept"] * 2
+        assert read == [model.prepared.parameters.person_effect_regressions[1].name]
+        assert len(tables) == 1
     with pytest.raises(ValueError, match="Unknown training combinations"):
         model.dif_summary({"site:language": (("A", "en"), ("B", "en"))})
 

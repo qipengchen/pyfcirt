@@ -188,3 +188,30 @@ def assert_same_preparation(actual, expected):
     assert [(b.events.response_format, b.events.labels) for b in actual.batches] == [
         (b.events.response_format, b.events.labels) for b in expected.batches
     ]
+
+
+def site_dif_model(order=(1, 2)):
+    """Common answered form with an explicit nonzero site effect on the intercept."""
+    people = pd.DataFrame({"person_id": [1, 2], "site": ["A", "B"]})
+    responses = fc.ResponseTable(
+        pd.DataFrame({"person_id": order, "item_id": "item", "response": np.array(order) - 1}),
+        format="item_long",
+    )
+    model = fc.Model(fc.ItemInput({"traits": {"A": ["item"]}}, responses))
+    model.add_dif_terms(
+        "items.intercept", person_data=people, formula="site", reference_levels={"site": "A"}
+    )
+    point = labelled_point(
+        model,
+        {
+            "theta": [[-0.5] if person == 1 else [0.8] for person in order],
+            "covariance": [[1.0]],
+            "population_mean": [[0.0]],
+            "loading": [1.1],
+            "item_intercept": [0.2],
+            "lower_asymptote": [0.0],
+            "upper_asymptote": [1.0],
+            "regression_coefficient": [1.5],
+        },
+    )
+    return supplied_posterior(model, point, inference_method="mcmc")

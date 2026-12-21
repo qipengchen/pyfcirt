@@ -15,12 +15,13 @@ import xarray as xr
 from pyfcirt import simulation
 from pyfcirt.analysis import (
     checks,
+    coefficients,
     description,
     dif,
     information,
+    observed,
     prediction,
     reliability,
-    summary,
     traits,
 )
 from pyfcirt.analysis.inputs import parameter_point
@@ -498,9 +499,9 @@ class Model:
         self._built = None
 
     # Bound methods expose the existing workflows without duplicating their logic.
-    data_coverage = summary.data_coverage
-    response_data = summary.response_data
-    coef = summary.coef
+    data_coverage = observed.data_coverage
+    response_data = observed.response_data
+    coef = coefficients.coef
     summary = description.model_summary
     trait_summary = traits.trait_summary
     parameter_point = parameter_point

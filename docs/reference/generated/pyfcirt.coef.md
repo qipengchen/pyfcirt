@@ -34,6 +34,8 @@ Summarize measurement or regression parameters from posterior samples.
 
 `coords` : mapping or None
 : Select dimension labels or applicable auxiliary coordinate values.
+  Original `chain` and `draw` labels may be scalars or ordered selections.
+  Each sample axis must retain at least one label and have no duplicates.
   Use `blocks` and `items` for original design IDs.
 
 `kind` : str
@@ -43,8 +45,7 @@ Summarize measurement or regression parameters from posterior samples.
 `**summary_kwargs`
 : Additional keyword arguments for `arviz_stats.summary()`. Use `round_to`
   to set display precision and `filter_vars` to match `var_names` by substring
-  or regular expression. For sample selection in `coords`, use the original
-  `chain` and `draw` labels.
+  or regular expression.
 
 ## Returns
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from functools import partial
 from warnings import warn
 
@@ -18,13 +19,25 @@ from pyfcirt.analysis.samples import (
     SOURCE_COORDS,
     matches_cached_samples,
     posterior_samples,
+    prediction_positions,
     source_coords,
     take_states,
 )
-from pyfcirt.common.validation import has_labelled_axes, validate_seed
+from pyfcirt.common.validation import validate_seed
 
 
-def _prediction_states(model, predictions):
+@dataclass(frozen=True, slots=True)
+class MatchedPredictions:
+    """One predictive operation with verified posterior states and available evaluations."""
+
+    posterior: xr.Dataset
+    replicas: xr.Dataset
+    probabilities: xr.Dataset | None = None
+    source_positions: np.ndarray | None = None
+    log_probabilities: xr.Dataset | None = None
+
+
+def _prediction_states(model, predictions) -> MatchedPredictions:
     """Match saved prediction states by operation IDs and their real sample labels."""
     posterior = posterior_samples(model.idata, mcmc=True)
     replicas = predictions["posterior_predictive"].to_dataset()
@@ -35,28 +48,7 @@ def _prediction_states(model, predictions):
         raise ValueError("Predictions must declare posterior_run_id")
     if replicas.attrs["posterior_run_id"] != run:
         raise ValueError("Predictions belong to a different posterior operation")
-    if not has_labelled_axes(replicas, SAMPLE_AXES):
-        raise ValueError("Prediction sample labels must be explicit and unique")
-    sources = source_coords(replicas)
-    positions = None
-    if sources:
-        if len(sources) != len(SOURCE_COORDS) or replicas.sizes["chain"] != 1:
-            raise ValueError(
-                "Selected predictions require paired source_chain/source_draw coordinates"
-            )
-        if any(value.dims != ("draw",) for value in sources.values()):
-            raise ValueError("Predictive source labels must use the draw dimension")
-        chain = posterior.get_index("chain").get_indexer(replicas.source_chain.values)
-        draw = posterior.get_index("draw").get_indexer(replicas.source_draw.values)
-        if ((chain < 0) | (draw < 0)).any():
-            raise ValueError("Prediction source labels do not match the posterior")
-        positions = chain * posterior.sizes["draw"] + draw
-        if np.unique(positions).size != positions.size:
-            raise ValueError("Predictions repeat a source posterior state")
-    elif any(
-        not replicas.get_index(axis).equals(posterior.get_index(axis)) for axis in ("chain", "draw")
-    ):
-        raise ValueError("Prediction sample labels do not match the posterior")
+    positions = prediction_positions(posterior, replicas)
     probabilities = (
         predictions["response_probabilities"].to_dataset()
         if "response_probabilities" in predictions
@@ -68,12 +60,14 @@ def _prediction_states(model, predictions):
                 raise ValueError(f"Predictions and response probabilities must declare {field}")
             if probabilities.attrs[field] != replicas.attrs[field]:
                 raise ValueError(f"Response probabilities have a different {field}")
-        for name in ("chain", "draw", *SOURCE_COORDS):
+        for name in (*SAMPLE_AXES, *SOURCE_COORDS):
             if (name in replicas.coords) != (name in probabilities.coords) or (
                 name in replicas.coords and not replicas[name].equals(probabilities[name])
             ):
                 raise ValueError("Response probabilities and replicas have different sample labels")
-    return posterior, replicas, probabilities, positions
+        probabilities = prepare_output(model.prepared, probabilities, "response_probabilities")
+    replicas = prepare_output(model.prepared, replicas, "posterior_predictive")
+    return MatchedPredictions(posterior, replicas, probabilities, positions)
 
 
 @jax.jit
@@ -121,7 +115,7 @@ def _grouping(prepared, groupby, selected):
     """Group selected real events using the existing frozen coordinate relations."""
 
     if groupby == "overall":
-        return np.zeros(len(selected), np.int64), 1, None, {}
+        return np.zeros(len(selected), np.int64), 1, "overall", {}
     axis = "unit" if groupby == "measurement" else groupby
     design = prepared.design
     index = prepared.observations.index
@@ -152,10 +146,9 @@ def _grouping(prepared, groupby, selected):
     return groups, len(positions), axis, coords
 
 
-def _pearson_event_terms(
-    runtime, batches, posterior, replicas, probabilities, *, positions, native_logs, progressbar
-):
+def _pearson_event_terms(runtime, batches, matched: MatchedPredictions, *, progressbar):
     """Gather matched event terms, evaluating missing log probabilities in one call."""
+    replicas, probabilities = matched.replicas, matched.probabilities
     terms, missing = [None] * len(batches), {}
     for index, batch in enumerate(batches):
         replicated = replicas[batch.response_name]
@@ -178,9 +171,10 @@ def _pearson_event_terms(
                 continue
         missing[batch.log_probability_name] = index, batch, codes
     if missing:
-        evaluated = native_logs
+        evaluated = matched.log_probabilities
         if evaluated is None:
-            if positions is not None:
+            posterior = matched.posterior
+            if (positions := matched.source_positions) is not None:
                 posterior = take_states(
                     posterior, positions, chains=replicas.chain.values, draws=replicas.draw.values
                 )
@@ -261,9 +255,7 @@ def chi_ppp(
     if predictions is None and draws is None and "posterior_predictive" in model.idata:
         predictions = model.idata
     runtime = resolve_runtime(model)
-    fresh = predictions is None
-    positions = None
-    if fresh:
+    if predictions is None:
         seed = validate_seed(random_seed)
         posterior = posterior_samples(model.idata, mcmc=True)
         replicas = sample_responses(
@@ -278,35 +270,16 @@ def chi_ppp(
         )
         if replicas.attrs.get("posterior_run_id") is None:
             raise ValueError("The current posterior must declare posterior_run_id")
-        probabilities = None
+        matched = MatchedPredictions(posterior, replicas, log_probabilities=replicas)
     else:
         if not isinstance(predictions, xr.DataTree) or "posterior_predictive" not in predictions:
             raise TypeError("predictions must contain actual posterior_predictive responses")
-        posterior, replicas, probabilities, positions = _prediction_states(model, predictions)
-        replicas = prepare_output(prepared, replicas, "posterior_predictive")
-        if probabilities is not None:
-            probabilities = prepare_output(prepared, probabilities, "response_probabilities")
-    log_terms = _pearson_event_terms(
-        runtime,
-        batches,
-        posterior,
-        replicas,
-        probabilities,
-        positions=positions,
-        native_logs=replicas if fresh else None,
-        progressbar=progressbar,
-    )
+        matched = _prediction_states(model, predictions)
+    replicas = matched.replicas
+    log_terms = _pearson_event_terms(runtime, batches, matched, progressbar=progressbar)
     values = tuple(np.asarray(value) for value in _aggregate_pearson(log_terms, grouping, count))
     log_actual, log_replica, raw_actual, raw_replica, difference, indicator, n_obs = values
-    coords = {"chain": replicas.chain, "draw": replicas.draw, **group_coords}
-    dims = ("chain", "draw") if group_dim is None else ("chain", "draw", group_dim)
-    if group_dim is None:
-        log_actual, log_replica, raw_actual, raw_replica, difference, indicator = (
-            value[..., 0] for value in values[:6]
-        )
-        n_obs = xr.DataArray(int(n_obs[0]))
-    else:
-        n_obs = xr.DataArray(n_obs, dims=group_dim, coords={group_dim: group_coords[group_dim]})
+    dims = (*SAMPLE_AXES, group_dim)
     result = xr.Dataset(
         {
             "log_D_obs": (dims, log_actual),
@@ -314,12 +287,16 @@ def chi_ppp(
             "D_obs": (dims, raw_actual),
             "D_rep": (dims, raw_replica),
             "D_diff": (dims, difference),
+            "indicator": (dims, indicator.astype(float)),
+            "n_obs": (group_dim, n_obs),
         },
-        coords=coords,
+        coords={"chain": replicas.chain, "draw": replicas.draw, **group_coords},
     )
-    indicator = xr.DataArray(indicator.astype(float), dims=dims, coords=coords)
-    result["PPP"] = indicator.mean(("chain", "draw")).where(n_obs > 0)
-    result["n_obs"] = n_obs
+    if group_dim == "overall":
+        result = result.isel(overall=0, drop=True)
+    indicator = result.indicator
+    result = result.drop_vars("indicator")
+    result["PPP"] = indicator.mean(SAMPLE_AXES).where(result.n_obs > 0)
     sources = source_coords(replicas)
     result = result.assign_coords(sources)
     ordered = not sources
@@ -327,7 +304,7 @@ def chi_ppp(
         from arviz_stats import mcse
 
         result["PPP_mcse"] = mcse(indicator, method="mean", sample_dims=["chain", "draw"]).where(
-            (indicator.var(("chain", "draw")) > 0) & (n_obs > 0)
+            (indicator.var(("chain", "draw")) > 0) & (result.n_obs > 0)
         )
         mcse_method = "ArviZ MCSE of ordered MCMC replication indicators"
     else:
@@ -392,7 +369,9 @@ def _cached_residual_inputs(model, posterior, expected):
         ):
             continue
         names = [
-            name for name in values if name in expected and values[name].dims == expected[name]
+            name
+            for name in values
+            if name in expected and (group, values[name].dims) == expected[name]
         ]
         if not names:
             continue
@@ -401,7 +380,18 @@ def _cached_residual_inputs(model, posterior, expected):
         except ValueError:
             # Invalid or stale cached output does not make the posterior unusable.
             continue
-        cached.update(selected.reset_coords(drop=True).data_vars)
+        for name, value in selected.reset_coords(drop=True).data_vars.items():
+            if value.dtype.kind not in "iuf":
+                continue
+            data = value.values
+            if not np.isfinite(data).all():
+                continue
+            if group == "response_probabilities":
+                valid = (data >= 0) & (data <= 1)
+            else:
+                valid = data > 0
+            if valid.all():
+                cached[name] = value
     return cached
 
 
@@ -428,9 +418,12 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
     expected = {}
     for batch in prepared.batches:
         dims = ("chain", "draw", batch.obs_dim)
-        if batch.likelihood_kind != "beta":
+        if batch.likelihood_kind == "beta":
+            group = "response_parameters"
+        else:
+            group = "response_probabilities"
             dims += (batch.category_dim,)
-        expected.update(dict.fromkeys(batch.distribution_names, dims))
+        expected.update(dict.fromkeys(batch.distribution_names, (group, dims)))
     evaluated = _cached_residual_inputs(model, posterior, expected)
     if missing := [name for name in expected if name not in evaluated]:
         evaluated.update(
@@ -463,7 +456,7 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
                 actual = xr.DataArray(
                     np.asarray(labels)[batch.y], coords=coords, dims=batch.obs_dim
                 )
-                value = actual - (probability * scores).sum(batch.category_dim)
+                value = actual - (probability * scores).sum(batch.category_dim, skipna=False)
             else:
                 observed = xr.DataArray(batch.y, coords=coords, dims=batch.obs_dim)
                 value = (observed == probability[batch.category_dim]).astype(float) - probability

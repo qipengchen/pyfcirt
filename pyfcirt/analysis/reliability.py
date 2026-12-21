@@ -1,8 +1,9 @@
-"""Empirical reliability from explicit final ability uncertainty."""
+"""Empirical score reliability and common-form Fisher integration."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from numbers import Integral
 from typing import TYPE_CHECKING
 
@@ -20,7 +21,10 @@ from pyfcirt.analysis.samples import APPROXIMATE_METHODS, posterior_samples
 from pyfcirt.common.validation import has_labelled_axes, identifier, validate_seed
 
 if TYPE_CHECKING:
+    from jax import Array
+
     from pyfcirt.model import Model
+    from pyfcirt.models.graph import ResponseBinding
 
 _SOURCE_FIELDS = (
     "inference_method",
@@ -135,6 +139,169 @@ def reliability(model: Model, *, method="ratio", person_ids: Sequence | None = N
     return empirical_reliability(mean, variance, method=method)
 
 
+@dataclass(frozen=True, slots=True)
+class _SobolRule:
+    """Validated settings shared by the nested integration and its reported provenance."""
+
+    points: int
+    refine_points: int
+    scrambles: int
+    random_seed: int
+    chunk_size: int
+
+    @classmethod
+    def validated(cls, points, refine_points, scrambles, random_seed, chunk_size) -> _SobolRule:
+        for name, value in (("points", points), ("refine_points", refine_points)):
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, Integral)
+                or value < 2
+                or value & (value - 1)
+            ):
+                raise ValueError(f"{name} must be a power of two >=2")
+        if refine_points <= points:
+            raise ValueError("refine_points must exceed points")
+        if any(isinstance(v, bool) or not isinstance(v, Integral) for v in (scrambles, chunk_size)):
+            raise TypeError("scrambles and chunk_size must be integers")
+        if scrambles < 2 or chunk_size < 1:
+            raise ValueError("Use at least two scrambles and a positive chunk_size")
+        return cls(
+            int(points),
+            int(refine_points),
+            int(scrambles),
+            validate_seed(random_seed, allow_none=False),
+            int(chunk_size),
+        )
+
+
+def _eligible_population(prepared, point):
+    population = prepared.parameters.population
+    if population.regression_name is not None or len(population.groups) > 1:
+        raise NotImplementedError(
+            "Information reliability does not integrate covariate/group populations"
+        )
+    # Slots already exclude anchored entries and effects outside the answered form.
+    if any(slot.effects for batch in prepared.batches for slot in batch.slots):
+        raise NotImplementedError(
+            "Information reliability does not integrate respondent-level DIF effects"
+        )
+    if any("person" in block.dims for block in prepared.parameters.blocks):
+        raise NotImplementedError("Use posterior reliability for individual nuisance effects")
+    if prepared.has_composite_rank:
+        raise NotImplementedError(
+            "Pairwise composite information is not joint ranking Fisher information"
+        )
+    theta_hat = jnp.asarray(point.theta.values)
+    n_persons, n_traits = theta_hat.shape
+    if n_persons < 2:
+        raise ValueError("Information reliability requires at least two persons")
+    covariance = jnp.asarray(point["covariance"].values).reshape(n_traits, n_traits)
+    if bool(jnp.any(point["population_mean"].values != 0)):
+        raise NotImplementedError(
+            "Information reliability currently requires a zero-mean population"
+        )
+    return theta_hat, covariance
+
+
+@dataclass(frozen=True, slots=True)
+class AnsweredForm:
+    """Observed information and one aligned set of common rows for population integration."""
+
+    empirical_information: Array
+    components: tuple[tuple[ResponseBinding, np.ndarray, tuple[Array, ...]], ...]
+
+    @classmethod
+    def align(cls, bindings, point, theta_hat, chunk_size) -> AnsweredForm:
+        n_persons, n_traits = theta_hat.shape
+        components, empirical_information = [], jnp.zeros((n_persons, n_traits, n_traits))
+        for response, parameters in bindings.iter_response_parameters(point):
+            batch = response.batch
+            # Each batch uses one unit. Match its statement rows within each person's form.
+            order = np.lexsort((*batch.statement.T[::-1], batch.person))
+            counts = np.bincount(batch.person, minlength=n_persons)
+            selections = np.split(order, np.cumsum(counts[:-1]))
+            first = selections[0]
+            # The existing batch defines support. Compare actual prepared rows, without
+            # inventing a common form or filling comparisons absent for any person.
+            if not len(first) or any(
+                len(indices) != len(first)
+                or not np.array_equal(batch.statement[indices], batch.statement[first])
+                for indices in selections[1:]
+            ):
+                raise ValueError("All persons must have the same actual answered form")
+            ability = theta_hat[jnp.asarray(batch.person[:, None]), jnp.asarray(batch.trait)]
+            matrices, _, _ = response_fisher(
+                response, ability, parameters, n_traits=n_traits, chunk_size=chunk_size
+            )
+            empirical_information = empirical_information.at[batch.person].add(matrices)
+            selected = tuple(
+                value[jnp.asarray(first)] if value.ndim else value for value in parameters
+            )
+            components.append((response, batch.trait[first], selected))
+        if not components:
+            raise ValueError("Information reliability requires an answered form")
+
+        return cls(empirical_information, tuple(components))
+
+    def information(self, ability, chunk_size):
+        """Evaluate the same heterogeneous response components at every population point."""
+        n_traits = ability.shape[1]
+        count = len(ability)
+        total = jnp.zeros((count, n_traits, n_traits))
+        for response, traits, parameters in self.components:
+            rows = len(traits)
+            aligned = tuple(
+                jnp.broadcast_to(value, (count, *value.shape)).reshape(
+                    count * rows, *value.shape[1:]
+                )
+                if value.ndim
+                else value
+                for value in parameters
+            )
+            indices = jnp.tile(jnp.asarray(traits), (count, 1))
+            grid = ability[:, traits].reshape(count * rows, traits.shape[-1])
+            matrices, _, _ = response_fisher(
+                response,
+                grid,
+                aligned,
+                n_traits=n_traits,
+                trait_index=indices,
+                chunk_size=chunk_size,
+            )
+            total += matrices.reshape(count, rows, n_traits, n_traits).sum(axis=1)
+        return total
+
+
+def _conditional_variances(information, precision):
+    # Invert the full precision matrix before taking trait-specific variances.
+    variance = jnp.diagonal(jnp.linalg.inv(information + precision), axis1=-2, axis2=-1)
+    if not bool(jnp.isfinite(variance).all()) or bool(jnp.any(variance < 0)):
+        raise ArithmeticError("Information covariance is nonfinite or has a negative variance")
+    return variance
+
+
+def _sobol_variances(form: AnsweredForm, covariance, precision, rule: _SobolRule):
+    """Share each scrambled rule's prefix across both resolutions, even across chunks."""
+    from jax.scipy.special import ndtri
+    from scipy.stats import qmc
+
+    n_traits = covariance.shape[0]
+    high, low = jnp.zeros((rule.scrambles, n_traits)), jnp.zeros((rule.scrambles, n_traits))
+    factor = jnp.linalg.cholesky(covariance)
+    for scramble in range(rule.scrambles):
+        uniforms = qmc.Sobol(
+            n_traits, scramble=True, seed=rule.random_seed + scramble
+        ).random_base2(rule.refine_points.bit_length() - 1)
+        population = ndtri(jnp.asarray(uniforms)) @ factor.T
+        for start in range(0, rule.refine_points, rule.chunk_size):
+            ability = population[start : start + rule.chunk_size]
+            variance = _conditional_variances(form.information(ability, rule.chunk_size), precision)
+            high = high.at[scramble].add(variance.sum(axis=0))
+            if start < rule.points:
+                low = low.at[scramble].add(variance[: rule.points - start].sum(axis=0))
+    return high / rule.refine_points, low / rule.points
+
+
 def information_reliability(
     model: Model,
     *,
@@ -166,132 +333,22 @@ def information_reliability(
         TypeError: If scrambles or chunk_size is not an integer.
         ValueError: If settings, posterior samples, or answered forms are invalid.
         NotImplementedError: If the posterior or model structure is unsupported, including
-            covariate populations, multiple groups, individual effects, and composite ranks.
+            covariate populations, multiple groups, respondent DIF, individual effects,
+            and composite ranks.
         ArithmeticError: If the computed information covariance has invalid variances.
     """
-    from jax.scipy.special import ndtri
-    from scipy.stats import qmc
-
-    for name, value in (("points", points), ("refine_points", refine_points)):
-        if (
-            isinstance(value, bool)
-            or not isinstance(value, Integral)
-            or value < 2
-            or value & (value - 1)
-        ):
-            raise ValueError(f"{name} must be a power of two >=2")
-    if refine_points <= points:
-        raise ValueError("refine_points must exceed points")
-    if any(isinstance(v, bool) or not isinstance(v, Integral) for v in (scrambles, chunk_size)):
-        raise TypeError("scrambles and chunk_size must be integers")
-    if scrambles < 2 or chunk_size < 1:
-        raise ValueError("Use at least two scrambles and a positive chunk_size")
-    points, refine_points, scrambles, chunk_size = map(
-        int, (points, refine_points, scrambles, chunk_size)
-    )
-    random_seed = validate_seed(random_seed, allow_none=False)
+    rule = _SobolRule.validated(points, refine_points, scrambles, random_seed, chunk_size)
     runtime = resolve_runtime(model)
     point = parameter_point_for_information(model, runtime, None, draw, None, mcmc=True)
-    bindings = runtime.bindings
-    prepared = bindings.prepared
-    population = prepared.parameters.population
-    if population.regression_name is not None or len(population.groups) > 1:
-        raise NotImplementedError(
-            "Information reliability does not integrate covariate/group populations"
-        )
-    if any("person" in block.dims for block in prepared.parameters.blocks):
-        raise NotImplementedError("Use posterior reliability for individual nuisance effects")
-    if prepared.has_composite_rank:
-        raise NotImplementedError(
-            "Pairwise composite information is not joint ranking Fisher information"
-        )
-    theta_hat = jnp.asarray(point.theta.values)
-    n_persons, n_traits = theta_hat.shape
-    if n_persons < 2:
-        raise ValueError("Information reliability requires at least two persons")
-    covariance = jnp.asarray(point["covariance"].values).reshape(n_traits, n_traits)
-    if bool(jnp.any(point["population_mean"].values != 0)):
-        raise NotImplementedError(
-            "Information reliability currently requires a zero-mean population"
-        )
+    prepared = model.prepared
+    theta_hat, covariance = _eligible_population(prepared, point)
+    form = AnsweredForm.align(runtime.bindings, point, theta_hat, rule.chunk_size)
     precision = jnp.linalg.inv(covariance)
-    components, empirical_information = [], jnp.zeros((n_persons, n_traits, n_traits))
-    for response, parameters in bindings.iter_response_parameters(point):
-        batch = response.batch
-        # Each batch uses one unit. Match its statement rows within each person's form.
-        order = np.lexsort((*batch.statement.T[::-1], batch.person))
-        counts = np.bincount(batch.person, minlength=n_persons)
-        selections = np.split(order, np.cumsum(counts[:-1]))
-        first = selections[0]
-        # The existing batch defines support. Compare actual prepared rows, without
-        # inventing a common form or filling comparisons absent for any person.
-        if not len(first) or any(
-            len(indices) != len(first)
-            or not np.array_equal(batch.statement[indices], batch.statement[first])
-            for indices in selections[1:]
-        ):
-            raise ValueError("All persons must have the same actual answered form")
-        ability = theta_hat[jnp.asarray(batch.person[:, None]), jnp.asarray(batch.trait)]
-        matrices, _, _ = response_fisher(
-            response, ability, parameters, n_traits=n_traits, chunk_size=chunk_size
-        )
-        empirical_information = empirical_information.at[batch.person].add(matrices)
-        selected = tuple(value[jnp.asarray(first)] if value.ndim else value for value in parameters)
-        components.append((response, batch.trait[first], selected))
-    if not components:
-        raise ValueError("Information reliability requires an answered form")
-
-    def variances(information):
-        return jnp.diagonal(jnp.linalg.inv(information + precision), axis1=-2, axis2=-1)
-
-    empirical_variance = variances(empirical_information).mean(axis=0)
-    if not bool(jnp.isfinite(empirical_variance).all()) or bool(jnp.any(empirical_variance < 0)):
-        raise ArithmeticError("The information covariance is not finite and positive")
+    empirical_variance = _conditional_variances(form.empirical_information, precision).mean(axis=0)
     score_variance = theta_hat.var(axis=0, ddof=1)
     if bool(jnp.any(score_variance + empirical_variance <= 0)):
         raise ValueError("Information reliability has an undefined denominator")
-    high, low = jnp.zeros((scrambles, n_traits)), jnp.zeros((scrambles, n_traits))
-    factor = jnp.linalg.cholesky(covariance)
-    for scramble in range(scrambles):
-        uniforms = qmc.Sobol(n_traits, scramble=True, seed=random_seed + scramble).random_base2(
-            refine_points.bit_length() - 1
-        )
-        population = ndtri(jnp.asarray(uniforms)) @ factor.T
-        for start in range(0, refine_points, chunk_size):
-            ability = population[start : start + chunk_size]
-            count = len(ability)
-            total = jnp.zeros((count, n_traits, n_traits))
-            for response, traits, parameters in components:
-                rows = len(traits)
-                aligned = tuple(
-                    jnp.broadcast_to(value, (count, *value.shape)).reshape(
-                        count * rows, *value.shape[1:]
-                    )
-                    if value.ndim
-                    else value
-                    for value in parameters
-                )
-                indices = jnp.tile(jnp.asarray(traits), (count, 1))
-                grid = ability[:, traits].reshape(count * rows, traits.shape[-1])
-                matrices, _, _ = response_fisher(
-                    response,
-                    grid,
-                    aligned,
-                    n_traits=n_traits,
-                    trait_index=indices,
-                    chunk_size=chunk_size,
-                )
-                total += matrices.reshape(count, rows, n_traits, n_traits).sum(axis=1)
-            variance = variances(total)
-            if not bool(jnp.isfinite(variance).all()) or bool(jnp.any(variance < 0)):
-                raise ArithmeticError(
-                    "Information covariance is nonfinite or has a negative variance"
-                )
-            high = high.at[scramble].add(variance.sum(axis=0))
-            if start < points:
-                low = low.at[scramble].add(variance[: points - start].sum(axis=0))
-    high /= refine_points
-    low /= points
+    high, low = _sobol_variances(form, covariance, precision, rule)
     prior_variance = jnp.diag(covariance)
     marginal_by_scramble = 1 - high / prior_variance
     marginal = marginal_by_scramble.mean(axis=0)
@@ -312,7 +369,7 @@ def information_reliability(
             **{name: ("trait", np.asarray(value)) for name, value in values.items()},
             "marginal_by_scramble": (("scramble", "trait"), np.asarray(marginal_by_scramble)),
         },
-        coords={"trait": prepared.coords["trait"], "scramble": np.arange(scrambles)},
+        coords={"trait": prepared.coords["trait"], "scramble": np.arange(rule.scrambles)},
         attrs=dict(
             method="experimental_information_based_reliability",
             inference_method="mcmc",
@@ -320,14 +377,14 @@ def information_reliability(
             marginal_formula="1-E_Normal(0,R)[V_dd(theta)]/R_dd",
             empirical_formula="Var(theta_hat,ddof=1)/(Var(theta_hat,ddof=1)+mean(V_dd))",
             parameter_point="posterior_mean" if draw is None else list(draw),
-            points_per_scramble=points,
-            refine_points_per_scramble=refine_points,
-            scrambles=scrambles,
-            random_seed=random_seed,
-            chunk_size=chunk_size,
+            points_per_scramble=rule.points,
+            refine_points_per_scramble=rule.refine_points,
+            scrambles=rule.scrambles,
+            random_seed=rule.random_seed,
+            chunk_size=rule.chunk_size,
             calibration_uncertainty="excluded",
             ddof=1,
             integration="nested scrambled Sobol; refinement is not a guaranteed error bound",
-            common_form_units=sum(len(traits) for _, traits, _ in components),
+            common_form_units=sum(len(traits) for _, traits, _ in form.components),
         ),
     )

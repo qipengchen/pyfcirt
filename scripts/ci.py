@@ -37,6 +37,13 @@ RULES = {
     "pyfcirt/analysis/output.py": "tests/test_summary.py",
     "pyfcirt/analysis/description.py": "tests/test_summary.py",
     "pyfcirt/analysis/dif.py": "tests/test_dif_evidence.py tests/data/test_covariates.py",
+    "pyfcirt/analysis/observed.py": (
+        "tests/test_summary.py tests/test_plotting.py tests/test_checks.py "
+        "tests/data/test_comparisons.py"
+    ),
+    "pyfcirt/analysis/coefficients.py": (
+        "tests/test_summary.py tests/test_model.py tests/test_io.py tests/data/test_covariates.py"
+    ),
     "pyfcirt/analysis/summary.py": "tests/test_summary.py tests/test_checks.py",
     "pyfcirt/analysis/traits.py": "tests/test_summary.py",
     "pyfcirt/analysis/prediction.py": (
@@ -87,6 +94,8 @@ R_API_FILES = {
     "pyfcirt/analysis/labels.py",
     "pyfcirt/analysis/output.py",
     "pyfcirt/analysis/prediction.py",
+    "pyfcirt/analysis/observed.py",
+    "pyfcirt/analysis/coefficients.py",
     "pyfcirt/analysis/summary.py",
     "pyfcirt/analysis/dif.py",
     "pyfcirt/analysis/description.py",

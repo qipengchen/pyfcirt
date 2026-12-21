@@ -1594,6 +1594,7 @@ def test_fixed_scoring_omits_inactive_item_regressions_before_context(monkeypatc
     result = fc.coef(fixed, component="regression", kind="stats")
     assert result.index.is_unique and "population_group" not in result.index.names
     assert result.attrs["target"] == "theta"
+    assert "Regression: loading" not in fixed.summary()
     assert "regression_sd" not in fixed.build().named_vars
     assert result["mean"].notna().all()
     assert result[["sd", "hdi95_lb", "hdi95_ub"]].isna().all().all()
@@ -1607,15 +1608,15 @@ def test_model_summary_is_independent_of_coefficient_expansion(monkeypatch, deta
 
     import arviz_stats as azs
 
-    module = importlib.import_module("pyfcirt.analysis.summary")
+    module = importlib.import_module("pyfcirt.analysis.coefficients")
     model = _item_regression_draws("mixed")
     before = model.idata.copy(deep=True)
 
     def forbidden(*args, **kwargs):
         pytest.fail("Model summary expanded coefficient tables, statistics or a graph")
 
-    monkeypatch.setattr(module, "_entry_tables", forbidden)
-    monkeypatch.setattr(module, "_coefficient_result", forbidden)
+    monkeypatch.setattr(module, "_select_entries", forbidden)
+    monkeypatch.setattr(module, "_canonical_statistics", forbidden)
     monkeypatch.setattr(azs, "summary", forbidden)
     monkeypatch.setattr(fc.Model, "build", forbidden)
     text = model.summary(details=details)
@@ -2092,3 +2093,99 @@ def test_posterior_draw_selection_skips_parameter_without_unit_membership():
         select_posterior_draws(
             model, ["item_intercept"], {"block": ["pair"], "item_intercept_id": [entry]}
         )
+
+
+@pytest.mark.parametrize(
+    "chain,draw", [("right", [19, 4, 2, 29]), (["right", "left"], 7), (["left"], [3, 81, 4, 10, 0])]
+)
+def test_coef_selects_original_sample_labels_before_native_statistics(monkeypatch, chain, draw):
+    import arviz_stats as azs
+
+    model = coefficient_model()
+    posterior = model.idata.posterior.to_dataset().assign_coords(
+        chain=["left", "right"], draw=[29, 4, 10, 7, 3, 81, 12, 2, 8, 1, 0, 19]
+    )
+    posterior["item_intercept"] = posterior.item_intercept.copy(
+        data=np.linspace(-0.4, 1.2, 24).reshape(2, 12, 1) ** 3
+    )
+    model.idata["posterior"] = posterior
+    selected = posterior[["item_intercept"]].sel(
+        chain=np.atleast_1d(chain), draw=np.atleast_1d(draw)
+    )
+    native = azs.summary
+    expected = native(selected, kind="stats", ci_prob=0.95, ci_kind="hdi", round_to="none")
+
+    def check_labels(data, **kwargs):
+        for axis in ("chain", "draw"):
+            xr.testing.assert_equal(data[axis], selected[axis])
+        return native(data, **kwargs)
+
+    monkeypatch.setattr(azs, "summary", check_labels)
+    result = model.coef(
+        var_names=["item_intercept"], coords={"chain": chain, "draw": draw}, kind="stats"
+    )
+    assert result.columns.tolist() == expected.columns.tolist()
+    np.testing.assert_allclose(result, expected)
+
+
+def test_coef_requires_nonempty_unique_sample_labels():
+    model = coefficient_model()
+    for coords in ({"draw": []}, {"chain": ["b", "b"]}):
+        with pytest.raises(ValueError, match="at least one|unique"):
+            model.coef(coords=coords)
+
+
+@pytest.mark.parametrize("last", [0.1, np.nextafter(0.1, 1.0)])
+def test_trait_sd_cancels_only_exactly_constant_noninteger_weights(last):
+    people = pd.DataFrame(
+        {
+            "person_id": range(5),
+            "group": ["ref"] * 2 + ["other"] * 3,
+            "x": [-1.0, 1.0, 0.1, 0.1, last],
+        }
+    )
+    data = fc.ItemInput(
+        {"traits": {"A": ["a"]}},
+        fc.ResponseTable(people[["person_id"]].assign(item_id="a", response=1), format="item_long"),
+    )
+    population = fc.PopulationSpec(
+        group="group", reference_group="ref", theta_residual_scale="unit"
+    )
+    model = fc.Model(fc.PreparedData.from_inputs(data, person_data=people, population=population))
+    model.add_regressions(
+        {"theta": fc.Regression("x", people, id="person_id", center_predictors=False)}
+    )
+    options = dict(
+        by_group=True, var_names=["trait_sd"], coords={"population_group": ["other"]}, kind="stats"
+    )
+    if last != 0.1:
+        _stored_draws(
+            model,
+            model.prepared.parameters.layouts.values(),
+            {"population_mean": np.zeros((2, 12, 2, 1))},
+        )
+        with pytest.raises(ValueError, match="final posterior node: regression_coefficient"):
+            model.trait_summary(**options)
+        return
+    sd = model.trait_summary(**options).trait_sd
+    assert sd.sel(summary="mean").item() == 1
+    assert sd.drop_sel(summary="mean").isnull().all()
+
+
+def test_point_scoring_summary_reports_fixed_but_applied_respondent_dif():
+    from tests.helpers import site_dif_model
+
+    model = site_dif_model()
+    people = pd.DataFrame({"person_id": [3, 4], "site": ["B", "A"]})
+    responses = fc.ResponseTable(
+        people[["person_id"]].assign(item_id="item", response=[1, 0]), format="item_long"
+    )
+    scored = fc.score_model(model, responses, person_data=people)
+    (plan,) = scored.prepared.parameters.person_effect_regressions
+    np.testing.assert_array_equal(plan.design.X.values[:, 0], [1, 0])
+    assert model_runtime(scored).fixed_reference.regression_coefficient.item() == 1.5
+    text = scored.summary()
+    assert "DIF: item_intercept ~ site" in text
+    assert "Reference levels: {'site': 'A'}" in text
+    assert "Fixed coefficients applied to current respondent predictors" in text
+    assert "regression_coefficient: supplied parameter values" in text

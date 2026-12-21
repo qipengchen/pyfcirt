@@ -145,8 +145,13 @@ results atomically.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction
   and marginal response log likelihood. It checks cache eligibility and builds
   the complete prediction before requesting storage of the selected groups.
-- `pyfcirt/analysis/summary.py` presents data and response summaries and coefficient
-  statistics using existing entries, usage relationships and native ArviZ.
+- `pyfcirt/analysis/__init__.py` documents the analysis package.
+- `pyfcirt/analysis/observed.py` summarizes pre-fit administration coverage and
+  projects observed responses and category counts for reporting and plotting.
+- `pyfcirt/analysis/summary.py` owns shared native ArviZ options, sample and
+  variable selection, statistic columns and display formatting in `SummarySpec`.
+- `pyfcirt/analysis/coefficients.py` selects canonical measurement and regression
+  entries, summarizes each once and associates them with their usage and context.
 - `pyfcirt/analysis/description.py` renders text descriptions of the prepared model and priors.
 - `pyfcirt/analysis/dif.py` contrasts respondent profiles using the fitted regression encoders
   and posterior measurement parameters.
@@ -159,7 +164,8 @@ results atomically.
 - `pyfcirt/analysis/information.py` computes Fisher information from distribution kernels
   and aggregates using prepared observation relations.
 - `pyfcirt/analysis/reliability.py` computes empirical and information-based reliability
-  from existing ability uncertainty/information.
+  from existing ability uncertainty/information. It checks bound effects and
+  aligns the common answered form before population integration.
 
 Native xarray handles persistence. Saved metadata is an identity/constraint
 projection, not a serialized live graph, prior operator or Formulae encoder.

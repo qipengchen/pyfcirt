@@ -414,3 +414,17 @@ def test_information_reliability_declines_person_effects_and_composite_rank_laws
             "person_block_effect" in name
             for name in coefficients.index.get_level_values("parameter")
         )
+
+
+@pytest.mark.parametrize("order", [(1, 2), (2, 1)])
+def test_information_reliability_rejects_site_dif_in_either_person_order(order):
+    from tests.helpers import site_dif_model
+
+    model = site_dif_model(order)
+    np.testing.assert_array_equal(model.prepared.cohort.people, order)
+    (plan,) = model.prepared.parameters.person_effect_regressions
+    np.testing.assert_array_equal(plan.design.X.values[:, 0], np.asarray(order) - 1)
+    assert model.idata.posterior.regression_coefficient.values.min() == 1.5
+    assert any(slot.effects for batch in model.prepared.batches for slot in batch.slots)
+    with pytest.raises(NotImplementedError, match="respondent.*DIF"):
+        model.information_reliability(points=2, refine_points=4)

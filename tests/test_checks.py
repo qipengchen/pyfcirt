@@ -504,6 +504,26 @@ def test_beta_response_prediction_residual_and_information_share_native_shape_la
     monkeypatch.setattr("pyfcirt.analysis.checks.native_forward", repeated_evaluation)
     actual = fc.residuals(model, progressbar=False)[f"{batch.name}_residual"]
     xr.testing.assert_allclose(actual.transpose(*expected.dims), expected)
+    original = shapes.to_dataset()
+
+    requests = []
+
+    def recover(bindings, posterior, names, **kwargs):
+        requests.append(names)
+        return original[names]
+
+    monkeypatch.setattr("pyfcirt.analysis.checks.native_forward", recover)
+    for invalid, bad in (
+        (alpha_name, np.nan),
+        (beta_name, np.inf),
+        (alpha_name, 0),
+        (beta_name, -1),
+    ):
+        broken = original.copy(deep=True)
+        broken[invalid].values.flat[0] = bad
+        model.idata["response_parameters"] = broken
+        xr.testing.assert_allclose(model.residuals()[f"{batch.name}_residual"], actual)
+        assert requests.pop() == [invalid]
     with pytest.raises(NotImplementedError, match="Beta"):
         fc.chi_ppp(model, progressbar=False)
     view = fc.predictive_view(predictions, block="graded")
@@ -594,3 +614,41 @@ def test_public_pearson_keeps_tail_log_discrepancy_when_raw_values_overflow():
     assert np.isposinf(check.D_obs).all()
     assert_allclose(check.log_D_obs, 1100.2, atol=1e-12)
     assert check.PPP.item() == 0
+
+
+@pytest.mark.parametrize("group", ["posterior_predictive", "response_probabilities"])
+def test_pearson_requires_explicit_full_sample_axes(supplied_model, group):
+    posterior = supplied_model.idata.posterior.to_dataset().assign_coords(chain=[0], draw=[0, 1])
+    supplied_model.idata["posterior"] = posterior
+    predictions = supplied_model.posterior_predictive(store=False, random_seed=4, progressbar=False)
+    predictions[group] = predictions[group].to_dataset().drop_vars("draw")
+    with pytest.raises(ValueError, match="sample labels"):
+        supplied_model.chi_ppp(predictions=predictions, store=False, progressbar=False)
+
+
+def test_residuals_recompute_invalid_cached_probabilities(supplied_model, monkeypatch):
+    from pyfcirt.analysis import checks
+
+    supplied_model.posterior_predictive(random_seed=12, progressbar=False)
+    expected = supplied_model.residuals(progressbar=False)
+    saved = supplied_model.idata.response_probabilities.to_dataset()
+    batch = next(
+        batch for batch in supplied_model.prepared.batches if batch.events.labels == (0, 1)
+    )
+    (name,) = batch.distribution_names
+    calls = []
+
+    def evaluate(bindings, posterior, names, **kwargs):
+        calls.append(names)
+        return saved[names]
+
+    monkeypatch.setattr(checks, "native_forward", evaluate)
+    for bad in (np.nan, np.inf, -0.01, 1.01):
+        broken = saved.copy(deep=True)
+        broken[name].values.flat[0] = bad
+        supplied_model.idata["response_probabilities"] = broken
+        xr.testing.assert_allclose(supplied_model.residuals(progressbar=False), expected)
+    assert calls == [[name]] * 4
+    supplied_model.idata["response_probabilities"] = saved.drop_vars("draw")
+    xr.testing.assert_allclose(supplied_model.residuals(progressbar=False), expected)
+    assert set(calls[-1]) == set(saved.data_vars)

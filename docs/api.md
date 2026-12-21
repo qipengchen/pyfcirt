@@ -30,7 +30,7 @@ for counts, proportions, and plots.
 
 | API | Purpose |
 | --- | --- |
-| [`model.summary()`](reference/generated/pyfcirt.Model.summary.md) | Review the prepared model, its data, and its parameter settings. |
+| [`model.summary()`](reference/generated/pyfcirt.Model.summary.md) | Review model settings, including respondent DIF applied in point scoring. |
 | [`model.set_priors()`](reference/generated/pyfcirt.Model.set_priors.md) | Override selected default priors within each parameter's support. |
 | [`model.available_covariate_targets()`](reference/generated/pyfcirt.Model.available_covariate_targets.md) | Find the parameters that can use covariates and the tables they need. |
 | [`model.add_regressions()`](reference/generated/pyfcirt.Model.add_regressions.md) | Add covariates to trait scores or measurement parameters. |
@@ -55,7 +55,7 @@ See the [Regression reference](reference/generated/pyfcirt.Regression.md).
 | [`fc.predictive_view()`](reference/generated/pyfcirt.predictive_view.md) | Select observed and replicated answers for one block or item. |
 | [`model.chi_ppp()`](reference/generated/pyfcirt.chi_ppp.md) | Check categorical responses using a Pearson discrepancy at explicitly labelled posterior states. |
 | [`fc.plot_ppp()`](reference/generated/pyfcirt.plot_ppp.md) | Plot results of the posterior predictive check, with group counts when panels are truncated. |
-| [`model.residuals()`](reference/generated/pyfcirt.residuals.md) | Calculate observed-minus-expected responses for an answered form. |
+| [`model.residuals()`](reference/generated/pyfcirt.residuals.md) | Calculate observed-minus-expected responses, re-evaluating invalid cached inputs. |
 
 For convergence diagnostics, use [ArviZ summary](https://python.arviz.org/en/stable/api/generated/arviz.summary.html)
 or [rank and distribution plots](https://python.arviz.org/projects/plots/en/stable/api/generated/arviz_plots.plot_rank_dist.html)
@@ -76,15 +76,15 @@ likelihood is reused only for the posterior run that produced it.
 
 | API | Purpose |
 | --- | --- |
-| [`model.coef()`](reference/generated/pyfcirt.coef.md) | Summarize measurement parameters and their posterior uncertainty. |
+| [`model.coef()`](reference/generated/pyfcirt.coef.md) | Summarize measurement or regression parameters at selected chain and draw labels. |
 | [`model.dif_summary()`](reference/dif.md#summarize-dif) | Summarize posterior DIF contrasts between nonmissing endpoints and optionally report per-parameter Bayes factors for a two-group TIRT contrast (experimental). |
-| [`model.trait_summary()`](reference/generated/pyfcirt.trait_summary.md) | Summarize population trait means, standard deviations, and correlations from uniquely labelled samples. |
+| [`model.trait_summary()`](reference/generated/pyfcirt.trait_summary.md) | Summarize `trait_mean`, `trait_sd`, and `trait_correlation` from uniquely labelled samples. |
 | [`model.idata.posterior["theta"]`](reference/results.md#inspect-or-export-results) | Access the posterior draws for each respondent's trait scores. |
 | [`model.parameter_point()`](reference/generated/pyfcirt.parameter_point.md) | Extract posterior means or one joint draw as labelled final parameter values. |
 | [`fc.plot_ridge()`](reference/generated/pyfcirt.plot_ridge.md) | Plot selected trait scores from a posterior dataset or a tree containing a `posterior` group. |
 | [`model.information()`](reference/generated/pyfcirt.information.md) | Evaluate how much measurement information the responses provide at a trait level. |
 | [`model.reliability()`](reference/generated/pyfcirt.reliability.md) | Estimate score reliability from posterior trait scores and their uncertainty. |
-| [`model.information_reliability()`](reference/generated/pyfcirt.information_reliability.md) | Approximate score reliability from Fisher information and the population covariance. |
+| [`model.information_reliability()`](reference/generated/pyfcirt.information_reliability.md) | Approximate reliability for a common form without active respondent DIF. |
 
 Analysis uses the prepared fixed values or the result tree's `fixed_parameters` group.
 Empty spike-and-slab DIF summaries retain their Bayes factor status and posterior inclusion probability columns.

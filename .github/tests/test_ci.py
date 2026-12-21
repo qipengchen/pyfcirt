@@ -48,6 +48,8 @@ class CITests(unittest.TestCase):
             "inputs": {"summary", "information", "dif_evidence", "scoring", "simulation"},
             "labels": {"summary", "dif_evidence", "plotting"},
             "output": {"summary"},
+            "observed": {"summary", "plotting", "checks"},
+            "coefficients": {"summary", "model", "io"},
         }
         for module, required in cases.items():
             with self.subTest(module=module):
@@ -116,6 +118,8 @@ class CITests(unittest.TestCase):
             "pyfcirt/analysis/labels.py",
             "pyfcirt/analysis/output.py",
             "pyfcirt/analysis/prediction.py",
+            "pyfcirt/analysis/observed.py",
+            "pyfcirt/analysis/coefficients.py",
             "pyfcirt/analysis/summary.py",
             "pyfcirt/analysis/dif.py",
             "pyfcirt/analysis/description.py",
