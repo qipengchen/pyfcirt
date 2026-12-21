@@ -36,7 +36,7 @@ data = fc.ItemInput(
         'item_id': ['a', 'b', 'a', 'b'], 'response': [0, 1, 1, 0]}), format='item_long'),
     model='DichotomousIRT',
 )
-model = fc.Model(fc.PreparedInputs.from_inputs(data))
+model = fc.Model(fc.PreparedData.from_inputs(data))
 native = model.build()
 point = native.initial_point()
 assert np.isfinite(native.compile_logp()(point))

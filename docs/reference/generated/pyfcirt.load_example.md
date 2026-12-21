@@ -36,6 +36,8 @@ ExampleData
   is recorded in `metadata["selection"]["resource"]` as `n<N>.json.gz` (for
   example, `n100.json.gz`). Pass `bundle.data` to
   `Model.prepare()`. Companion tables retain source row order, so match by ID.
+  Each channel keeps its per-unit settings in a dictionary keyed by the
+  original ID, such as `bundle.data.blocks["B1"]` for a single FC channel.
 
 ## Notes
 

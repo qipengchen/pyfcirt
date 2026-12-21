@@ -8,10 +8,11 @@ Declare an individual-item design and its recorded answers.
 
 ## Parameters
 
-`design` : pandas.DataFrame, str, ItemDesignMapping or mapping
+`design` : pandas.DataFrame, str or mapping
 : For a table, provide `item_id` and `trait`, with one row per
   item–trait combination. For a string, list the items for each trait under
-  `[traits]`. An item may measure multiple traits.
+  `[traits]`. For a mapping, use `{"traits": {"anxiety": ["I1", "I2"]}}`.
+  Listing an item under multiple traits gives it a loading on each trait.
 
 `responses` : ResponseTable
 : In `item_long`, use `person_id`, `item_id` and `response`.
@@ -25,8 +26,9 @@ Declare an individual-item design and its recorded answers.
 : Complete, consecutive integer codes in increasing order, including any
   unobserved categories. Default: `(0, 1)`.
 
-`items` : sequence of ItemOverride or mapping
-: Per-item model or category overrides. Default: `()`.
+`items` : mapping
+: Map each item ID to a dictionary containing `model`, `categories` or both.
+  Omitted fields inherit their settings. The default is an empty dictionary.
 
 `administration` : pandas.DataFrame or None
 : Optional `person_id`, `item_id` and `status` table. The default uses
@@ -35,7 +37,7 @@ Declare an individual-item design and its recorded answers.
 ## Returns
 
 ItemInput
-: A declaration ready for `Model.prepare()` or `PreparedInputs.from_inputs()`.
+: A declaration ready for `Model.prepare()` or `PreparedData.from_inputs()`.
 
 ## Notes
 
@@ -84,7 +86,7 @@ mixed = fc.ItemInput(
     answers,
     model="GPCM",
     categories=(0, 1, 2, 3, 4),
-    items=(fc.ItemOverride("I3", model="DichotomousIRT", categories=(0, 1)),),
+    items={"I3": {"model": "DichotomousIRT", "categories": (0, 1)}},
 )
 print(fc.data_coverage(fc.Model().prepare(mixed)).to_string())
 ```

@@ -8,34 +8,12 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pandas as pd
 
-from pyfcirt.analysis.output import fixed_entries, fixed_reference
-from pyfcirt.data.prepare import resolve_prepared_inputs
-from pyfcirt.models.priors import PriorPreparation
+from pyfcirt.analysis import inputs, labels, samples
+from pyfcirt.models.priors import PriorPreparation, describe_prior, prior_support
+from pyfcirt.runtime import RuntimeOwner
 
 if TYPE_CHECKING:
-    from pyfcirt.data.prepare import PreparedInputs
-    from pyfcirt.model import Model
-
-
-def model_response_format(model, response_format):
-    return f"{model} / {response_format}" if response_format else model
-
-
-MEASUREMENT_GROUP = ("channel", "model_response_format", "link", "size", "n_categories")
-
-
-def measurement_table(prepared):
-    arrays = prepared.constant_data.variables
-    table = pd.DataFrame(
-        prepared.measurement_overview,
-        columns=["size", "link", "link_multiplier", "n_categories", "n_response_categories"],
-    )
-    models, formats = (arrays[name].values for name in ("unit_model", "unit_response_format"))
-    return table.rename_axis("unit_index").assign(
-        channel=arrays["unit_channel"].values,
-        unit=arrays["unit_id"].values,
-        model_response_format=list(map(model_response_format, models, formats)),
-    )
+    from pyfcirt.data.prepare import PreparedData
 
 
 def _value_text(value, *, details=False):
@@ -55,8 +33,6 @@ def _value_text(value, *, details=False):
 
 def _prior_text(prior, *, details=False, multiplier=None):
     """Format saved native arguments without restoring a distribution or sampler transform."""
-    from pyfcirt.models.priors import describe_prior
-
     family, arguments = describe_prior(prior)
     parameters = []
     for label, values in arguments:
@@ -84,50 +60,48 @@ class _LawPart(NamedTuple):
     shared: bool
 
 
-def _add_law(
-    laws,
-    block,
-    model,
-    selected,
-    law,
-    unit_membership,
-    unit_models,
-    *,
-    role=None,
-    is_fixed=False,
-    identity=None,
-):
-    kind = block.kind
-    if not len(selected) or (kind == "trait_correlation" and is_fixed):
-        return
-    memberships = [unit_membership.get((kind, entry), ()) for entry in selected]
-    units = {unit for members in memberships for unit in members}
-    applicable = model or ", ".join(dict.fromkeys(unit_models[unit] for unit in sorted(units)))
-    label = "R" if kind == "trait_correlation" else kind
-    if role is not None and block.orientation is not None:
-        label += f" ({role})"
-    shared = any(len(members) > 1 for members in memberships)
-    key = _LawKey(applicable, label, law, identity, is_fixed)
-    laws.setdefault(key, []).append(_LawPart(len(selected), units, shared))
+def _active_regressions(parameters, fixed):
+    """Conditioning a baseline removes its prior regression. Person offsets still apply."""
+    for plan in parameters.regressions:
+        targets = tuple(
+            target
+            for target in plan.targets
+            if plan.person_effects or target.kind == "theta" or target.kind not in fixed
+        )
+        if targets:
+            yield plan, targets
 
 
-def _model_laws(prepared, fixed, active, *, details):
-    """Describe declared laws for the canonical entries supplied by each binding."""
-    population_ids = {block.binding_id for block in prepared.population.blocks}
-    unit_membership = {}
-    for entry, unit in prepared.parameter_units.unit_index.items():
-        unit_membership.setdefault(entry, []).append(unit)
-    unit_models = prepared.constant_data.unit_model.values
-    conditionals = {
-        (target.binding_id, target.prior_role): target
-        for plan, targets in active
-        if not plan.person_effects
-        for target in targets
-    }
-    laws, regressions, known_population = {}, [], {}
-    active_regression_blocks = set()
+def _dif_law_text(plan, fixed):
+    """Explain how native coefficient templates become fitted-unit offsets."""
+    if "regression_coefficient" in fixed:
+        yield "Fixed coefficients applied to current respondent predictors"
+    elif (strength := plan.dif_strength) is not None:
+        variable = "lambda²" if strength.squared else "lambda"
+        if strength.untruncated is None:
+            law = _prior_text(strength.prior)
+        else:
+            lower, upper = prior_support(strength.prior)
+            bounds = f"[{_value_text(lower)}, {_value_text(upper)}]"
+            law = f"{_prior_text(strength.untruncated)} truncated to {bounds}"
+        yield f"Shared strength across pools and terms, {variable} ~ {law}"
+        if strength.upper is not None:
+            yield "Effective law = normalized conditional PairwiseL1 at strength lambda"
+        elif strength.pairwise:
+            yield "Effective law = unit PairwiseL1 / lambda"
+        else:
+            yield "Laplace scale = template scale / lambda"
+    if plan.residual_sd_block is not None:
+        terms = plan.design.term.values
+        scaled = plan.standardized_coefficients
+        yield "Scaled by regression_sd: " + ", ".join(terms[scaled.any(axis=0)])
+        if not scaled.all():
+            yield "Fitted units: " + ", ".join(terms[(~scaled).any(axis=0)])
+
+
+def _regression_text(active, unit_models, fixed, *, mixed):
+    lines = []
     for plan, targets in active:
-        active_regression_blocks.update(block.binding_id for block in plan.blocks)
         if targets[0].kind == "theta":
             continue
         pools = {pool for target in targets for pool in target.pool_index}
@@ -140,15 +114,77 @@ def _model_laws(prepared, fixed, active, *, details):
                 for target in targets
             )
         )
-        regressions.append((plan, ", ".join(target_names), applicable, len(pools), scale))
+        heading = "DIF" if plan.person_effects else "Regression"
+        lines.append(f"{heading}: {', '.join(target_names)} ~ {plan.formula}")
+        names = ", ".join(applicable) + "; " if mixed else ""
+        lines.append(f"  {names}{scale}; {len(pools)} independent parameter pool(s)")
+        if plan.person_effects:
+            lines.extend(f"  {line}" for line in _dif_law_text(plan, fixed))
+            reference = (
+                {":".join(plan.group_columns): plan.group_levels[0]}
+                if plan.group_columns
+                else {
+                    record.name: record.levels[0]
+                    for record in plan.feature_records
+                    if record.kind == "category"
+                }
+            )
+            if reference:
+                lines.append(f"  Reference levels: {reference}")
+    return lines
+
+
+def _prior_law(block, role, conditional, *, details):
+    """Render a conditional or ordinary prior while retaining its grouping identity."""
+    if conditional is not None:
+        scheme = conditional.conditional
+        law = f"conditional {scheme['family']}(mu=X @ regression_coefficient, sigma=regression_sd"
+        law += f", bounds={scheme['bounds']!r}" if scheme["bounds"] is not None else ""
+        law += ")" + ("; log scale" if scheme["link"] == "log" else "")
+        law += f"; noncentered={conditional.noncentered}" if details else ""
+        identity = None
+    else:
+        prior = block.priors[str(role)]
+        multiplier = None
+        if block.scale_kind is not None:
+            multiplier = (
+                f"sqrt({block.scale_kind})"
+                if block.scale_power == 0.5
+                else block.scale_kind
+                if block.scale_power == 1
+                else f"{block.scale_kind}**{block.scale_power}"
+            )
+        law = _prior_text(prior, details=details, multiplier=multiplier)
+        identity = PriorPreparation.key(prior)
+        if block.bounds is not None:
+            lower_kind, _, upper = block.bounds
+            law = f"Truncated({law}, lower={lower_kind}, upper={upper})"
+    return law + ("; ordered" if block.ordered else ""), identity
+
+
+def _model_laws(prepared, fixed, active, *, details):
+    """Describe declared laws for the canonical entries supplied by each binding."""
+    population_ids = {block.binding_id for block in prepared.parameters.population.blocks}
+    unit_membership = {}
+    for entry, unit in prepared.parameter_unit_table().unit_index.items():
+        unit_membership.setdefault(entry, []).append(unit)
+    unit_models = prepared.design.unit_models
+    conditionals = {
+        (target.binding_id, target.prior_role): target
+        for plan, targets in active
+        if not plan.person_effects
+        for target in targets
+    }
+    laws, known_population = {}, {}
+    active_regression_blocks = {block.binding_id for plan, _ in active for block in plan.blocks}
     entries_by_binding, templates = {}, {}
-    for layout in prepared.parameters:
+    for layout in prepared.parameters.layouts.values():
         owners = layout.entry_data.binding_id.values
         entries_by_binding.update(pd.RangeIndex(len(owners)).groupby(owners))
-        templates[layout.kind] = fixed_entries(layout, fixed)
+        templates[layout.kind] = samples.fixed_entries(layout, fixed)
 
     supplied_covariance = "covariance" in fixed
-    for block in prepared.blocks:
+    for block in prepared.parameters.blocks:
         if (positions := entries_by_binding.get(block.binding_id)) is None:
             continue
         entries = positions.to_numpy()
@@ -175,74 +211,41 @@ def _model_laws(prepared, fixed, active, *, details):
                 continue
         model = "Population" if population else "Regression" if component == "regression" else None
 
+        parts = []
         known = entries[fixed_mask]
-        if supplied and not details:
-            _add_law(
-                laws,
-                block,
-                model,
-                known,
-                "supplied parameter values",
-                unit_membership,
-                unit_models,
-                is_fixed=True,
-            )
-        else:
-            known_values = values.ravel()[known]
-            for value in np.unique(known_values):
-                _add_law(
-                    laws,
-                    block,
-                    model,
-                    known[known_values == value],
-                    "fixed=" + _value_text(value),
-                    unit_membership,
-                    unit_models,
-                    is_fixed=True,
-                )
-        roles = prepared.parameter_layouts[kind].entry_data.prior_role.values[entries]
+        if len(known) and kind != "trait_correlation":
+            if supplied and not details:
+                parts.append((known, "supplied parameter values", None, None))
+            else:
+                known_values = values.ravel()[known]
+                for value in np.unique(known_values):
+                    parts.append(
+                        (known[known_values == value], "fixed=" + _value_text(value), None, None)
+                    )
+        roles = prepared.parameters.layouts[kind].entry_data.prior_role.values[entries]
         for role in dict.fromkeys(roles[~fixed_mask]):
             if not role:
                 continue
             conditional = conditionals.get((block.binding_id, role))
-            if conditional is not None:
-                scheme = conditional.conditional
-                law = (
-                    f"conditional {scheme['family']}(mu=X @ regression_coefficient, "
-                    "sigma=regression_sd"
-                )
-                law += f", bounds={scheme['bounds']!r}" if scheme["bounds"] is not None else ""
-                law += ")" + ("; log scale" if scheme["link"] == "log" else "")
-                law += f"; noncentered={conditional.noncentered}" if details else ""
-                identity = None
-            else:
-                prior = block.priors[str(role)]
-                multiplier = None
-                if block.scale_kind is not None:
-                    multiplier = (
-                        f"sqrt({block.scale_kind})"
-                        if block.scale_power == 0.5
-                        else block.scale_kind
-                        if block.scale_power == 1
-                        else f"{block.scale_kind}**{block.scale_power}"
-                    )
-                law = _prior_text(prior, details=details, multiplier=multiplier)
-                identity = PriorPreparation.key(prior)
-                if block.bounds is not None:
-                    lower_kind, _, upper = block.bounds
-                    law = f"Truncated({law}, lower={lower_kind}, upper={upper})"
-            _add_law(
-                laws,
-                block,
-                model,
-                entries[(roles == role) & ~fixed_mask],
-                law + ("; ordered" if block.ordered else ""),
-                unit_membership,
-                unit_models,
-                role=role,
-                identity=identity,
+            law, identity = _prior_law(block, role, conditional, details=details)
+            parts.append((entries[(roles == role) & ~fixed_mask], law, role, identity))
+
+        for selected, law, role, identity in parts:
+            memberships = [unit_membership.get((kind, entry), ()) for entry in selected]
+            units = {unit for members in memberships for unit in members}
+            applicable = model or ", ".join(
+                dict.fromkeys(unit_models[unit] for unit in sorted(units))
             )
-    return laws, regressions, known_population
+            label = "R" if kind == "trait_correlation" else kind
+            if role is not None and block.dif_strength is not None:
+                label += " (template)"
+            if role is not None and block.orientation is not None:
+                label += f" ({role})"
+            shared = any(len(members) > 1 for members in memberships)
+            key = _LawKey(applicable, label, law, identity, role is None)
+            laws.setdefault(key, []).append(_LawPart(len(selected), units, shared))
+
+    return laws, known_population
 
 
 def _population_text(population, known, regression, *, details):
@@ -270,7 +273,7 @@ def _population_text(population, known, regression, *, details):
     return ["Population:", f"  theta ~ MvNormal(mu={mu}, cov={cov})"]
 
 
-def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str:
+def model_summary(data: RuntimeOwner | PreparedData, *, details: bool = False) -> str:
     """Render the prepared model's measurement, population, and parameter laws.
 
     Args:
@@ -281,36 +284,31 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         A multiline model description.
 
     Raises:
-        TypeError: If data is neither a Model nor PreparedInputs.
+        TypeError: If data is neither a Model nor PreparedData.
     """
 
-    from pyfcirt.model import Model
-
-    prepared = resolve_prepared_inputs(data)
-    constant = prepared.constant_data
-    arrays = constant.variables
-    unit_ids = arrays["unit_id"].values
-    models = list(dict.fromkeys(arrays["unit_model"].values))
+    prepared, fixed, posterior_calibrated = inputs.resolve_prepared_inputs(data)
+    design = prepared.design
+    unit_ids = design.unit_ids
+    models = list(dict.fromkeys(design.unit_models))
     mixed = len(models) > 1
     counts = [
-        f"{constant.sizes[d]:,} {label}"
+        f"{len(prepared.coords[d]):,} {label}"
         for d, label in (
             ("person", "people"),
             ("trait", "traits"),
             ("block", "blocks"),
             ("item", "items"),
         )
-        if constant.sizes[d]
+        if len(prepared.coords[d])
     ]
-    fc_statements = int((arrays["statement_channel"].values == "fc").sum())
+    fc_statements = int((design.statement_channels == "fc").sum())
     if fc_statements:
-        counts.append(
-            f"{fc_statements:,} {'FC statements' if constant.sizes['item'] else 'statements'}"
-        )
+        counts.append(f"{fc_statements:,} {'FC statements' if len(design.items) else 'statements'}")
     lines = [("Models: " if mixed else "Model: ") + ", ".join(models), ", ".join(counts)]
 
-    item_rows = arrays["obs_channel"].values == "items"
-    pair_rows = (arrays["obs_pair"].values >= 0) & ~item_rows
+    item_rows = design.unit_channels[prepared.observations.index.unit] == "items"
+    pair_rows = (prepared.observations.index.pair >= 0) & ~item_rows
     event_counts = [
         (int(pair_rows.sum()), "pair comparisons"),
         (int((~pair_rows & ~item_rows).sum()), "block events"),
@@ -321,11 +319,13 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
     )
 
     lines.append("Measurements:")
-    groups = measurement_table(prepared).groupby(list(MEASUREMENT_GROUP), sort=False, dropna=False)
+    groups = labels.measurement_table(prepared).groupby(
+        list(labels.MEASUREMENT_GROUP), sort=False, dropna=False
+    )
     for (channel, response_format, link, size, categories), group in groups:
         noun = "block" if channel == "fc" else "item"
         unit = group.index[0]
-        label = response_format if mixed else arrays["unit_response_format"].values[unit]
+        label = response_format if mixed else design.response_formats[unit]
         description = f"{len(group)} {noun}{'s' if len(group) != 1 else ''}"
         description += f", size={size}" if noun == "block" else ""
         description += f", link={link}" if pd.notna(link) else ""
@@ -340,21 +340,14 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         if details:
             lines.append("    IDs: " + repr(tuple(group.unit)))
 
-    fixed = fixed_reference(prepared, data.idata if isinstance(data, Model) else None) or {}
-    posterior_calibrated = isinstance(data, Model) and data._posterior_calibrated
+    fixed = fixed or {}
     if posterior_calibrated:
         lines.append("Calibration: posterior approximation")
-    active = []
-    for plan in prepared.regressions:
-        targets = tuple(
-            target for target in plan.targets if target.kind == "theta" or target.kind not in fixed
-        )
-        if targets:
-            active.append((plan, targets))
-    theta = next((plan for plan, targets in active if targets[0].kind == "theta"), None)
-    population = prepared.population
+    active = tuple(_active_regressions(prepared.parameters, fixed))
+    theta = prepared.parameters.theta_regression
+    population = prepared.parameters.population
     with PriorPreparation():
-        laws, regressions, known = _model_laws(prepared, fixed, active, details=details)
+        laws, known = _model_laws(prepared, fixed, active, details=details)
 
     lines += _population_text(population, known, theta, details=details)
     if population.groups:
@@ -366,7 +359,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         if key.model == "Population" and not key.is_fixed:
             count = sum(part.count for part in parts)
             if key.label == "R":
-                shape = prepared.parameter_layouts["trait_correlation"].shape
+                shape = prepared.parameters.layouts["trait_correlation"].shape
                 count = " x ".join(map(str, shape))
             lines.append(f"  {key.label} [{count}] ~ {key.law}")
     if details:
@@ -377,31 +370,13 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         for plan, _ in active:
             settings = plan.design.attrs
             lines.append(
-                "  "
-                + "; ".join(
-                    f"{key}={settings[key]}"
-                    for key in ("center_predictors", "standardize", "coefficient_noncentered")
-                )
+                f"  center_predictors={settings['center_predictors']}; "
+                f"standardize={settings['standardize']}; "
+                f"coefficient_noncentered={plan.blocks[0].noncentered}"
             )
 
-    for plan, target, applicable, count, scale in regressions:
-        heading = "DIF" if plan.person_effects else "Regression"
-        lines.append(f"{heading}: {target} ~ {plan.formula}")
-        names = ", ".join(applicable) + "; " if mixed else ""
-        lines.append(f"  {names}{scale}; {count} independent parameter pool(s)")
-        if plan.person_effects:
-            reference = (
-                {":".join(plan.group_columns): plan.group_levels[0]}
-                if plan.group_columns
-                else {
-                    record.name: record.levels[0]
-                    for record in plan.feature_records
-                    if record.kind == "category"
-                }
-            )
-            if reference:
-                lines.append(f"  Reference levels: {reference}")
-    for (role, formula), anchors in prepared.dif_anchors.items():
+    lines += _regression_text(active, design.unit_models, fixed, mixed=mixed)
+    for (role, formula), anchors in prepared.parameters.dif_anchors.items():
         lines.append(f"DIF anchors ({role} ~ {formula}): {anchors!r}")
 
     sections = {}

@@ -9,7 +9,7 @@ Count administrations, recorded answers and likelihood events before fitting.
 ## Parameters
 
 
-`data` : Model or PreparedInputs
+`data` : Model or PreparedData
 : Prepared design and responses. A posterior is optional.
 
 `by` : {"model", "block", "item"}
@@ -19,6 +19,8 @@ Count administrations, recorded answers and likelihood events before fitting.
 `details` : bool
 : Include response support, link, refusal and nonadministration counts, and
   likelihood-event count. Default: `False`.
+
+For item rows, the link precedes category counts whenever both are shown.
 
 
 ## Returns

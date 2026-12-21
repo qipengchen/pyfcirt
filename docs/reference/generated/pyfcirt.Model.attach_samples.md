@@ -32,6 +32,17 @@ covariates. If the archive contains a fixed calibration snapshot, it must
 agree with the receiving model's point. Failed validation leaves its current
 results available.
 
+Supply canonical variables as data variables in prepared dimension order,
+after explicit, unique `chain` and `draw` labels. Attachment detaches in-memory
+sample buffers. Load file-backed data before closing its source. Root and
+posterior `inference_method` declarations must agree. Either declaration is
+honored alone. Untagged samples retain the legacy MCMC default.
+
+Only posterior scoring rounds accept incoming evidence. Recorded history
+must agree with the prepared calibration and exclude current respondents.
+Affirmation cannot override a conflict. A live original prior can supply
+missing history on affirmation. A restored round requires its saved evidence.
+
 ## Examples
 
 Save the fit from the [HEXACO TIRT calibration](pyfcirt.Model.fit.md) using

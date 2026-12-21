@@ -8,11 +8,15 @@ Declare a forced-choice design and its recorded answers.
 
 ## Parameters
 
-`design` : pandas.DataFrame, str, FCDesignMapping or mapping
+`design` : pandas.DataFrame, str or mapping
 : For a DataFrame, provide `block_id`, `position` (starting at 1 within each
   block), `statement_id`, `trait` and `keying` (+1 or −1). For a string,
   use `[traits]` and `[blocks]` as below. A shared statement ID denotes the
   same statement wherever its measurement specifications are compatible.
+  In a mapping, `traits` maps each trait to its statement IDs and `blocks`
+  maps each block ID to its statements in presentation order. Assign each
+  statement to one trait. Optional `keying` maps statement IDs to signs
+  (+1 or −1), with +1 as the default.
 
 `responses` : ResponseTable
 : Answers in a declared [storage layout](pyfcirt.ResponseTable.md).
@@ -30,8 +34,11 @@ Declare a forced-choice design and its recorded answers.
   first statement) for separate pairs, or the declared event categories for
   ranking tasks. Declare ordinal and continuous pair scales explicitly.
 
-`blocks` : sequence of BlockSpec or mapping
-: Per-block overrides. The default `()` leaves local design settings in place.
+`blocks` : mapping
+: Map each block ID to a dictionary containing any of `model`,
+  `response_format` and `scale`. The default is an empty dictionary.
+  Omitting `response_format` inherits the current setting. An explicit
+  `{"response_format": None}` clears it for direct pair judgments.
 
 `administration` : pandas.DataFrame or None
 : Optional table with `person_id`, `block_id` and `status`. Otherwise
@@ -43,7 +50,7 @@ Declare a forced-choice design and its recorded answers.
 ## Returns
 
 FCInput
-: A declaration ready for `Model.prepare()` or `PreparedInputs.from_inputs()`.
+: A declaration ready for `Model.prepare()` or `PreparedData.from_inputs()`.
 
 ## Notes
 
@@ -105,7 +112,7 @@ B2 still uses complete rankings. Only its measurement model changes.
 mixed = fc.FCInput(
     design,
     fc.ResponseTable(rows, format="block_long"),
-    blocks=(fc.BlockSpec("B2", model="TwoPLRank"),),
+    blocks={"B2": {"model": "TwoPLRank"}},
 )
 print(fc.data_coverage(fc.Model().prepare(mixed)).to_string())
 ```
@@ -120,4 +127,4 @@ TwoPLRank / rank              1     3          2           2          0
 ## See also
 
 [ItemInput](pyfcirt.ItemInput.md) for binary and ordinal items;
-[prepared inputs](pyfcirt.PreparedInputs.from_inputs.md) to combine channels.
+[prepared inputs](pyfcirt.PreparedData.from_inputs.md) to combine channels.

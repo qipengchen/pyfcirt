@@ -12,7 +12,9 @@ import xarray as xr
 from jax.scipy.special import polygamma
 from rich.progress import track
 
-from pyfcirt.analysis.output import read_parameter_point
+from pyfcirt.analysis.inputs import read_parameter_point, sample_source
+from pyfcirt.data.validation import constrain_parameter_point, validate_parameters
+from pyfcirt.runtime import model_runtime
 
 FISHER_BATCH_SIZE = 64
 
@@ -138,22 +140,20 @@ def _aggregate_information(matrices, person, unit, *, n_persons, n_units):
     shape = matrices.shape[-2:]
     block = jnp.zeros((n_persons, n_units, *shape), dtype=matrices.dtype)
     block = block.at[person, unit].add(matrices)
-    return block, jnp.zeros((n_persons, *shape), dtype=matrices.dtype).at[person].add(matrices)
+    return block, block.sum(axis=1)
 
 
-def parameter_point_for_information(model, parameters, draw, theta, *, posterior=None):
-    from pyfcirt.data.prepare import constrain_parameter_point, validate_parameters
-
+def parameter_point_for_information(model, runtime, parameters, draw, theta, *, mcmc=False):
     if parameters is not None and draw is not None:
         raise ValueError("parameters and draw are mutually exclusive")
-    fixed = model._fixed_reference
     if parameters is None:
-        point = read_parameter_point(model, posterior=posterior, draw=draw, theta=theta)
-        return constrain_parameter_point(point, model.prepared.parameter_layouts, fixed)
+        source = sample_source(model, runtime.fixed_reference, mcmc=mcmc)
+        point = read_parameter_point(source, draw=draw, theta=theta)
+        return constrain_parameter_point(point, source.prepared.parameters.layouts, source.fixed)
     return validate_parameters(
         model.prepared,
         parameters,
-        fixed_parameters=fixed,
+        fixed_parameters=runtime.fixed_reference,
         include_theta=True,
         theta=theta,
     )
@@ -176,13 +176,15 @@ def information(
     An explicit parameter point supports upstream MAP/VI/SMC analyses without
     introducing an estimator adapter or interpreting optimizer-space covariance.
     """
+
     if not isinstance(include_intermediates, bool) or not isinstance(store, bool):
         raise TypeError("include_intermediates and store must be boolean")
-    point = parameter_point_for_information(model, parameters, draw, theta)
-    built = model._bindings
-    constant = built.prepared.constant_data
-    trait_count = constant.sizes["trait"]
-    matrices = jnp.zeros((constant.sizes["obs"], trait_count, trait_count))
+    runtime = model_runtime(model)
+    point = parameter_point_for_information(model, runtime, parameters, draw, theta)
+    built = runtime.bindings
+    prepared = built.prepared
+    trait_count = len(prepared.coords["trait"])
+    matrices = jnp.zeros((len(prepared.coords["obs"]), trait_count, trait_count))
     extra, numerical_checks = {}, {}
     responses = track(
         built.iter_response_parameters(point),
@@ -207,44 +209,44 @@ def information(
         if scores is not None:
             beta = batch.likelihood_kind == "beta"
             axis = f"{batch.name}_beta_parameter" if beta else batch.category_dim
-            labels = ["alpha", "beta"] if beta else constant[axis].values
+            labels = ["alpha", "beta"] if beta else prepared.coords[axis]
             label = "shape_jacobian" if beta else "scores"
             extra[f"{batch.name}_{label}"] = xr.DataArray(
                 np.asarray(scores),
                 dims=(batch.obs_dim, axis, "trait"),
                 coords={
-                    batch.obs_dim: constant[batch.obs_dim].values,
+                    batch.obs_dim: prepared.coords[batch.obs_dim],
                     axis: labels,
-                    "trait": constant.trait.values,
+                    "trait": prepared.coords["trait"],
                 },
             )
     block, test = _aggregate_information(
         matrices,
-        constant.obs_person.values,
-        constant.obs_unit.values,
-        n_persons=constant.sizes["person"],
-        n_units=constant.sizes["unit"],
+        prepared.observations.index.person,
+        prepared.observations.index.unit,
+        n_persons=len(prepared.coords["person"]),
+        n_units=len(prepared.coords["unit"]),
     )
     result = xr.Dataset(
         extra,
         coords={
-            "person": constant.person.values,
-            "trait": constant.trait.values,
-            "trait_aux": constant.trait_aux.values,
+            "person": prepared.coords["person"],
+            "trait": prepared.coords["trait"],
+            "trait_aux": prepared.coords["trait_aux"],
         },
     )
     for channel, axis in (("fc", "block"), ("items", "item")):
-        selected = np.flatnonzero(constant.unit_channel.values == channel)
+        selected = np.flatnonzero(prepared.design.unit_channels == channel)
         if len(selected):
             result[f"{axis}_information"] = xr.DataArray(
                 np.asarray(block[:, selected]),
                 dims=("person", axis, "trait", "trait_aux"),
-                coords={axis: constant[axis].values},
+                coords={axis: prepared.coords[axis]},
             )
     result["test_information"] = ("person", "trait", "trait_aux"), np.asarray(test)
     if include_intermediates:
         result["observation_information"] = (("obs", "trait", "trait_aux"), np.asarray(matrices))
-        result = result.assign_coords(obs=constant.obs.values)
+        result = result.assign_coords(obs=prepared.coords["obs"])
     result.attrs.update(
         information_kind="expected_likelihood_fisher",
         prior_information=0,
@@ -253,12 +255,10 @@ def information(
         else "posterior_mean"
         if draw is None
         else "joint_draw",
-        inference_method=point.attrs.get(
-            "inference_method", model.idata.attrs.get("inference_method", "external")
-        ),
+        inference_method=point.attrs.get("inference_method", "external"),
         numerical_checks=json.dumps(numerical_checks),
         scope="sum of fitted measurement factors; TIRT uses working pairwise independence",
     )
     if store:
-        model._publish_outputs({"information": result, "information/parameters": point})
+        runtime.publish_outputs({"information": result, "information/parameters": point})
     return result

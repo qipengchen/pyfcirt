@@ -42,7 +42,7 @@ import pyfcirt as fc
 
 declaration = fc.GGUM()
 example = fc.load_example("simulated_mggum", model=declaration, n_persons=3)
-prepared = fc.PreparedInputs.from_inputs(example.data)
+prepared = fc.PreparedData.from_inputs(example.data)
 print(fc.data_coverage(prepared).to_string())
 ```
 

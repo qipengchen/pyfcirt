@@ -7,54 +7,124 @@ import subprocess
 from pathlib import Path
 
 DATA = "tests/data/test_*.py"
-DOWNSTREAM = "tests/test_composition.py tests/test_scoring.py tests/test_io.py"
-PREDICTION = "tests/test_predictive.py tests/test_checks.py"
-INFORMATION = "tests/test_information*.py tests/test_reliability.py"
-MODEL = "tests/models/test_*.py tests/test_distributions.py tests/test_model.py"
-REGRESSION = (
-    f"tests/data/test_covariates.py tests/test_summary.py tests/test_priors.py {DOWNSTREAM}"
+COVARIATES = "tests/covariates/test_*.py"
+MODELS = "tests/models/**/test_*.py"
+ANALYSIS = "tests/analysis/test_*.py"
+INFERENCE = "tests/inference/test_*.py"
+SCORING = "tests/scoring/test_*.py"
+COMMON = "tests/common/test_*.py"
+GOLDEN = "tests/data/test_redesign_golden.py"
+PERSISTENCE = "tests/integration/test_io.py"
+MCMC_SMOKE = "tests/integration/test_mcmc_smoke.py"
+
+# Select whole files when an end-to-end behavior spans several owners.
+PUBLIC_MODEL = (
+    "tests/test_model.py tests/test_fit.py tests/test_config.py tests/test_runtime.py "
+    "tests/models/test_assembly.py tests/analysis/test_publication.py "
+    "tests/analysis/test_description.py"
 )
+SUMMARIES = (
+    "tests/analysis/test_summary.py tests/analysis/test_coefficients.py "
+    "tests/analysis/test_regression_coefficients.py tests/analysis/test_traits.py "
+    "tests/analysis/test_labels.py tests/analysis/test_observed.py tests/analysis/test_output.py "
+    "tests/analysis/test_description.py tests/analysis/test_samples.py tests/test_model.py"
+)
+INFORMATION = (
+    "tests/analysis/test_information*.py tests/analysis/test_reliability.py "
+    "tests/analysis/test_checks.py tests/analysis/test_inputs.py tests/analysis/test_samples.py "
+    "tests/analysis/test_publication.py tests/data/test_validation.py "
+    f"tests/test_model.py {PERSISTENCE}"
+)
+RESULT_CONSUMERS = (
+    f"{ANALYSIS} {PUBLIC_MODEL} {SCORING} {PERSISTENCE} tests/test_simulation.py "
+    "tests/models/test_composition.py tests/data/test_design.py"
+)
+BINDINGS = (
+    f"{COVARIATES} tests/data/test_targets.py tests/data/test_regressions.py "
+    "tests/data/test_prepare.py tests/data/test_generation.py"
+)
+REGRESSION_CONSUMERS = f"{BINDINGS} {MODELS} {RESULT_CONSUMERS} {GOLDEN}"
+MEASUREMENT_CONSUMERS = (
+    f"{MODELS} {INFERENCE} {COMMON} {RESULT_CONSUMERS} {GOLDEN} "
+    "tests/data/test_constraints.py tests/data/test_regressions.py "
+    "tests/covariates/test_pairwise.py tests/covariates/test_spike_slab.py"
+)
+CONSTRUCTION = f"{MEASUREMENT_CONSUMERS} {BINDINGS}"
+MODEL_RUNTIME = f"{CONSTRUCTION} {DATA} tests/test_plotting.py"
+INFERENCE_CONSUMERS = (
+    f"{INFERENCE} {PUBLIC_MODEL} "
+    "tests/models/thurstonian/test_gtum.py tests/analysis/test_checks.py"
+)
+VALIDATION = f"{COMMON} {DATA} {REGRESSION_CONSUMERS}"
+EXAMPLES = (
+    "tests/data/test_examples.py tests/test_simulation.py tests/data/test_validation.py "
+    "tests/models/test_specification.py tests/models/test_priors.py tests/scoring/test_transfer.py "
+    "tests/analysis/test_coefficients.py tests/analysis/test_description.py "
+    "tests/analysis/test_publication.py"
+)
+EXAMPLE_DATA = (
+    f"{EXAMPLES} {PERSISTENCE} tests/data/test_design.py tests/models/test_assembly.py "
+    "tests/test_runtime.py tests/analysis/test_samples.py tests/scoring/test_scoring.py"
+)
+OBSERVED = f"{SUMMARIES} tests/test_plotting.py tests/data/test_comparisons.py"
 
 # Files with narrower or wider consumers override their directory's ordinary scope.
 RULES = {
-    "pyfcirt/data/examples.py": "tests/test_datasets.py tests/test_simulation.py",
-    "pyfcirt/data/grouping.py": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
-    "pyfcirt/data/regressions.py": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
-    "pyfcirt/config.py": f"{MODEL} {REGRESSION}",
-    "pyfcirt/analysis/summary.py": "tests/test_summary.py tests/test_checks.py",
-    "pyfcirt/analysis/traits.py": "tests/test_summary.py",
+    "pyfcirt/data/examples.py": EXAMPLES,
+    "pyfcirt/data/regressions.py": REGRESSION_CONSUMERS,
+    "pyfcirt/data/targets.py": REGRESSION_CONSUMERS,
+    "pyfcirt/models/assembly.py": CONSTRUCTION,
+    "pyfcirt/models/specification.py": f"{CONSTRUCTION} {DATA}",
+    "pyfcirt/models/graph.py": CONSTRUCTION,
+    "pyfcirt/models/priors.py": CONSTRUCTION,
+    "pyfcirt/models/population.py": CONSTRUCTION,
+    "pyfcirt/config.py": CONSTRUCTION,
+    "pyfcirt/analysis/samples.py": RESULT_CONSUMERS,
+    "pyfcirt/analysis/inputs.py": RESULT_CONSUMERS,
+    "pyfcirt/analysis/publication.py": f"{RESULT_CONSUMERS} tests/inference/test_gtum.py",
+    "pyfcirt/analysis/labels.py": f"{OBSERVED} tests/analysis/test_dif.py",
+    "pyfcirt/analysis/output.py": SUMMARIES,
+    "pyfcirt/analysis/description.py": REGRESSION_CONSUMERS,
+    "pyfcirt/analysis/dif.py": REGRESSION_CONSUMERS,
+    "pyfcirt/analysis/observed.py": f"{OBSERVED} tests/analysis/test_checks.py",
+    "pyfcirt/analysis/coefficients.py": f"{RESULT_CONSUMERS} {BINDINGS}",
+    "pyfcirt/analysis/summary.py": f"{SUMMARIES} tests/analysis/test_checks.py",
+    "pyfcirt/analysis/traits.py": REGRESSION_CONSUMERS,
     "pyfcirt/analysis/prediction.py": (
-        f"{PREDICTION} {INFORMATION} {DOWNSTREAM} tests/test_model_comparison.py"
+        f"{RESULT_CONSUMERS} tests/data/test_prepare.py tests/data/test_regressions.py "
+        "tests/data/test_targets.py tests/data/test_comparisons.py"
     ),
-    "pyfcirt/analysis/checks.py": "tests/test_checks.py tests/test_plotting.py",
+    "pyfcirt/analysis/checks.py": (
+        "tests/analysis/test_checks.py tests/test_plotting.py tests/test_model.py "
+        f"tests/data/test_comparisons.py {PERSISTENCE}"
+    ),
     "pyfcirt/analysis/information.py": INFORMATION,
-    "pyfcirt/analysis/reliability.py": "tests/test_reliability.py",
-    "pyfcirt/analysis/comparison.py": "tests/test_model_comparison.py",
-    "pyfcirt/analysis/__init__.py": (
-        f"{PREDICTION} {INFORMATION} tests/test_summary.py tests/test_model_comparison.py"
+    "pyfcirt/analysis/reliability.py": "tests/analysis/test_reliability.py",
+    "pyfcirt/analysis/comparison.py": "tests/analysis/test_comparison.py",
+    "pyfcirt/analysis/__init__.py": f"{ANALYSIS} tests/test_model.py",
+    "pyfcirt/common/__init__.py": VALIDATION,
+    "pyfcirt/common/validation.py": VALIDATION,
+    "pyfcirt/inference/__init__.py": INFERENCE_CONSUMERS,
+    "pyfcirt/inference/gtum.py": INFERENCE_CONSUMERS,
+    "pyfcirt/inference/runner.py": INFERENCE_CONSUMERS,
+    "pyfcirt/inference/task.py": INFERENCE_CONSUMERS,
+    "pyfcirt/inference/conditional_mode.py": INFERENCE_CONSUMERS,
+    "pyfcirt/model.py": MODEL_RUNTIME,
+    "pyfcirt/runtime.py": MODEL_RUNTIME,
+    "pyfcirt/__init__.py": MODEL_RUNTIME,
+    "pyfcirt/simulation.py": (
+        f"{DATA} {COMMON} {BINDINGS} {RESULT_CONSUMERS} tests/models/test_graph.py"
     ),
-    "pyfcirt/models/priors.py": f"{MODEL} {REGRESSION} {PREDICTION}",
-    "pyfcirt/models/population.py": f"{MODEL} {REGRESSION} {PREDICTION}",
-    "pyfcirt/models/thurstonian/gtum.py": (
-        f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_gtum_*.py"
-    ),
-    "pyfcirt/analysis/output.py": f"{DOWNSTREAM} {PREDICTION} tests/test_model.py",
-    "pyfcirt/model.py": f"{MODEL} {DOWNSTREAM} {PREDICTION} tests/test_summary.py",
-    "pyfcirt/__init__.py": f"{MODEL} {DOWNSTREAM} {PREDICTION} tests/test_summary.py",
-    "pyfcirt/simulation.py": "tests/test_simulation.py tests/test_datasets.py",
-    "pyfcirt/plotting.py": "tests/test_plotting.py",
-    "scripts/install_env.py": "tests/test_install_env.py",
+    "pyfcirt/plotting.py": f"{OBSERVED} tests/analysis/test_checks.py",
+    "scripts/install_env.py": "tests/integration/test_install_env.py",
     "scripts/execute_tutorial.py": "tests/integration/test_notebook_runner.py",
-    "pyproject.toml": "tests/test_install_env.py tests/test_model.py tests/test_io.py",
 }
 FOLDERS = {
-    "pyfcirt/data": (
-        f"{DATA} {MODEL} {DOWNSTREAM} {PREDICTION} tests/test_priors.py tests/test_summary.py"
-    ),
-    "pyfcirt/models": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_priors.py",
-    "pyfcirt/models/thurstonian": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION}",
-    "pyfcirt/covariates": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
-    "pyfcirt/scoring": "tests/test_scoring.py tests/test_io.py",
+    "pyfcirt/data": VALIDATION,
+    "pyfcirt/models": MEASUREMENT_CONSUMERS,
+    "pyfcirt/models/thurstonian": MEASUREMENT_CONSUMERS,
+    "pyfcirt/covariates": REGRESSION_CONSUMERS,
+    "pyfcirt/scoring": REGRESSION_CONSUMERS,
 }
 CI_FILES = {
     ".github/workflows/ci.yml",
@@ -66,7 +136,19 @@ CI_FILES = {
 R_API_FILES = {
     "pyfcirt/__init__.py",
     "pyfcirt/model.py",
+    "pyfcirt/runtime.py",
+    "pyfcirt/scoring/__init__.py",
+    "pyfcirt/scoring/scoring.py",
+    "pyfcirt/scoring/approximation.py",
+    "pyfcirt/simulation.py",
+    "pyfcirt/analysis/samples.py",
+    "pyfcirt/analysis/publication.py",
+    "pyfcirt/analysis/inputs.py",
+    "pyfcirt/analysis/labels.py",
     "pyfcirt/analysis/output.py",
+    "pyfcirt/analysis/prediction.py",
+    "pyfcirt/analysis/observed.py",
+    "pyfcirt/analysis/coefficients.py",
     "pyfcirt/analysis/summary.py",
     "pyfcirt/analysis/dif.py",
     "pyfcirt/analysis/description.py",
@@ -129,29 +211,33 @@ def select(root, changes, *, full=False):
             reason = "CI self-checks only"
         elif name.startswith("r/"):
             reason = "R interface tests"
-        elif name == "tests/integration/test_mcmc_smoke.py":
+        elif name == "pyproject.toml":
+            reason = "Project dependencies or test configuration changed"
+            plan["fallback"].append(reason)
+        elif name == MCMC_SMOKE:
             reason = "manual MCMC smoke tests only"
         elif name.startswith("tests/"):
             if path.name.startswith("test_") and path.suffix == ".py":
-                if path.is_file():
-                    tests.add(name)
-                elif status != "R-old":
-                    plan["fallback"].append(f"Deleted test {name}")
+                if status != "R-old":
+                    if status == "D" or not path.is_file():
+                        plan["fallback"].append(f"Deleted test {name}")
+                    else:
+                        tests.add(name)
                 reason = "changed test (renames select the destination)"
             else:
                 plan["fallback"].append(f"Shared test helper {name}")
                 reason = "shared helper affects multiple modules"
         elif patterns or name.startswith("pyfcirt/_example_data/"):
-            patterns = (
-                patterns or "tests/test_datasets.py tests/test_simulation.py tests/test_io.py"
-            )
-            for pattern in patterns.split():
-                matches = list(root.glob(pattern))
+            for pattern in (patterns or EXAMPLE_DATA).split():
+                matches = {
+                    p.relative_to(root).as_posix() for p in root.glob(pattern) if p.is_file()
+                }
+                matches.discard(MCMC_SMOKE)
                 if not matches:
                     plan["fallback"].append(f"Missing test mapping {pattern} for {name}")
-                tests.update(p.relative_to(root).as_posix() for p in matches if p.is_file())
+                tests.update(matches)
             reason = "declared owner and downstream tests"
-        elif name.startswith("docs/") or name == "README.md":
+        elif name.startswith("docs/") or name in {"README.md", "PROJECT_RULES.md"}:
             reason = "documentation syntax and local links only"
             if path.is_file() and path.suffix in {".md", ".ipynb"}:
                 docs.add(name)

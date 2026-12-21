@@ -21,14 +21,15 @@ from pytensor.graph.traversal import ancestors, graph_inputs
 from pytensor.tensor.variable import TensorVariable
 
 from pyfcirt.covariates.model import build_regressions
-from pyfcirt.data.coordinates import identity_digest
+from pyfcirt.data.projection import identity_digest
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.graph import ParameterFactory, ResponseBinding, register_response, slot_values
 from pyfcirt.models.population import MARGINAL_CORRELATION, PopulationFactory
 from pyfcirt.models.priors import prior_coordinates
 
 if TYPE_CHECKING:
-    from pyfcirt.data.prepare import PreparedInputs
+    from pyfcirt.data.encoding import PreparedBatch
+    from pyfcirt.data.prepare import PreparedData
     from pyfcirt.scoring.approximation import PosteriorApproximation
 
 
@@ -37,9 +38,9 @@ class ModelGraph:
     """Hold actual nodes once; graph objects and caches never become saved state."""
 
     model: pm.Model
-    prepared: PreparedInputs
+    prepared: PreparedData
     parameters: dict[str, TensorVariable]
-    responses: tuple[ResponseBinding, ...] = ()
+    responses: tuple[ResponseBinding[PreparedBatch], ...] = ()
     sampling_outputs: frozenset[str] = frozenset()
     _forward: bool = field(default=False, repr=False)
     _calibration_graph: tuple[pm.Model, dict[str, TensorVariable]] | None = field(
@@ -54,25 +55,28 @@ class ModelGraph:
 
     @classmethod
     def build(
-        cls, prepared: PreparedInputs, *, approximation: PosteriorApproximation | None = None
+        cls, prepared: PreparedData, *, approximation: PosteriorApproximation | None = None
     ) -> ModelGraph:
         """Assemble frozen scopes; this is the only actual PyMC construction path."""
-        population = prepared.population
+        population = prepared.parameters.population
         if population.regression_by_group and population.regression_name is None:
             raise ValueError("regression_by_group requires a theta Regression")
-        with pm.Model(coords=prepared.coords) as model:
+        # Construction inside another model's sampling callback must start a fresh graph.
+        with pm.Model(coords=prepared.coords, model=None) as model:
             factory = ParameterFactory(prepared)
             factory.build(
                 kind
                 for kind in ("regression_coefficient", "regression_sd")
                 if kind in factory.layouts
             )
-            regressions, person_effects = build_regressions(prepared.regressions, factory.bindings)
+            regressions, person_effects = build_regressions(
+                prepared.parameters.regressions, factory.bindings
+            )
             factory.build(
                 (kind for kind in factory.layouts if kind != "covariance"), regressions=regressions
             )
             theta_regression = None
-            if (plan := prepared.theta_regression) is not None:
+            if (plan := prepared.parameters.theta_regression) is not None:
                 (target,) = plan.targets
                 theta_regression = regressions[target.binding_id, target.prior_role]
             person_mean, person_covariance = PopulationFactory.build(
@@ -81,7 +85,8 @@ class ModelGraph:
                 regression=theta_regression,
             )
             theta = factory.bindings["theta"]
-            if prepared.marginal_correlation:
+            outputs = factory.bindings.keys() | factory.reported
+            if prepared.parameters.marginal_correlation:
                 pm.Deterministic(
                     MARGINAL_CORRELATION,
                     wrap_jax(PopulationFactory.marginal_moments, allow_eval=False)(
@@ -89,8 +94,6 @@ class ModelGraph:
                     )[2],
                     dims=("trait", "trait_aux"),
                 )
-            outputs = factory.bindings.keys() | factory.reported
-            if MARGINAL_CORRELATION in model.named_vars:
                 outputs.add(MARGINAL_CORRELATION)
             graph = cls(
                 model=model,
@@ -126,17 +129,25 @@ class ModelGraph:
         roots = {self.parameters["theta"].name}
         if MARGINAL_CORRELATION in model.named_vars:
             roots.add(MARGINAL_CORRELATION)
+        if approximation is not None:
+            # Verify the actual destination before casting any supplied native intervention.
+            native, dependencies = self.calibration_source()
+            finals, free = self.calibration_complement(
+                native, dependencies, approximation.var_names
+            )
+            if missing := (finals | free) - prepared.intervention_values.keys():
+                raise ValueError(f"Uncovered native calibration dependencies: {sorted(missing)}")
         fixed = {
             name: pt.constant(value, dtype=model[name].dtype)
             for name, value in prepared.intervention_values.items()
         }
         roots.update(fixed)
         # Final point values must remain available even for units with no answers.
-        roots.update(prepared.point_layouts)
+        roots.update(prepared.parameters.point_layouts)
         if approximation is None:
             conditioned = pm.do(model, fixed, make_interventions_shared=False)
         else:
-            conditioned = approximation._apply(model, fixed)
+            conditioned = approximation.apply_to_model(model, fixed)
             roots.update(approximation.var_names)
             roots.update(self.sampling_outputs.intersection(conditioned.named_vars))
         roots.update(node.name for node in (*conditioned.observed_RVs, *conditioned.potentials))
@@ -148,7 +159,7 @@ class ModelGraph:
     @staticmethod
     def calibration_coordinates(prepared):
         """Identify shared native bindings independently of the current respondents."""
-        shared = {layout.kind for layout in prepared.shared_parameters}
+        shared = {layout.kind for layout in prepared.parameters.shared_parameters}
         coordinates = [
             (
                 block.binding_id,
@@ -165,12 +176,27 @@ class ModelGraph:
                     and role not in block.centered_roles,
                 ),
             )
-            for block in prepared.blocks
+            for block in prepared.parameters.blocks
             if block.kind in shared and len(block.free_flat)
             for role, positions in block.prior_groups
             if role in block.priors
         ]
         return identity_digest(("native-calibration-v1", config.floatX, coordinates))
+
+    @staticmethod
+    def strength_coordinates(prepared):
+        """Identify extra native inputs to DIF coefficients and their value transforms."""
+        return tuple(
+            (
+                plan.blocks[0].binding_id,
+                strength.pairwise,
+                strength.squared,
+                strength.upper,
+                prior_coordinates(strength.prior, noncentered=False),
+            )
+            for plan in prepared.parameters.person_effect_regressions
+            if (strength := plan.dif_strength) is not None
+        )
 
     def calibration_source(self):
         """Return the source model and its shared final-to-free dependency relation."""
@@ -183,7 +209,7 @@ class ModelGraph:
         free = set(native.free_RVs)
         return native, {
             node: free.intersection(ancestors([node]))
-            for layout in self.prepared.shared_parameters
+            for layout in self.prepared.parameters.shared_parameters
             if (node := native.named_vars.get(layout.kind)) is not None
         }
 
@@ -208,6 +234,10 @@ class ModelGraph:
     @staticmethod
     def calibration_complement(native, dependencies, selected):
         """Find final nodes or uncovered native RVs to freeze around a prior replacement."""
+        if missing := set(selected) - {rv.name for rv in native.free_RVs}:
+            raise ValueError(
+                f"Destination lacks selected native calibration RVs: {sorted(missing)}"
+            )
         updated = {native[name] for name in selected}
         frozen = {node for node, rvs in dependencies.items() if rvs and rvs.isdisjoint(updated)}
         blocks = set(frozen)
@@ -219,12 +249,24 @@ class ModelGraph:
             blocks |= components
         remaining = set(native.free_RVs).intersection(ancestors(dependencies, blockers=blocks))
         remaining -= updated | blocks
+        if discrete := sorted(rv.name for rv in remaining if np.dtype(rv.dtype).kind != "f"):
+            raise ValueError(
+                f"Cannot average discrete calibration dependencies {discrete}. "
+                "Leave the entire final coefficient fixed or use point scoring."
+            )
         return {node.name for node in frozen}, {node.name for node in remaining}
 
     def idata_kwargs(self, options=None):
         """Keep frozen label types at native PyMC conversion boundaries."""
         options = {} if options is None else dict(options)
         options["coords"] = {**(options.get("coords") or {}), **self.prepared.coords}
+        if options.get("dims") is not None:
+            # PyMC already supplies canonical axes. Only permit additional mappings.
+            options["dims"] = {
+                name: dims
+                for name, dims in options["dims"].items()
+                if name not in self.model.named_vars_to_dims
+            }
         return options
 
     def prior_draws(self, *, draws, random_seed):
@@ -246,7 +288,7 @@ class ModelGraph:
             compat="no_conflicts",
         )
 
-    def conditioned_names(self, outputs, values):
+    def conditioned_names(self, outputs, available):
         """Select sampled final nodes on the path to these outputs."""
         if self._stochastic_finals is None:
             free = set(self.model.free_RVs)
@@ -257,7 +299,7 @@ class ModelGraph:
             }
         needed = set(ancestors(outputs, blockers=self.parameters.values()))
         names = [name for name, node in self._stochastic_finals.items() if node in needed]
-        if missing := set(names) - values.data_vars.keys():
+        if missing := set(names).difference(available):
             raise ValueError(f"Missing required final posterior nodes: {sorted(missing)}")
         return names
 
@@ -266,7 +308,7 @@ class ModelGraph:
         if not isinstance(point, xr.Dataset) or {"chain", "draw"}.intersection(point.dims):
             raise ValueError("point must be a final-parameter Dataset without sample dimensions")
         outputs = tuple(outputs)
-        names = self.conditioned_names(outputs, point)
+        names = self.conditioned_names(outputs, point.data_vars)
         inputs, values = [], []
         for name in names:
             node = self.parameters[name]
@@ -329,13 +371,21 @@ class ModelGraph:
         pending = set(var_names) - view.model.named_vars.keys()
         if not pending:
             return view
+        # Resolve every expression before publishing any of them on the reusable view.
+        outputs = [
+            output
+            for response in view.responses
+            for output in view._evaluation_outputs(response, pending)
+        ]
+        if missing := pending.difference(name for name, _, _ in outputs):
+            raise ValueError(f"Unknown evaluation outputs: {sorted(missing)}")
         with view.model:
-            for response in view.responses:
-                view._register_evaluation_outputs(response, pending)
+            for name, value, dims in outputs:
+                pm.Deterministic(name, value, dims=dims)
         return view
 
-    def _register_evaluation_outputs(self, response, pending):
-        """Expose outputs for one native response without joining them to the fit."""
+    def _evaluation_outputs(self, response, pending):
+        """Resolve requested expressions and their labelled axes for one response."""
         batch = response.batch
         log_name, likelihood = batch.log_probability_name, batch.log_likelihood_name
         native = response.distribution
@@ -347,31 +397,29 @@ class ModelGraph:
         distribution_names = batch.distribution_names
         requested_distribution = pending.intersection(distribution_names)
         rank = batch.likelihood_kind == "rank"
-        needs_rank_logp = rank and likelihood in pending
-        if log_name in pending or requested_distribution or needs_rank_logp:
-            dims = (batch.obs_dim,) if beta else (batch.obs_dim, batch.category_dim)
+        requested_logp = log_name in pending
+        requested_likelihood = likelihood in pending
+        dims = (batch.obs_dim,) if beta else (batch.obs_dim, batch.category_dim)
+        if rank and (requested_logp or requested_distribution or requested_likelihood):
+            rank_logp = self.model.named_vars.get(log_name)
+            if rank_logp is None:
+                categories = np.arange(len(batch.events.labels), dtype=native.dtype)
+                rank_logp = pm.logp(native, categories[:, None]).T
+                yield log_name, rank_logp, dims
+        if requested_logp or requested_distribution:
             if rank:
-                if log_name not in self.model.named_vars:
-                    categories = np.arange(len(batch.events.labels), dtype=native.dtype)
-                    pm.Deterministic(log_name, pm.logp(native, categories[:, None]).T, dims=dims)
-                outputs = (self.model[log_name],)
+                outputs = (rank_logp,)
             else:
                 node = native.owner
                 outputs = node.op.dist_params(node)
-                if log_name in pending:
-                    pm.Deterministic(log_name, outputs[0], dims=dims)
-            if requested_distribution:
-                values = outputs if beta else (pt.exp(outputs[0]),)
-                for name, value in zip(distribution_names, values, strict=True):
-                    if name in requested_distribution:
-                        pm.Deterministic(name, value, dims=dims)
-        if likelihood in pending:
-            logp = (
-                StableCategorical.logp(batch.y, self.model[log_name])
-                if rank
-                else pm.logp(native, batch.y)
-            )
-            pm.Deterministic(likelihood, logp, dims=batch.obs_dim)
+                if requested_logp:
+                    yield log_name, outputs[0], dims
+            for name, value in zip(distribution_names, outputs, strict=True):
+                if name in requested_distribution:
+                    yield name, value if beta else pt.exp(value), dims
+        if requested_likelihood:
+            logp = StableCategorical.logp(batch.y, rank_logp) if rank else pm.logp(native, batch.y)
+            yield likelihood, logp, batch.obs_dim
 
     def _clone(self):
         """Clone the native graph for forward evaluation and bind marginal responses."""

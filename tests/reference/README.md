@@ -16,7 +16,8 @@ source. Ordinary tests read them without installing R or running MCMC.
   settings check numerical stability. The reference's small distance perturbation
   is documented rather than added to the production model.
 - `forcechoice_single_item.json`: actual ForceChoice single-item likelihoods.
-  These verify likelihood values and are not information reference results.
+  [The Likert tests](../models/test_likert.py) compare the fixed-parameter
+  likelihoods with the independent single-item equations.
 - `mirt_information.json`: actual `mirt::iteminfo` full matrices and response
   probabilities for fixed 1--4PL, MGPCM and an equivalent binary 2PL ranking
   contrast. The fixed-slope 1PL uses a 2PL item with slope one, not a separately
@@ -45,19 +46,39 @@ response unit, category law, parameter scale and nuisance conditioning.
   new reference execution, rather than historical Stan output or a posterior
   comparison. It follows the [GTUM article](https://doi.org/10.1177/10944281231210481).
   Native tests compare every probability, all graded log values and binary log
-  values with reference probabilities in `[1e-6, 1-1e-6]`. Full strict-log failure
-  diagnostics remain separate: the original binary source uses subtractive
-  complements that can lose tail-log precision. A stable scalar logistic-interval
-  equation supplies an additional independent log-value check. The two cases in
-  `test_gtum.py` record diagnostic counts and any strict-log failures in JUnit;
-  ordinary tests neither install nor execute Stan.
+  values with reference probabilities in `[1e-6, 1-1e-6]`. The original binary
+  source uses subtractive complements that can lose tail-log precision. A stable
+  scalar logistic-interval equation independently checks all 504 log values in
+  [tests/models/thurstonian/test_gtum.py](../models/thurstonian/test_gtum.py).
+  Ordinary tests read the frozen outputs without Stan.
 
-External conditional information checks live in `test_information_references.py`.
-Native analytic/derivative/missingness checks remain in `test_information.py`;
-the standalone joint Gaussian ranking calculation has `test_tirt_information.py`.
+External conditional and joint Gaussian ranking information checks live in
+[tests/analysis/test_information_references.py](../analysis/test_information_references.py).
+[tests/analysis/test_information.py](../analysis/test_information.py) covers
+analytic results, derivatives, reversed scales and missingness. Gaussian
+integration and ranking geometry have separate checks in
+[test_normal.py](../models/thurstonian/test_normal.py) and
+[test_rank.py](../models/thurstonian/test_rank.py).
 
 - `betareg_information.json`: original pinned betareg expected mean-coefficient
   information from unmodified R fitfun/hessfun expressions evaluated at fixed
   coefficients. Covers logit/probit links and three fixed precision values;
   retains per-response and summed matrices. Precision is conditioned on, not
   eliminated through a nuisance-parameter inverse. No optimization or MCMC.
+
+## Independent equations and archives
+
+The scalar MGPPM reference in `mgppm.py` enumerates compatible one-based orders.
+The [enumeration and gradient checks](../models/test_event_probabilities.py)
+cover the linear, GGUM and partial-event equations formerly in `composition.py`.
+`sequential.py` also computes the successive-choice products independently.
+
+`rankings.py` retains `normal_ranking_event` from revision `a09ff20` as an archived
+derivation. It obtains iid Gaussian event probabilities by symmetry and mean
+derivatives by quadrature of normal order statistics. The active regional
+integration checks use different methods. Only `order_arrays` from that module
+is used by the current suite.
+
+`legacy_shared_mixed.json`, `lkj_pymc632.json`, `r2jags_source.json` and
+`r2jags_dic.R` preserve historical mixed-model outputs, LKJ cases and R2jags
+source and post-processing provenance. They have no active ordinary test consumer.

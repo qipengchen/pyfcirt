@@ -23,6 +23,8 @@ Plot the posterior predictive discrepancy differences.
 
 `max_panels` : int or None
 : Panel limit. Default: 12. `None` uses every selected panel.
+  If the limit truncates a check without a `groupby` attribute, the caption
+  reports the number of groups shown and the total number of groups.
 
 `figsize` : tuple or None
 : Figure size in inches.

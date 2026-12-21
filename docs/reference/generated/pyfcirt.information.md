@@ -15,6 +15,8 @@ Evaluate expected likelihood Fisher information at a parameter point.
 : Labelled final parameter point with no sample axes. `None` uses the
   fitted posterior point. The explicit route works with non-MCMC estimates
   on the same final coordinates.
+  An explicit point carries its own inference method. An untagged explicit
+  point is reported as `external`.
 
 `draw` : tuple or None
 : One `(chain_label, draw_label)` to use instead of posterior means.

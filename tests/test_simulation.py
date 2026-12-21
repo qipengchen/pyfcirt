@@ -8,7 +8,11 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
-from tests.helpers import mixed_model, workflow_point
+from pyfcirt.runtime import model_runtime
+from tests.assertions import runtime_snapshot
+from tests.factories.inputs import graded_input, mixed_inputs, mixed_model
+from tests.factories.samples import workflow_point
+from tests.factories.scoring import gtum_block_effect_model, gtum_fixed_point
 
 
 def test_simulate_without_inputs_uses_default_balanced_fc_design(monkeypatch):
@@ -31,6 +35,34 @@ def test_simulate_without_inputs_uses_default_balanced_fc_design(monkeypatch):
     assert design.unit_model.values.tolist() == ["MGPPM"] * 12
     assert len(fc.response_data(result)) == 1200
     assert "posterior" not in result.idata and "generation" in result.idata["parameters"]
+
+
+def test_automatic_simulation_constructs_exactly_one_result_model(monkeypatch):
+    initialize = fc.Model.__init__
+    constructed = []
+
+    def record(model, *args, **kwargs):
+        constructed.append(model)
+        initialize(model, *args, **kwargs)
+
+    monkeypatch.setattr(fc.Model, "__init__", record)
+    result = fc.simulate(n_persons=2, n_blocks=2, random_seed=44)
+    assert constructed == [result]
+    assert "generation" in result.idata["parameters"]
+
+
+def test_simulation_result_is_independent_of_reference_runtime():
+    reference = mixed_model()
+    prepared, tree, graph = reference.prepared, reference.idata, reference.build()
+    before = tree.copy(deep=True)
+    result = reference.simulate(random_seed=31)
+    assert result is not reference and result.prepared is not prepared
+    assert result.idata is not tree and result.build() is not graph
+    assert "generation" in result.idata["parameters"]
+    result.idata.attrs["study"] = "simulation"
+    assert reference.prepared is prepared and reference.idata is tree
+    assert reference.build() is graph
+    xr.testing.assert_identical(tree, before)
 
 
 def test_automatic_design_balances_incomplete_blocks_and_replays_seed():
@@ -166,7 +198,7 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
     model = mixed_model()
     point = workflow_point(model)
     native = model.build()
-    forward = model._bindings.evaluation()
+    forward = model_runtime(model).bindings.evaluation()
     build = ModelGraph.build
     rebuilds = []
 
@@ -178,16 +210,12 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
     before = model.idata.copy(deep=True)
     generated = fc.simulate(model, source="fixed", parameters=point, random_seed=19)
     repeated = fc.simulate(model, source="fixed", parameters=point, random_seed=19)
-    xr.testing.assert_identical(
-        generated.prepared.data["observed_data"], repeated.prepared.data["observed_data"]
-    )
+    xr.testing.assert_identical(generated.prepared.observed_data, repeated.prepared.observed_data)
     xr.testing.assert_identical(model.idata, before)
     assert "posterior" not in generated.idata and "fixed_parameters" not in generated.idata
     assert "generation" in generated.idata["parameters"]
     assert generated.idata["parameters/generation"].attrs["source"] == "fixed"
-    assert [
-        u["response_format"] for u in generated.prepared.data["constant_data"].attrs["units"]
-    ] == [
+    assert [u.response_format for u in generated.prepared.design.units] == [
         "rank",
         "pick",
         "mole",
@@ -195,11 +223,10 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
         None,
     ]
     assert (
-        generated.prepared.data["constant_data"].sizes["obs"]
-        == model.prepared.data["constant_data"].sizes["obs"]
+        generated.prepared.design_dataset.sizes["obs"] == model.prepared.design_dataset.sizes["obs"]
     )
     assert not rebuilds
-    assert model._bindings.evaluation() is forward
+    assert model_runtime(model).bindings.evaluation() is forward
     assert generated.build() is not native
 
 
@@ -208,11 +235,10 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
 def test_fixed_generation_rejects_changing_existing_calibration_conditions(
     scheduled, parameter, monkeypatch
 ):
-    from pyfcirt.data import prepare
-    from tests.helpers import mixed_inputs
+    from pyfcirt.data import generation
 
     point = workflow_point(mixed_model())
-    fixed = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=point))
+    fixed = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
     conflict = point.copy(deep=True)
     if parameter == "covariance":
         conflict[parameter].values[0, 1] = conflict[parameter].values[1, 0] = 0.2
@@ -223,7 +249,7 @@ def test_fixed_generation_rejects_changing_existing_calibration_conditions(
     def forbidden(*args, **kwargs):
         pytest.fail("Conflicting calibration values reached generation preparation")
 
-    monkeypatch.setattr(prepare, "prepare_generation", forbidden)
+    monkeypatch.setattr(generation, "prepare_generation", forbidden)
     with pytest.raises(ValueError, match="conflict"):
         fc.simulate(
             fixed, source="fixed", parameters=conflict, administration=schedule, random_seed=19
@@ -252,7 +278,7 @@ def test_simulation_preserves_recorded_nonresponses_and_joint_origins():
     model = fc.Model(source)
     generated = model.simulate(random_seed=5)
     observed = generated.prepared.observed_data
-    design = generated.prepared.constant_data
+    design = generated.prepared.design_dataset
     assert sorted(observed.response_status.values) == ["answered", "answered", "missing", "refused"]
     unanswered = observed.isel(response_row=observed.response_status.isin(["refused", "missing"]))
     for side, label in ((1, "c"), (2, "a")):
@@ -348,22 +374,21 @@ def test_posterior_generation_uses_one_actual_joint_state_and_records_labels(
 def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     supplied_model, source, monkeypatch
 ):
-    from pyfcirt.data import prepare
-    from tests.helpers import mixed_inputs, runtime_snapshot
+    from pyfcirt.data import generation
 
-    replace_people = prepare._replace_people
+    replace_people = generation.replay_cohort
     replacements = []
 
     def counted_replace(*args, **kwargs):
         replacements.append(1)
         return replace_people(*args, **kwargs)
 
-    monkeypatch.setattr(prepare, "_replace_people", counted_replace)
+    monkeypatch.setattr(generation, "replay_cohort", counted_replace)
 
     if source == "conditioned_prior":
         point = fc.parameter_point(supplied_model, include_person=False)
         supplied_model = fc.Model(
-            fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=point)
+            fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point)
         )
     schedule = fc.generation_schedule(supplied_model, person_ids=["new", "new2"])
     before = runtime_snapshot(supplied_model.prepared)
@@ -384,8 +409,8 @@ def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     assert len(replacements) == 1
     assert schedule.person_group.values.flags.writeable
     schedule.person_group.values[:] = -1
-    assert np.all(generated.prepared.constant_data.person_group.values >= 0)
-    xr.testing.assert_identical(supplied_model.prepared.data, before)
+    assert np.all(generated.prepared.cohort.person_group >= 0)
+    xr.testing.assert_identical(runtime_snapshot(supplied_model.prepared), before)
     xr.testing.assert_identical(supplied_model.idata, previous_results)
     truth = generated.idata["parameters/generation"]
     assert truth.person.values.tolist() == ["new", "new2"]
@@ -395,46 +420,7 @@ def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     assert "fixed_parameters" not in generated.idata
     if source != "prior":
         assert truth["loading"].values.tolist() == [1.0] * 11
-    assert generated.prepared.data.attrs["purpose"] == "observed"
-
-
-def gtum_block_effect_model():
-    source = fc.FCInput(
-        "[traits]\nA ~ a c\nB ~ b\n[blocks]\ntriple ~ a b c\nside + ~ a b c",
-        fc.ResponseTable(
-            pd.DataFrame(
-                {
-                    "person_id": ["p"],
-                    "block_id": ["triple"],
-                    "statement_1": ["a"],
-                    "statement_2": ["b"],
-                    "response": [0],
-                }
-            ),
-            format="comparison_long",
-        ),
-        model=fc.GTUM(block_effect=True),
-        response_format=None,
-        scale=fc.CategoryScale((0, 1, 2)),
-    )
-    with pytest.warns(UserWarning, match=r"^Statements without observed comparisons: \['c'\]"):
-        return fc.Model(fc.PreparedInputs.from_inputs(source))
-
-
-def gtum_fixed_point(model):
-    from tests.helpers import labelled_point
-
-    return labelled_point(
-        model,
-        {
-            "population_mean": [[0.0, 0.0]],
-            "covariance": np.eye(2),
-            "loading": [1.0, 1.0, 1.0],
-            "location": [1.0, 1.0, 1.0],
-            "threshold": [-0.5, 0.5] * 3,
-            "block_effect_scale": [0.4],
-        },
-    )
+    assert generated.prepared.observations.purpose == "observed"
 
 
 def test_fixed_new_person_gtum_simulation_preserves_person_prior_shape():
@@ -449,17 +435,147 @@ def test_fixed_new_person_gtum_simulation_preserves_person_prior_shape():
     assert truth["person_block_effect"].shape == (2,)
     assert truth.person.values.tolist() == [7, 8]
     assert np.isfinite(truth["person_block_effect"]).all()
-    (effect,) = generated.prepared.blocks_by_kind["person_block_effect"]
+    (effect,) = generated.prepared.parameters.blocks_by_kind["person_block_effect"]
     assert tuple(effect.prior_shapes["person_block_effect"]) == (2,)
-    layout = next(
-        layout for layout in generated.prepared.parameters if layout.kind == "person_block_effect"
-    )
+    layout = generated.prepared.parameters.layouts["person_block_effect"]
     assert layout.entry_data.component.values.tolist() == ["observation", "observation"]
-    reference = next(
-        layout for layout in model.prepared.parameters if layout.kind == "person_block_effect"
-    )
+    reference = model.prepared.parameters.layouts["person_block_effect"]
     assert np.all(
         layout.entry_data.summary_default.values == reference.entry_data.summary_default.values[0]
     )
     assert fc.coef(generated, var_names="person_block_effect").empty
     xr.testing.assert_identical(model.idata, before)
+
+
+@pytest.mark.parametrize("standardize", [False, True])
+def test_theta_only_schedule_rejects_foreign_training_encoder(standardize):
+    from pyfcirt.data.generation import prepare_generation
+
+    def configured(center):
+        model = mixed_model()
+        data = pd.DataFrame(dict(person_id=[1, 2], x=[center - 1, center + 1]))
+        model.add_regressions(
+            {"theta": fc.Regression("x", data, id="person_id", standardize_predictors=standardize)}
+        )
+        return model
+
+    source, other = configured(1), configured(11)
+    new = pd.DataFrame(dict(person_id=["new"], x=[3]))
+    schedule = source.generation_schedule(["new"], person_data=new)
+    np.testing.assert_array_equal(schedule.predictors, [[2]])
+    np.testing.assert_array_equal(
+        other.generation_schedule(["new"], person_data=new).predictors, [[-8]]
+    )
+    with pytest.raises(ValueError, match="frozen design"):
+        prepare_generation(other.prepared, schedule)
+    assert schedule.attrs.pop("calibration_identity") == source.prepared.calibration_identity
+    with pytest.raises(ValueError, match="frozen design"):
+        prepare_generation(source.prepared, schedule)
+
+
+@pytest.mark.parametrize("size", [1, 8])
+def test_schedule_replay_matches_raw_covariates_after_resize(size):
+    from pyfcirt.data.generation import prepare_generation
+    from pyfcirt.data.prepare import replay_cohort
+
+    people = pd.DataFrame(
+        dict(
+            person_id=range(6),
+            group=["A"] * 3 + ["B"] * 3,
+            x=[1, 3, 5, 7, 11, 23],
+            site=list("ABBABA"),
+        )
+    )
+    frame = pd.DataFrame(dict(person_id=people.person_id, item_id="i", response=[0, 1] * 3))
+    source = fc.ItemInput({"traits": {"A": ["i"]}}, fc.ResponseTable(frame, format="item_long"))
+    model = fc.Model().set_population(group="group", reference_group="A", person_data=people)
+    model.prepare(source)
+    model.add_regressions(
+        {"theta": fc.Regression("x + site", people, id="person_id", standardize_predictors=True)}
+    )
+    model.add_dif_terms("items.intercept", groups="site", reference_levels={"site": "B"})
+    ids = np.arange(10, 10 + size)
+    new = pd.DataFrame(dict(person_id=ids, x=9.0, site="A", group="B"))
+    schedule = model.generation_schedule(ids, person_data=new)
+    replay = prepare_generation(model.prepared, schedule)
+    raw, params = replay_cohort(model.prepared, ids, person_data=new)
+    np.testing.assert_array_equal(replay.cohort.person_group, raw.person_group)
+    for actual, expected in zip(replay.parameters.regressions, params.regressions, strict=True):
+        xr.testing.assert_identical(actual.design.X, expected.design.X)
+        np.testing.assert_array_equal(actual.targets[0].pool_index, expected.targets[0].pool_index)
+        np.testing.assert_array_equal(actual.targets[0].row_index, expected.targets[0].row_index)
+    beta = np.array([0.5, 2.0])
+    np.testing.assert_allclose(
+        replay.parameters.theta_regression.design.X.values @ beta, 3 / np.sqrt(8 / 3)
+    )
+    np.testing.assert_array_equal(
+        replay.parameters.person_effect_regressions[0].design.X, np.ones((size, 1))
+    )
+
+
+def test_generation_selection_and_forward_keys_are_independent(supplied_model):
+    import jax
+    import jax.numpy as jnp
+
+    from pyfcirt.analysis.prediction import jax_key
+
+    seed = 73
+    select, forward = jax.random.split(jax_key(seed))
+    draw = [3, 9][int(jax.random.randint(select, (), 0, 2))]
+    automatic = supplied_model.simulate(source="posterior", random_seed=seed)
+    explicit = supplied_model.simulate(
+        source="posterior", draw=("supplied", draw), random_seed=seed
+    )
+    truth = automatic.idata["parameters/generation"]
+    assert truth.source_draw.item() == draw
+    assert truth.attrs["forward_seed"] == int(jax.random.bits(forward, dtype=jnp.uint32))
+    xr.testing.assert_identical(truth, explicit.idata["parameters/generation"])
+    xr.testing.assert_identical(automatic.prepared.observed_data, explicit.prepared.observed_data)
+
+
+def test_mixed_beta_schedule_truth_replay():
+    from dataclasses import replace
+
+    import pymc as pm
+
+    beta = replace(
+        graded_input(0.5, beta=True),
+        model=fc.TIRT(
+            link="beta_logit",
+            loading_anchors={"a": 1.0, "b": 1.0},
+            priors={"response_precision": pm.Gamma.dist(alpha=5, beta=1)},
+        ),
+    )
+    beta.responses.frame["person_id"] = 1
+    model = fc.Model().prepare((beta, mixed_inputs()[1]))
+    schedule = fc.generation_schedule(model, person_ids=["new1", "new2", "new3"])
+    first = model.simulate(administration=schedule, random_seed=42)
+    repeated = model.simulate(administration=schedule, random_seed=42)
+    truth = first.idata["parameters/generation"]
+    xr.testing.assert_identical(truth, repeated.idata["parameters/generation"])
+    xr.testing.assert_identical(first.prepared.observed_data, repeated.prepared.observed_data)
+    assert truth.person.values.tolist() == ["new1", "new2", "new3"]
+    assert truth.response_precision.item() > 0
+    (continuous,) = [b for b in first.prepared.batches if b.likelihood_kind == "beta"]
+    assert len(first.prepared.batches) > 1 and len(continuous.y) == 3
+    assert np.all((continuous.y > 0) & (continuous.y < 1))
+
+
+def test_large_seed_generation_truth_roundtrip(tmp_path):
+    pytest.importorskip("h5netcdf")
+    seed = 2**100 + 7
+    model = mixed_model()
+    generated = model.simulate(random_seed=seed)
+    path = tmp_path / "generation.nc"
+    generated.idata.to_netcdf(path, engine="h5netcdf")
+    with xr.open_datatree(path, engine="h5netcdf") as saved:
+        truth = saved["parameters/generation"].load()
+        xr.testing.assert_identical(
+            truth.to_dataset(), generated.idata["parameters/generation"].to_dataset()
+        )
+        assert truth.attrs["random_seed"] == truth.attrs["seed_entropy"] == str(seed)
+        replay = model.simulate(random_seed=int(truth.attrs["random_seed"]))
+    xr.testing.assert_identical(generated.idata, replay.idata)
+    ordinary = model.simulate(random_seed=7).idata["parameters/generation"]
+    assert ordinary.attrs["random_seed"] == 7
+    assert ordinary.attrs["forward_seed"] != truth.attrs["forward_seed"]

@@ -4,7 +4,7 @@
 
 backend <- function() {
   module <- reticulate::import("pyfcirt", convert = FALSE)
-  if (!reticulate::py_has_attr(module, "data_coverage")) {
+  if (!reticulate::py_has_attr(module, "PreparedData")) {
     stop("Install PyFCIRT from the matching checkout in the Python environment used by R.",
          call. = FALSE)
   }
@@ -185,12 +185,17 @@ load_example <- function(name, model, n_persons = NULL, random_seed = NULL, incl
                                    random_seed = random_seed, include_truth = include_truth)
   input_tables <- function(input) {
     result <- list(design = as_table(input$design), responses = as_table(input$responses$frame),
-                   format = to_r(input$responses$format))
+                   format = to_r(input$responses$format),
+                   administration = to_r(input$administration))
+    # Keep Python dictionaries intact so integer keys and native scales survive replay.
     if (reticulate::py_has_attr(input, "response_format")) {
       result["response_format"] <- list(to_r(input$response_format))
       result["scale"] <- list(input$scale)
+      result$blocks <- input$blocks
+      result["statement_features"] <- list(to_r(input$statement_features))
     } else {
       result$categories <- to_r(input$categories)
+      result$items <- input$items
     }
     result
   }

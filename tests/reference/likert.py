@@ -19,13 +19,3 @@ def subjective_log_probs(theta, loading, location, threshold):
             for k in range(len(threshold))
         ]
     )
-
-
-def native_category_row(point, owner, item, suffix):
-    """Read the declaration-local category array by its native item coordinate."""
-    for name, array in point.data_vars.items():
-        if name.startswith(f"{owner['id']}::") and name.endswith(suffix):
-            dimension = array.dims[0]
-            if item in array.coords[dimension].values:
-                return array.sel({dimension: item}).values
-    raise AssertionError("Missing native item category parameter")

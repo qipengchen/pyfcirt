@@ -4,7 +4,9 @@
 .. autofunction:: pyfcirt.score
 ```
 
-Prepare and estimate a new-respondent scoring model.
+Prepare and estimate a new-respondent scoring model. Both
+`fc.score(model, new_responses)` and `model.score(new_responses)` call
+`fit()` on the new model and leave the reference results intact.
 
 ## Parameters
 

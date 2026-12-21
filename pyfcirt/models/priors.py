@@ -16,9 +16,10 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 from pymc.distributions.distribution import SymbolicRandomVariable
+from pymc.distributions.moments import mean
 from pymc.distributions.shape_utils import change_dist_size, rv_size_is_none
 from pymc.distributions.transforms import _default_transform
-from pymc.exceptions import NotConstantValueError
+from pymc.exceptions import NotConstantValueError, UndefinedMomentException
 from pymc.logprob.transforms import IntervalTransform, LogOddsTransform, LogTransform, Transform
 from pymc.printing import str_for_dist
 from pymc.pytensorf import constant_fold, resolve_shapes, rvs_in_graph
@@ -47,17 +48,21 @@ class PriorPreparation:
     """
 
     def __init__(self):
+        self.token = None
         self.templates = {}
         self.labels = {}
         self.domains = set()
         self.defaults = {}
 
     def __enter__(self):
+        if self.token is not None:
+            raise RuntimeError("Cannot re-enter an active PriorPreparation")
         self.token = _preparation.set(self)
         return self
 
     def __exit__(self, *exc):
         _preparation.reset(self.token)
+        self.token = None
 
     @staticmethod
     def key(value):
@@ -92,7 +97,8 @@ class PriorPreparation:
         return context.defaults[key]
 
 
-def _unsupported(role, law, reason):
+def _unsupported(role, prior, reason):
+    law = prior if isinstance(prior, str) else str_for_dist(prior, include_params=False)
     return ValueError(
         f"{role}: native prior {law} {reason}. Use a user-owned pm.Model with the "
         "measurement distributions and retain its builder for this law"
@@ -117,9 +123,7 @@ def _native(prior):
         raise ValueError(f"{str_for_dist(prior, include_params=False)}: a prior must be continuous")
     parameters = tuple(op.dist_params(prior.owner))
     if rvs_in_graph(parameters):
-        raise _unsupported(
-            "prior", str_for_dist(prior, include_params=False), "has unrelated random ancestors"
-        )
+        raise _unsupported("prior", prior, "has unrelated random ancestors")
     return op, parameters, op.size_param(prior.owner)
 
 
@@ -129,36 +133,39 @@ def _constants(prior, values):
     try:
         return constant_fold(values)
     except NotConstantValueError as error:
-        law = str_for_dist(prior, include_params=False)
-        raise _unsupported("prior", law, "requires constant native parameters") from error
+        raise _unsupported("prior", prior, "requires constant native parameters") from error
 
 
-def _labels(op, count):
+def _labels(op, count) -> tuple[str, ...]:
     context = _preparation.get()
     key = type(op), count
     if context is not None and key in context.labels:
-        return list(context.labels[key])
+        return context.labels[key]
     methods = (
         (op.rng_fn, op.make_node, op.__call__)
         if isinstance(op, RandomVariable)
         else (type(op).rv_op,)
     )
     for method in methods:
-        arguments = [
+        arguments = tuple(
             name
             for name, value in signature(method).parameters.items()
             if value.kind in {Parameter.POSITIONAL_ONLY, Parameter.POSITIONAL_OR_KEYWORD}
             and name not in {"rng", "size"}
-        ]
+        )
         if len(arguments) == count:
-            if context is not None:
-                context.labels[key] = arguments
-            return arguments
-    return [f"arg:{i}" for i in range(count)]
+            break
+    else:
+        arguments = tuple(f"arg:{i}" for i in range(count))
+    if context is not None:
+        context.labels[key] = arguments
+    return arguments
 
 
 @dataclass(frozen=True, slots=True)
-class _Template:
+class PriorTemplate:
+    """Validated native batch, event, constant arguments and equality key."""
+
     batch: tuple
     event: tuple
     arguments: tuple
@@ -186,7 +193,7 @@ def _inspect(prior):
     shape = tuple(map(int, shape))
     batch_ndim = len(shape) - op.ndim_supp
     key = op, prior.dtype, batch_size, PriorPreparation.key(values)
-    template = _Template(shape[:batch_ndim], shape[batch_ndim:], values, key)
+    template = PriorTemplate(shape[:batch_ndim], shape[batch_ndim:], values, key)
     if context is not None:
         context.templates[prior] = template
     return template
@@ -231,8 +238,10 @@ def prior_support(prior: TensorVariable) -> tuple[float | np.ndarray, float | np
     except ValueError:
         # Joint/circular transforms have no scalar interval to validate.
         return -np.inf, np.inf
+    # PyMC represents an open transform endpoint by None. Restore the
+    # historical sentinel explicitly without casting supplied finite bounds.
     endpoints = tuple(
-        default if bound is None else bound
+        np.float32(default) if bound is None else bound
         for bound, default in zip(bounds, (-np.inf, np.inf), strict=True)
     )
     if any(isinstance(bound, TensorVariable) for bound in endpoints):
@@ -256,11 +265,32 @@ def same_prior(left: TensorVariable, right: TensorVariable) -> bool:
     return _inspect(left).key == _inspect(right).key
 
 
-def require_proper(prior: TensorVariable, *, role: str) -> None:
-    """Reject native improper laws where the role requires a proper distribution."""
-    _inspect(prior)
+def require_proper(prior: TensorVariable, *, role: str) -> PriorTemplate:
+    """Return the inspected template after excluding improper native laws."""
+    template = _inspect(prior)
     if isinstance(prior.owner.op, (pm.Flat.rv_type, pm.HalfFlat.rv_type)):
         raise ValueError(f"{role} requires a proper prior")
+    return template
+
+
+def positive_prior_bounds(prior: TensorVariable, *, role: str):
+    """Require a proper continuous scale law in every native batch entry."""
+    require_proper(prior, role=role)
+    lower, upper = prior_support(prior)
+    if not (np.all(np.asarray(lower) >= 0) and np.all(np.asarray(upper) > lower)):
+        raise ValueError(f"{role} prior must have positive support")
+    return lower, upper
+
+
+def has_finite_mean(prior: TensorVariable) -> bool:
+    """Establish finiteness from bounded support or the native analytic moment."""
+    if all(np.all(np.isfinite(bound)) for bound in prior_support(prior)):
+        return True
+    try:
+        (expectation,) = _constants(prior, (mean(prior),))
+    except (UndefinedMomentException, NotImplementedError):
+        return False
+    return bool(np.all(np.isfinite(expectation)))
 
 
 def subset_prior(prior, positions, original_shape) -> TensorVariable:
@@ -306,13 +336,13 @@ def validate_prior(
         if not (np.all(np.asarray(lower) >= 0) and np.all(np.asarray(upper) <= 1)):
             raise _unsupported(
                 role,
-                str_for_dist(prior, include_params=False),
+                prior,
                 "does not establish support inside [0, 1]",
             )
     elif domain == "correlation" and not isinstance(prior.owner.op, pm.LKJCorr.rv_type):
         raise _unsupported(
             role,
-            str_for_dist(prior, include_params=False),
+            prior,
             "does not provide an LKJ correlation matrix",
         )
     if context is not None:

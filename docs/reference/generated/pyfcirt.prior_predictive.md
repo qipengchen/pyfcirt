@@ -29,7 +29,8 @@ xarray.DataTree
 : `prior` has parameter draws and `prior_predictive` has simulated answers
   on `chain`, `draw` and batch-local response axes. Observed answers and
   design metadata are included when available. Replica draws are returned even
-  when `save_responses=False`.
+  when `save_responses=False`. All returned groups are validated together.
+  If validation or construction fails, the model retains its previous results.
 
 ## Examples
 

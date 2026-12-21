@@ -203,26 +203,26 @@ def evaluate(case, seed, n, family, setting, draws, tune, chains, sampler):
     def mean(name):
         if name in posterior:
             return posterior[name].mean(("chain", "draw"))
-        layout = prepared.parameter_layouts[name]
+        layout = prepared.parameters.layouts[name]
         return xr.DataArray(
             layout.fixed,
             dims=layout.dims,
-            coords={dim: prepared.constant_data[dim] for dim in layout.dims},
+            coords={dim: prepared.coords[dim] for dim in layout.dims},
         )
 
     def by_site(value):
         if "population_group" not in value.dims:
             return value.expand_dims(site=labels).values
-        if prepared.population.groups:
+        if prepared.parameters.population.groups:
             return value.sel(population_group=labels).values
         return value.isel(population_group=0, drop=True).expand_dims(site=labels).values
 
     means = by_site(mean("population_mean"))
-    theta_plan = prepared.theta_regression
+    theta_plan = prepared.parameters.theta_regression
     if theta_plan is not None:
         (target,) = theta_plan.targets
         coefficients = mean("regression_coefficient").values.ravel()[theta_plan.coefficient_entries]
-        sites = people.set_index("person_id").loc[prepared.constant_data.person.values, "site"]
+        sites = people.set_index("person_id").loc[prepared.cohort.people, "site"]
         rows = [int(np.flatnonzero(sites == label)[0]) for label in labels]
         means = means + np.asarray(
             indexed_mean(

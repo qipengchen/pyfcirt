@@ -46,7 +46,8 @@ Use `theta` with a person table, `fc.loading_magnitude` with a statement
 table, `fc.thresholds` with a pair table, and item parameters with an item
 table. The [supported targets](pyfcirt.Regression.md#supported-measurement-targets)
 depend on the response model. Missing values in used predictor columns raise
-an error. Formulae support main effects and interactions.
+an error. Formulae support main effects and interactions. The
+[feature and prior requirements](pyfcirt.Regression.md) apply to both input forms.
 
 A model-qualified option may override only coefficient priors. A qualified
 term-specific prior takes precedence over its `common` slope prior, then

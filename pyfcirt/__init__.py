@@ -8,9 +8,11 @@ from pyfcirt.config import set_platform
 # isort: split
 
 from pyfcirt.analysis.checks import chi_ppp, residuals
+from pyfcirt.analysis.coefficients import coef
 from pyfcirt.analysis.comparison import dic, waic
 from pyfcirt.analysis.information import information
-from pyfcirt.analysis.output import parameter_point
+from pyfcirt.analysis.inputs import parameter_point
+from pyfcirt.analysis.observed import data_coverage, response_counts, response_data
 from pyfcirt.analysis.prediction import (
     log_likelihood,
     posterior_predictive,
@@ -22,27 +24,22 @@ from pyfcirt.analysis.reliability import (
     information_reliability,
     reliability,
 )
-from pyfcirt.analysis.summary import coef, data_coverage, response_counts, response_data
 from pyfcirt.analysis.traits import trait_summary
 from pyfcirt.covariates.specification import Regression, RegressionOptions
 from pyfcirt.data import (
-    BlockSpec,
     CategoryScale,
     ComparisonColumn,
     ExampleData,
-    FCDesignMapping,
     FCInput,
-    ItemDesignMapping,
     ItemInput,
-    ItemOverride,
-    PreparedInputs,
+    PreparedData,
     ResponseTable,
     UnitIntervalScale,
     generation_schedule,
     load_example,
 )
 from pyfcirt.inference import sample_gtum
-from pyfcirt.model import Model
+from pyfcirt.model import Model, score, score_model, simulate
 from pyfcirt.models import (
     GGUM,
     GPCM,
@@ -57,16 +54,14 @@ from pyfcirt.models import (
     TwoPLRank,
 )
 from pyfcirt.plotting import plot_ppp, plot_response_distribution, plot_ridge
-from pyfcirt.scoring import score, score_model
 from pyfcirt.scoring.approximation import PosteriorApproximation
-from pyfcirt.simulation import simulate
 
 __version__ = _distribution_version("pyfcirt")
 
 __all__ = [
     "set_platform",
     "Model",
-    "PreparedInputs",
+    "PreparedData",
     "Regression",
     "RegressionOptions",
     "IdentificationWarning",
@@ -81,15 +76,11 @@ __all__ = [
     "DichotomousIRT",
     "GPCM",
     "GGUM",
-    "BlockSpec",
     "CategoryScale",
     "ComparisonColumn",
-    "FCDesignMapping",
     "FCInput",
     "ExampleData",
-    "ItemDesignMapping",
     "ItemInput",
-    "ItemOverride",
     "ResponseTable",
     "UnitIntervalScale",
     "generation_schedule",

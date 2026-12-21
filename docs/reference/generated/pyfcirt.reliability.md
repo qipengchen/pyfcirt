@@ -27,6 +27,10 @@ xarray.Dataset
 
 ## Notes
 
+The reported inference method must agree across the root and posterior.
+Reliability derives the approximation flag from this method, as does
+[`parameter_point()`](pyfcirt.parameter_point.md).
+
 The coefficient describes the selected respondents. A point estimate of theta alone does not supply posterior variance.
 
 ## Examples

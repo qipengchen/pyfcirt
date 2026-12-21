@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 import pyfcirt as fc
-from tests.helpers import generated_pair_frame, mixed_inputs
+from tests.factories.inputs import generated_pair_frame, mixed_inputs
 
 
 @pytest.mark.parametrize("channel", ["fc", "items"])
@@ -16,7 +16,7 @@ def test_wide_and_long_tables_encode_identical_events(channel, person_column):
 
     source = input_case() if channel == "fc" else mixed_inputs()[1]
     if channel == "items":
-        source = replace(source, items=(), design={"traits": {"A": [7]}})
+        source = replace(source, items={}, design={"traits": {"A": [7]}})
         long = pd.DataFrame({"person_id": [1, 2], "item_id": [7, 7], "response": [0, 1]})
         wide = pd.DataFrame({7: [0, 1]}, index=pd.Index([1, 2], dtype=object))
         long_format, wide_format = "item_long", "item_wide"
@@ -28,17 +28,17 @@ def test_wide_and_long_tables_encode_identical_events(channel, person_column):
         long_format, wide_format = "block_long", "block_wide"
     if person_column:
         wide[person_column] = wide.index
-    expected = fc.PreparedInputs.from_inputs(
+    expected = fc.PreparedData.from_inputs(
         replace(source, responses=fc.ResponseTable(long, format=long_format))
     )
-    actual = fc.PreparedInputs.from_inputs(
+    actual = fc.PreparedData.from_inputs(
         replace(
             source,
             responses=fc.ResponseTable(wide, format=wide_format, person_id_column=person_column),
         )
     )
-    xr.testing.assert_identical(actual.data["observed_data"], expected.data["observed_data"])
-    xr.testing.assert_equal(actual.data["constant_data"], expected.data["constant_data"])
+    xr.testing.assert_identical(actual.observed_data, expected.observed_data)
+    xr.testing.assert_equal(actual.design_dataset, expected.design_dataset)
 
 
 @pytest.mark.parametrize(
@@ -56,7 +56,7 @@ def test_wide_and_long_tables_encode_identical_events(channel, person_column):
 )
 def test_invalid_wide_axes_and_declarations_fail(frame, options):
     with pytest.raises((ValueError, TypeError)):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(input_case(), responses=fc.ResponseTable(frame, format="block_wide", **options))
         )
 
@@ -73,7 +73,7 @@ def test_invalid_wide_axes_and_declarations_fail(frame, options):
 def test_wide_comparisons_require_a_bijective_column_mapping(columns):
     wide = pd.DataFrame({"opaque": [1]}, index=["p"])
     with pytest.raises((TypeError, ValueError)):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(
                 input_case(),
                 responses=fc.ResponseTable(
@@ -97,14 +97,11 @@ def test_statement_ranks_preserve_only_the_declared_response_format(response_for
             "status": ["answered"] * 3,
         }
     )
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(source, responses=fc.ResponseTable(rows, format="statement_rank"))
     )
-    assert state.data["constant_data"].sizes["obs"] == 1
-    assert (
-        state.data["constant_data"].attrs["batches"][0]["events"]["response_format"]
-        == response_format
-    )
+    assert state.design_dataset.sizes["obs"] == 1
+    assert state.batches[0].events.response_format == response_format
 
 
 @pytest.mark.parametrize(
@@ -128,7 +125,7 @@ def test_invalid_statement_ranks_fail_before_encoding(change):
         }
     ).assign(**change)
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(input_case(), responses=fc.ResponseTable(rows, format="statement_rank"))
         )
 
@@ -145,10 +142,10 @@ def test_unanswered_statement_ranks_remain_absent_events(status):
             "status": [status] * 3,
         }
     )
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(input_case(), responses=fc.ResponseTable(rows, format="statement_rank"))
     )
-    assert state.data["constant_data"].sizes["obs"] == 0
+    assert state.design_dataset.sizes["obs"] == 0
 
 
 @pytest.mark.parametrize(
@@ -164,7 +161,7 @@ def test_unanswered_statement_ranks_remain_absent_events(status):
 def test_invalid_comparison_members_and_statuses_are_errors(change):
     source = input_case(format="comparison_long")
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(
                 source,
                 responses=replace(source.responses, frame=source.responses.frame.assign(**change)),
@@ -186,7 +183,7 @@ def test_invalid_comparison_members_and_statuses_are_errors(change):
 )
 def test_administration_must_agree_with_recorded_answers(administration):
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(replace(input_case(), administration=administration))
+        fc.PreparedData.from_inputs(replace(input_case(), administration=administration))
 
 
 def test_active_administration_requires_a_recorded_event():
@@ -195,7 +192,7 @@ def test_active_administration_requires_a_recorded_event():
         {"person_id": ["p", "absent"], "block_id": ["b", "b"], "status": ["answered", "answered"]}
     )
     with pytest.raises(ValueError, match="has no response"):
-        fc.PreparedInputs.from_inputs(replace(source, administration=admin))
+        fc.PreparedData.from_inputs(replace(source, administration=admin))
 
 
 def test_recorded_status_must_match_nonresponse_administration():
@@ -204,7 +201,7 @@ def test_recorded_status_must_match_nonresponse_administration():
     source.responses.frame["status"] = "refused"
     admin = pd.DataFrame({"person_id": ["p"], "block_id": ["b"], "status": ["missing"]})
     with pytest.raises(ValueError, match="conflicts with administration"):
-        fc.PreparedInputs.from_inputs(replace(source, administration=admin))
+        fc.PreparedData.from_inputs(replace(source, administration=admin))
 
 
 def test_response_format_options_are_specific_to_channel_and_purpose():
@@ -215,9 +212,9 @@ def test_response_format_options_are_specific_to_channel_and_purpose():
         replace(source.responses, format="block_schedule"),
     ):
         with pytest.raises(ValueError):
-            fc.PreparedInputs.from_inputs(replace(source, responses=table))
+            fc.PreparedData.from_inputs(replace(source, responses=table))
     with pytest.raises(ValueError, match="cannot contain response"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(source, responses=replace(source.responses, format="block_schedule")),
             purpose="generate",
         )
@@ -227,13 +224,13 @@ def test_generation_schedules_can_mix_missing_and_active_units():
     source = mixed_inputs()[0]
     rows = source.responses.frame.drop(columns="response").copy()
     rows["status"] = ["scheduled", "missing", "refused", "not_administered"]
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(source, responses=fc.ResponseTable(rows, format="block_schedule")),
         purpose="generate",
     )
-    assert state.data["constant_data"].sizes["obs"] == 1
-    assert state.data["observed_data"].response_status.values.tolist() == rows.status.tolist()
-    assert not any(name.endswith("_response") for name in state.data["observed_data"].data_vars)
+    assert state.design_dataset.sizes["obs"] == 1
+    assert state.observed_data.response_status.values.tolist() == rows.status.tolist()
+    assert not any(name.endswith("_response") for name in state.observed_data.data_vars)
 
 
 @pytest.mark.parametrize(
@@ -244,10 +241,10 @@ def test_nonleading_choices_keep_the_correct_known_pair_directions(response_form
 
     source = input_case(response_format)
     source.responses.frame.at[0, "response"] = response
-    state = fc.PreparedInputs.from_inputs(source)
-    batch = state.data["constant_data"].attrs["batches"][0]
-    code = state.data["observed_data"][batch["response_name"]].item()
-    assert batch["events"]["labels"][code] == tuple(response)
+    state = fc.PreparedData.from_inputs(source)
+    batch = state.batches[0]
+    code = state.observed_data[batch.response_name].item()
+    assert batch.events.labels[code] == tuple(response)
     expected = (
         [(0, 2, 0), (1, 2, 0)] if response_format == "pick" else [(0, 1, 0), (0, 2, 0), (1, 2, 0)]
     )
@@ -255,7 +252,7 @@ def test_nonleading_choices_keep_the_correct_known_pair_directions(response_form
 
 
 def input_case(response_format="rank", format="block_long"):
-    design = fc.FCDesignMapping(traits={"A": ["a", "c"], "B": ["b"]}, blocks={"b": ["a", "b", "c"]})
+    design = {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"b": ["a", "b", "c"]}}
     if format == "block_long":
         response = {"rank": [1, 2, 3], "pick": [1, None, None], "mole": [1, None, 3]}[
             response_format
@@ -277,17 +274,14 @@ def input_case(response_format="rank", format="block_long"):
 @pytest.mark.parametrize("response_format", ["rank", "pick", "mole"])
 def test_block_and_comparison_encodings_keep_the_original_response_format(response_format):
     states = [
-        fc.PreparedInputs.from_inputs(input_case(response_format, f))
+        fc.PreparedData.from_inputs(input_case(response_format, f))
         for f in ("block_long", "comparison_long")
     ]
     for state in states:
-        c = state.data["constant_data"]
-        assert c.attrs["units"][0]["response_format"] == response_format
-        assert all(b["events"]["response_format"] == response_format for b in c.attrs["batches"])
+        assert state.design.units[0].response_format == response_format
+        assert all(b.events.response_format == response_format for b in state.batches)
         assert fc.data_coverage(state).index[0].endswith(" / " + response_format)
-    assert (
-        states[0].data["constant_data"].sizes["obs"] == states[1].data["constant_data"].sizes["obs"]
-    )
+    assert states[0].design_dataset.sizes["obs"] == states[1].design_dataset.sizes["obs"]
 
 
 def test_comparison_cycles_and_duplicates_are_rejected():
@@ -297,7 +291,7 @@ def test_comparison_cycles_and_duplicates_are_rejected():
     bad.loc[1, "response"] = 0
     for table in (bad, pd.concat([frame, frame.iloc[:1]])):
         with pytest.raises(ValueError):
-            fc.PreparedInputs.from_inputs(
+            fc.PreparedData.from_inputs(
                 replace(source, responses=replace(source.responses, frame=table))
             )
 
@@ -311,9 +305,9 @@ def test_comparison_wide_has_explicit_column_meanings():
         format="comparison_wide",
         comparison_columns=(fc.ComparisonColumn("opaque", "b", "a", "c"),),
     )
-    state = fc.PreparedInputs.from_inputs(replace(source, responses=declaration))
-    assert state.data["constant_data"].sizes["obs"] == 1
-    assert state.data["constant_data"].attrs["units"][0]["response_format"] == "rank"
+    state = fc.PreparedData.from_inputs(replace(source, responses=declaration))
+    assert state.design_dataset.sizes["obs"] == 1
+    assert state.design.units[0].response_format == "rank"
 
 
 def test_missing_administration_does_not_fabricate_events():
@@ -326,7 +320,7 @@ def test_missing_administration_does_not_fabricate_events():
         ],
         ignore_index=True,
     )
-    state = fc.PreparedInputs.from_inputs(replace(source, administration=administration))
+    state = fc.PreparedData.from_inputs(replace(source, administration=administration))
     summary = fc.data_coverage(state, by="block", details=True)
     assert summary.loc["pair", "n_missing"] == 1
     assert summary.loc["pair", "n_obs"] == 2
@@ -347,16 +341,17 @@ def test_triplet_intensity_comparisons_keep_all_rated_pairs_and_declared_support
         scale=fc.CategoryScale((0, 1, 2)),
         responses=replace(source.responses, frame=frame),
     )
-    state = fc.PreparedInputs.from_inputs(source)
-    constant = state.data["constant_data"]
-    batch = constant.attrs["batches"][0]
+    state = fc.PreparedData.from_inputs(source)
+    constant = state.design_dataset
+    batch = state.batches[0]
     assert constant.sizes["obs"] == 3
-    assert constant.attrs["units"][0]["response_format"] is None
-    assert batch["events"] == {"response_format": None, "labels": (0, 1, 2)}
+    assert state.design.units[0].response_format is None
+    assert batch.events.response_format is None
+    assert batch.events.labels == (0, 1, 2)
     # Public pair checks must select the same named comparisons for both families.
     from pyfcirt.analysis.checks import _grouping
 
-    groups, count, dimension, coords = _grouping(constant, "pair", range(3))
+    groups, count, dimension, coords = _grouping(state, "pair", range(3))
     assert groups.tolist() == [0, 1, 2]
     assert (count, dimension) == (3, "pair")
     assert list(zip(coords["statement_1"][1], coords["statement_2"][1], strict=True)) == [
@@ -364,15 +359,13 @@ def test_triplet_intensity_comparisons_keep_all_rated_pairs_and_declared_support
         ("a", "c"),
         ("b", "c"),
     ]
-    values = xr.Dataset(
-        {batch["response_name"]: state.data["observed_data"][batch["response_name"]]}
-    )
+    values = xr.Dataset({batch.response_name: state.observed_data[batch.response_name]})
     decoded = generated_pair_frame(state, values)
     assert list(
         decoded[["statement_1", "statement_2", "response"]].itertuples(index=False, name=None)
     ) == [("a", "b", 0), ("a", "c", 1), ("b", "c", 2)]
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(
                 source,
                 responses=fc.ResponseTable(
@@ -402,14 +395,12 @@ def test_comparison_likelihoods_keep_original_response_format_after_pair_project
         ),
     )
     design = "[traits]\nA ~ a c\nB ~ b\n[blocks]\nb ~ a b c\nside + ~ a b c"
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(source, design=design, model=model, responses=responses)
     )
-    constant = state.data["constant_data"]
-    assert constant.attrs["units"][0]["response_format"] == response_format
-    assert all(
-        batch["events"]["response_format"] == response_format for batch in constant.attrs["batches"]
-    )
+    constant = state.design_dataset
+    assert state.design.units[0].response_format == response_format
+    assert all(batch.events.response_format == response_format for batch in state.batches)
     count = 2 if response_format == "pick" else 3
     assert constant.sizes["obs"] == 3 * count
     expected_pairs = [0, 1, 1, 2, 0, 1] if response_format == "pick" else [0, 1, 2] * 3
@@ -429,11 +420,11 @@ def test_pair_factors_keep_exact_rows_for_shuffled_comparisons_with_a_missing_an
     source = input_case(format="comparison_long")
     frame = source.responses.frame.iloc[[2, 0, 1]].copy()
     frame.loc[0, "response"] = None
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(source, responses=replace(source.responses, frame=frame), model=fc.TIRT())
     )
-    design = state.data["constant_data"]
-    observed = state.data["observed_data"]
+    design = state.design_dataset
+    observed = state.observed_data
     source_rows = design.observation_source_response_row_index.values
     np.testing.assert_array_equal(design.observation_source_obs_index, [0, 1])
     np.testing.assert_array_equal(
@@ -478,7 +469,7 @@ def test_graded_mgppm_stays_an_ordinary_category_law(format):
     elif format == "comparison_wide":
         frame = pd.DataFrame({"opaque": [0, 1, 2, 3]}, index=people)
         options["comparison_columns"] = (fc.ComparisonColumn("opaque", "g", "a", "b"),)
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         fc.FCInput(
             design,
             fc.ResponseTable(frame, format=format, **options),
@@ -487,14 +478,11 @@ def test_graded_mgppm_stays_an_ordinary_category_law(format):
             scale=fc.CategoryScale((0, 1, 2, 3)),
         )
     )
-    constant = state.data["constant_data"]
-    batch = constant.attrs["batches"][0]
-    assert batch["events"]["response_format"] is None
-    assert "orders" not in batch["events"]
-    np.testing.assert_array_equal(state.data["observed_data"][batch["response_name"]], [0, 1, 2, 3])
-    np.testing.assert_array_equal(
-        constant[batch["events"]["scores"]], [[0, 2], [0, 1], [1, 0], [2, 0]]
-    )
+    batch = state.batches[0]
+    assert batch.events.response_format is None
+    assert batch.events.orders is None
+    np.testing.assert_array_equal(state.observed_data[batch.response_name], [0, 1, 2, 3])
+    np.testing.assert_array_equal(batch.events.scores, [[0, 2], [0, 1], [1, 0], [2, 0]])
 
 
 @pytest.mark.parametrize(
@@ -517,23 +505,19 @@ def test_equal_ranking_catalogs_share_frozen_geometry(response_format, response)
         pd.DataFrame(dict(person_id=[1, 1], block_id=["a", "b"], response=[response, response])),
         format="block_long",
     )
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         fc.FCInput(design, responses, model=fc.TIRTRank(), response_format=response_format)
     )
-    constant = state.data["constant_data"]
-    first, second = constant.attrs["batches"]
+    first, second = state.batches
     for field in ("orders", "scores", "membership", "contrasts"):
+        left, right = getattr(first.events, field), getattr(second.events, field)
         if field == "membership" and response_format == "rank":
-            assert field not in first["events"] and field not in second["events"]
+            assert left is None and right is None
             continue
-        left, right = (
-            constant[first["events"][field]].values,
-            constant[second["events"][field]].values,
-        )
         np.testing.assert_array_equal(left, right)
         assert np.shares_memory(left, right)
         assert not left.flags.writeable and not right.flags.writeable
-        detached = constant[first["events"][field]].copy(deep=True).values
+        detached = left.copy()
         assert detached.flags.writeable and not np.shares_memory(left, detached)
 
 
@@ -554,18 +538,18 @@ def test_wide_integer_category_cells_survive_other_columns_with_missing_values(p
     )
     options = dict(
         design={"traits": {"A": ["large", "other"]}},
-        items=(fc.ItemOverride("large", categories=(large, large + 1)),),
+        items={"large": {"categories": (large, large + 1)}},
     )
-    expected = fc.PreparedInputs.from_inputs(
+    expected = fc.PreparedData.from_inputs(
         fc.ItemInput(responses=fc.ResponseTable(long, format="item_long"), **options)
     )
-    actual = fc.PreparedInputs.from_inputs(
+    actual = fc.PreparedData.from_inputs(
         fc.ItemInput(
             responses=fc.ResponseTable(wide, format="item_wide", person_id_column=person_column),
             **options,
         )
     )
-    xr.testing.assert_identical(actual.data["observed_data"], expected.data["observed_data"])
+    xr.testing.assert_identical(actual.observed_data, expected.observed_data)
 
 
 @pytest.mark.parametrize(
@@ -605,17 +589,14 @@ def test_shuffled_reversed_rank_comparisons_decode_to_the_original_typed_rows(bl
                     )
                 )
     frame = pd.DataFrame(rows, dtype=object).sample(frac=1, random_state=23)
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         fc.FCInput(design, fc.ResponseTable(frame, format="comparison_long"), model=fc.TIRTRank())
     )
-    constant = state.data["constant_data"]
+    constant = state.design_dataset
     assert constant.block.values.tolist() == list(blocks)
     assert constant.statement_label.values.tolist() == list(statements)
     samples = xr.Dataset(
-        {
-            batch["response_name"]: state.data["observed_data"][batch["response_name"]]
-            for batch in constant.attrs["batches"]
-        }
+        {batch.response_name: state.observed_data[batch.response_name] for batch in state.batches}
     )
     decoded = generated_pair_frame(state, samples).assign(block_id=lambda rows: rows.unit_id)
     reversed_pair = decoded.source_statement_1 != decoded.statement_1

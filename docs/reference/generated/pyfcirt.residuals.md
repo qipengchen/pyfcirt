@@ -9,7 +9,8 @@ Compute observed-minus-expected responses at each posterior state.
 ## Parameters
 
 `model` : Model
-: Fitted MCMC model with observed responses.
+: Fitted MCMC model with at least one batch of observed responses. An empty
+  answered form raises `ValueError`.
 
 `progressbar` : bool
 : Display forward evaluation progress. Default: `True`.
@@ -24,7 +25,9 @@ xarray.Dataset
 
 ## Notes
 
-These are unstandardized residuals.
+These are unstandardized residuals. Cached probabilities must be finite and
+within [0, 1]. Both Beta shapes must be finite and positive. Invalid cached
+values are recomputed from the posterior before calculating residuals.
 
 ## Examples
 

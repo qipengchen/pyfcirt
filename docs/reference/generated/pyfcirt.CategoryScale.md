@@ -25,7 +25,7 @@ Declare every category of a binary or graded pair judgment.
 
 CategoryScale
 : Discrete pair scale to pass to `FCInput(..., response_format=None, scale=scale)`
-  or to a `BlockSpec`.
+  or to one block using `blocks={"B1": {"response_format": None, "scale": scale}}`.
 
 ## Notes
 

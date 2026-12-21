@@ -13,7 +13,9 @@ posterior scoring and recursive calibration.
 : Shared native PyMC RV names. A mapping gives explicit groups by parameter
   kind. On the first round, `None` selects all supported free shared RVs
   and pools them into one group by default. On later rounds, `None` reuses
-  the incoming approximation's selection. An explicit selection updates only the supplied RVs.
+  the live incoming approximation's selection. After restoring a scoring
+  round without that prior, supply `var_names` explicitly. Pass a mapping
+  to preserve named groups. An explicit selection updates only the supplied RVs.
 
 `joint` : bool or None
 : Default: `None` selects one group named `joint` on the first round with
@@ -22,6 +24,8 @@ posterior scoring and recursive calibration.
   Use `True` to pool the automatic selection, including inherited members.
   Supply either `joint=True` or explicit `var_names`.
   Full-covariance fits require more retained draws than the joint dimension.
+  The standardized coordinates must have full numerical rank. Every method
+  rejects constant or numerically unresolved coordinates, including during audit training.
 
 `method` : str
 : Default: `"auto"` selects one full-covariance Gaussian or a mixture per group. See the
@@ -35,8 +39,9 @@ posterior scoring and recursive calibration.
 
 `transforms` : mapping or None
 : Native transform overrides keyed by RV name. `None` uses native
-  defaults or inherits the previous round's overrides. `{}` restores
-  native defaults on a later round.
+  defaults or inherits overrides with the live automatic selection. After
+  restoration, supply previous custom overrides again or pass `{}` to
+  deliberately reset them to native defaults.
 
 ## Returns
 
@@ -44,6 +49,8 @@ PosteriorApproximation
 : A runtime prior for the selected shared variables and a record of
   covered calibration data. Supply it to
   `score_model(calibration="posterior", approximation=prior)`.
+  Its `fixed_parameters` property returns a copy. Replacing the fixed
+  calibration snapshot gives the new approximation a different `fit_id`.
 
 ## Notes
 
@@ -52,6 +59,10 @@ an initial PyFCIRT calibration. The posterior must also include any RVs
 needed by the selected parameters' transforms. A 4PL upper asymptote, for example, can need paired draws of
 its lower asymptote. Use shared calibration variables; respondent traits are
 estimated afresh in the scored model.
+
+An update must cover each active native dependency through the approximation
+or a valid fixed value. Discrete indicators cannot be fixed at their posterior
+means. See the [selection and transfer requirements](../posterior_approximation.md#statistical-target).
 
 ## Examples
 

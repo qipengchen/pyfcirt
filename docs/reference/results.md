@@ -6,18 +6,27 @@ draws. Graph naming changes can affect explicit native variable selections.
 
 Analysis uses fixed parameters from the prepared model when available.
 Otherwise, it uses the `fixed_parameters` group on the result tree.
+This fallback affects analysis only. A successful full-prior fit removes it.
+Point and posterior scoring publish the prepared fixed snapshot and the
+incoming history applicable to their conditioning law on each fit or attachment.
 
 Save `model.idata` as NetCDF with xarray. It contains the fitted draws and
 any explicitly stored outputs. Keep the original input data and
 model-building code, including priors and covariates, to recreate the
 matching prepared model.
 
+The live [`PreparedData`](generated/pyfcirt.PreparedData.md) object owns the
+measurement bindings and fitted predictor encoders. The saved `design`,
+`categories`, `parameter_data`, `parameter_uses` and `response_support` groups
+preserve the [identities and relationships](parameter_contract.md) used to
+interpret the draws. To restore a model in a new session, prepare the original
+declarations again before attaching samples.
+
 ## Save and restore samples
 
 This example uses the fitted [HEXACO TIRT model](generated/pyfcirt.Model.fit.md)
 with 120 respondents and six traits. Use a fresh model with the same
-prepared inputs when restoring the samples. In a new session, recreate
-the design, responses and model settings first.
+`PreparedData` object when restoring samples in the same session.
 
 ```python
 import xarray as xr
@@ -38,6 +47,10 @@ print({axis: theta.sizes[axis] for axis in theta.dims})
 ```
 
 Attachment restores the posterior and available sampling statistics.
+Writable in-memory sample arrays are isolated from the source. Keep lazy
+backing stores available or load the tree first. A result with an explicit
+approximate inference method remains ineligible for MCMC-only operations
+even when the declaration appears only on the posterior.
 Reading the complete saved DataTree directly also gives access to stored
 predictions and check results. See [attach_samples()](generated/pyfcirt.Model.attach_samples.md)
 for required identities and constraints.

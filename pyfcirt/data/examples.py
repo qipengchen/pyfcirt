@@ -12,16 +12,14 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
-from pyfcirt.data.design import (
-    BlockSpec,
+from pyfcirt.data.design import model_declaration
+from pyfcirt.data.inputs import (
     CategoryScale,
     FCInput,
     ItemInput,
-    ItemOverride,
     ResponseTable,
     UnitIntervalScale,
 )
-from pyfcirt.data.encoding import model_declaration
 
 if TYPE_CHECKING:
     import xarray as xr
@@ -86,10 +84,10 @@ def _input(record, model, selected):
         return ItemInput(
             **common,
             categories=tuple(record["items"][0]["categories"]),
-            items=tuple(
-                ItemOverride(value["item_id"], categories=tuple(value["categories"]))
+            items={
+                value["item_id"]: {"categories": tuple(value["categories"])}
                 for value in record["items"]
-            ),
+            },
         )
     features = _table(record["statement_features"])
     if features is not None:
@@ -101,12 +99,10 @@ def _input(record, model, selected):
     return FCInput(
         **common,
         response_format=record["blocks"][0]["task"],
-        blocks=tuple(
-            BlockSpec(
-                value["block_id"], response_format=value["task"], scale=_scale(value["scale"])
-            )
+        blocks={
+            value["block_id"]: {"response_format": value["task"], "scale": _scale(value["scale"])}
             for value in record["blocks"]
-        ),
+        },
         statement_features=features,
     )
 

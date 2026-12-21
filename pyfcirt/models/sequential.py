@@ -2,19 +2,30 @@
 
 import jax.numpy as jnp
 import pymc as pm
-import pytensor.tensor as pt
 from jax import lax
 
 from pyfcirt.models import categorical
-from pyfcirt.models.graph import response_rv
+from pyfcirt.models.graph import keyed_loading, response_rv
 
 
 def sequential_log_probs(utility, orders, membership=None):
     """Sum successive choices, then aggregate complete orders into observed events."""
-    ordered = jnp.take(jnp.asarray(utility), jnp.asarray(orders), axis=-1)
-    remaining = lax.associative_scan(jnp.logaddexp, ordered, axis=ordered.ndim - 1, reverse=True)
+    utility = jnp.asarray(utility)
+    ordered = jnp.take(utility.astype(jnp.result_type(utility, 0.0)), jnp.asarray(orders), axis=-1)
+
+    # Combine suffixes as (maximum, sum of exponentials relative to that maximum).
+    # A single global shift loses small ties after an earlier winner is removed.
+    def combine(left, right):
+        a, total_a = left
+        b, total_b = right
+        peak = lax.stop_gradient(jnp.maximum(a, b))
+        return peak, total_a * jnp.exp(a - peak) + total_b * jnp.exp(b - peak)
+
+    peak, total = lax.associative_scan(
+        combine, (ordered, jnp.ones_like(ordered)), axis=ordered.ndim - 1, reverse=True
+    )
     # The final remaining statement is selected with probability one.
-    pattern_logp = jnp.sum(ordered[..., :-1] - remaining[..., :-1], axis=-1)
+    pattern_logp = jnp.sum((ordered - peak - jnp.log(total))[..., :-1], axis=-1)
     return categorical.event_log_probs(pattern_logp, membership)
 
 
@@ -23,11 +34,9 @@ class _SequentialDistribution(pm.Distribution):
 
     @classmethod
     def bind(cls, spec, batch, *, ability, values):
-        loading = values["loading_magnitude"]
-        if cls.keyed:
-            loading = loading * pt.cast(batch.keying, loading.dtype)
+        loading = keyed_loading(values, batch) if cls.keyed else values["loading_magnitude"]
         arguments = (
-            categorical._tensor(ability, name="theta"),
+            categorical.static_tensor(ability, name="theta"),
             loading,
             *(values[key] for key in cls.offset_keys),
         )
@@ -40,10 +49,9 @@ class _SequentialDistribution(pm.Distribution):
         )
 
     @classmethod
-    def _create(cls, *parameters, orders, membership=None, size=None):
-        parameters = tuple(
-            categorical._tensor(value, name=f"parameter {i}") for i, value in enumerate(parameters)
-        )
+    def _create(cls, *parameters, orders, membership=None, size=None, shape=None):
+        size = categorical.response_size(shape=shape, size=size)
+        parameters = categorical.static_tensors(*parameters)
         orders = categorical.ranking_orders(orders)
         membership = categorical.event_membership(membership, orders, name="orders")
         return response_rv(cls.kernel, parameters, orders=orders, membership=membership, size=size)
@@ -67,7 +75,8 @@ class TwoPLRankDistribution(_SequentialDistribution):
             intercept,
             orders=orders,
             membership=membership,
-            size=categorical.response_size(shape=shape, size=size),
+            size=size,
+            shape=shape,
         )
 
     @staticmethod
@@ -92,7 +101,8 @@ class GGUMRankDistribution(_SequentialDistribution):
             threshold,
             orders=orders,
             membership=membership,
-            size=categorical.response_size(shape=shape, size=size),
+            size=size,
+            shape=shape,
         )
 
     @staticmethod

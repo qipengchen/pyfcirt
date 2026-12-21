@@ -71,8 +71,16 @@ attributes and stable names based on the original dimension labels.
 return named lists. \code{save_results()} invisibly returns the path.
 }
 \details{
+Each channel from \code{load_example()} includes \code{administration} when
+available. Pass the returned \code{blocks} and \code{statement_features} to
+\code{m$add_fc()} or \code{items} to \code{m$add_items()} to preserve
+per-unit settings and features. Mixed examples group the channel inputs
+under \code{fc} and \code{items}.
 Register data using \code{m$add_fc()} or \code{m$add_items()} and call
-\code{m$prepare()} before fitting. For groups, supply \code{person_data} and
+\code{m$prepare()} before fitting. The matching Python backend keeps the
+design, cohort, parameter plan and observations together in \code{PreparedData}.
+The R preparation method returns the model invisibly.
+For groups, supply \code{person_data} and
 a population list such as \code{list(group = "school", reference_group = "A")}.
 Use \code{m$data_coverage()} to check
 administration counts, or \code{m$response_data()} to extract observed rows.

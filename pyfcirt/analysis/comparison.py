@@ -4,15 +4,14 @@ from __future__ import annotations
 
 from warnings import warn
 
-import jax.numpy as jnp
 import numpy as np
 import xarray as xr
-from jax.scipy.special import logsumexp
+from scipy.special import logsumexp
 
 from pyfcirt.common.validation import has_labelled_axes
 
 
-def _validated_log_likelihood(values: xr.DataArray) -> tuple[xr.DataArray, jnp.ndarray]:
+def _validated_log_likelihood(values: xr.DataArray) -> tuple[xr.DataArray, np.ndarray]:
     if not isinstance(values, xr.DataArray) or set(values.dims) != {"chain", "draw", "obs"}:
         raise ValueError("log_likelihood must have chain, draw and obs dimensions")
     if not has_labelled_axes(values, values.dims):
@@ -20,8 +19,8 @@ def _validated_log_likelihood(values: xr.DataArray) -> tuple[xr.DataArray, jnp.n
     if values.dtype.kind not in "iuf":
         raise ValueError("Log likelihood must be finite real values; no states are dropped")
     labels = values.transpose("chain", "draw", "obs")
-    logp = jnp.asarray(labels.values, dtype=float)
-    if not bool(jnp.isfinite(logp).all()):
+    logp = np.asarray(labels.values, dtype=float)
+    if not np.isfinite(logp).all():
         raise ValueError("Log likelihood must be finite real values; no states are dropped")
     if values.attrs.get("inference_method", "mcmc") != "mcmc":
         raise NotImplementedError("Model comparison currently supports MCMC log likelihood")
@@ -38,7 +37,7 @@ def waic(log_likelihood: xr.DataArray) -> xr.Dataset:
     count = logp.sizes["chain"] * logp.sizes["draw"]
     if count < 2:
         raise ValueError("WAIC requires at least two posterior states")
-    lppd = logsumexp(values, axis=(0, 1)) - jnp.log(count)
+    lppd = logsumexp(values, axis=(0, 1)) - np.log(count)
     penalty = values.var(axis=(0, 1), ddof=0)
     pointwise = lppd - penalty
     unreliable = bool((penalty > 0.4).any())
@@ -48,27 +47,23 @@ def waic(log_likelihood: xr.DataArray) -> xr.Dataset:
             UserWarning,
             stacklevel=2,
         )
-    se = jnp.sqrt(logp.sizes["obs"] * pointwise.var(ddof=0))
-    values = dict(
-        lppd_i=lppd,
-        p_waic_i=penalty,
-        elpd_waic_i=pointwise,
-        waic_i=-2 * pointwise,
-        elpd_waic=pointwise.sum(),
-        p_waic=penalty.sum(),
-        WAIC=-2 * pointwise.sum(),
-        se_elpd=se,
-        se_WAIC=2 * se,
-        warning=jnp.asarray(unreliable),
-        n_samples=jnp.asarray(count),
-        n_data_points=jnp.asarray(logp.sizes["obs"]),
-    )
-    # Transfer only final summaries, retaining the original observation coordinates.
+    se = np.sqrt(logp.sizes["obs"] * pointwise.var(ddof=0))
+    elpd = pointwise.sum()
     return xr.Dataset(
-        {
-            name: (("obs",), np.asarray(value)) if value.ndim else np.asarray(value)
-            for name, value in values.items()
-        },
+        dict(
+            lppd_i=("obs", lppd),
+            p_waic_i=("obs", penalty),
+            elpd_waic_i=("obs", pointwise),
+            waic_i=("obs", -2 * pointwise),
+            elpd_waic=elpd,
+            p_waic=penalty.sum(),
+            WAIC=-2 * elpd,
+            se_elpd=se,
+            se_WAIC=2 * se,
+            warning=unreliable,
+            n_samples=count,
+            n_data_points=logp.sizes["obs"],
+        ),
         coords=logp.isel(chain=0, draw=0, drop=True).coords,
         attrs={
             **logp.attrs,
@@ -88,16 +83,16 @@ def dic(log_likelihood: xr.DataArray) -> xr.Dataset:
     deviance = -2 * values.sum(axis=-1)
     mean = deviance.mean(axis=1)
     penalty = deviance.var(axis=1, ddof=1) / 2
-    values = {
-        "Dbar_chain": (("chain",), np.asarray(mean)),
-        "pV_chain": (("chain",), np.asarray(penalty)),
-        "DIC_chain": (("chain",), np.asarray(mean + penalty)),
-        "Dbar": np.asarray(mean.mean()),
-        "pV": np.asarray(penalty.mean()),
-        "DIC": np.asarray((mean + penalty).mean()),
-    }
+    dic_chain = mean + penalty
     return xr.Dataset(
-        values,
+        dict(
+            Dbar_chain=("chain", mean),
+            pV_chain=("chain", penalty),
+            DIC_chain=("chain", dic_chain),
+            Dbar=mean.mean(),
+            pV=penalty.mean(),
+            DIC=dic_chain.mean(),
+        ),
         coords={"chain": logp.chain},
         attrs={**logp.attrs, "method": "chainwise-pV", "variance_ddof": 1, "scale": "deviance"},
     )

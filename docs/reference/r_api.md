@@ -22,17 +22,22 @@ m$fit(..., var_names = NULL)
 ```
 
 - `model()` creates an empty analysis. `load_example()` returns a list with
-  `design` and `responses` data frames and the table `format`. It also supplies
-  the FC `response_format` and `scale` or the item `categories`. Mixed examples
-  put these fields under `fc` and `items`. `include_truth = TRUE` requests
-  generating parameters when available.
+  `design` and `responses` data frames, the table `format` and optional
+  `administration`. FC channels also supply `response_format`, `scale`,
+  `blocks` and optional `statement_features`. Item channels supply
+  `categories` and `items`. Mixed examples put these fields under `fc` and
+  `items`. Pass the returned `blocks` or `items` dictionary through unchanged
+  to keep the original ID types, scales and per-unit settings.
+  `include_truth = TRUE` requests generating parameters when available.
 - Pass a design data frame or string, a response data frame and a model name to
   `add_fc()` or `add_items()`. For example, `format = "comparison_long"` uses
   the columns `person_id`, `block_id`, `statement_1`, `statement_2` and
   `response`. Set `response_format` to `"rank"`, `"pick"`, `"mole"` or
   `NULL` for direct comparisons. Use `kind` for `DichotomousIRT` variants.
-- `prepare()` validates and aligns the registered tables. Optional arguments
-  include `person_data = NULL` and
+- `prepare()` validates and aligns the registered tables. The Python backend
+  keeps the [`PreparedData`](generated/pyfcirt.PreparedData.md) object on the
+  model. Inspect it from R with `m$data_coverage()` and `m$response_data()`.
+  Optional arguments include `person_data = NULL` and
   `theta_parameterization = "centered"`. For multiple groups, pass
   `population = list(group = "school", reference_group = "A")` and a
   `person_data` table with `person_id` and `school`. Include
@@ -44,8 +49,22 @@ m$fit(..., var_names = NULL)
   include `draws = 1000L`, `tune = 1000L`, `chains = NULL`,
   `target_accept = 0.8`, `nuts_sampler = "blackjax"` and `random_seed = NULL`.
   Use `retain_calibration = TRUE` during fitting if you plan to use posterior
-  calibration for scoring. The configuration and fitting methods return the
+  calibration for scoring. Use logical values for lifecycle flags and supply
+  the NUTS target only once. The configuration and fitting methods return the
   same model invisibly.
+
+For a mixed example, pass each channel's settings to the matching method.
+Here I4 keeps its two categories while I1 through I3 each have five.
+
+```r
+example <- load_example("mixed_measurement", model = list(fc = "MGPPM", items = "GPCM"),
+                        n_persons = 3L)
+m <- model()
+do.call(m$add_fc, c(example$fc, list(model = "MGPPM")))
+do.call(m$add_items, c(example$items, list(model = "GPCM")))
+m$prepare()
+m$data_coverage()
+```
 
 ## Differential item functioning
 
@@ -238,7 +257,8 @@ m$attach_samples(samples, assume_same_batch = FALSE)
   from a fitted model, or `source = "fixed"` with explicit `parameters`.
 - `save_results()` writes NetCDF and invisibly returns the path. To restore,
   prepare a matching model and pass the file path to its `attach_samples()`
-  method. The method also accepts a native result tree.
+  method. The method also accepts a native result tree. Archive and posterior
+  inference methods must agree, as must any recorded calibration history.
 
 ### Mixed FC and ordinal scoring
 

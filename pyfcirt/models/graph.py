@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial, wraps
-from typing import TYPE_CHECKING
+from math import lgamma
 
 import jax
 import numpy as np
@@ -17,7 +17,7 @@ from pymc.logprob.transforms import IntervalTransform, LogTransform
 from pytensor import config, wrap_jax
 from pytensor.tensor.variable import TensorVariable
 
-from pyfcirt.covariates.model import apply_person_effects, bind_dif_coefficient
+from pyfcirt.covariates.effects import apply_person_effects, bind_dif_coefficient
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.priors import (
     bind_prior,
@@ -27,19 +27,16 @@ from pyfcirt.models.priors import (
     scalar_prior_bounds,
 )
 
-if TYPE_CHECKING:
-    from pyfcirt.data.coordinates import PreparedBatch
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ResponseBinding:
+class ResponseBinding[Batch]:
     """Bind the response law and the observation registered in this model view.
 
     The distribution is the native marginal response RV. Augmented fitting
     retains its contrast and membership RVs separately in `augmentation`.
     """
 
-    batch: PreparedBatch
+    batch: Batch
     parameters: tuple[TensorVariable, ...]
     kernel: Callable[..., jax.Array | tuple[jax.Array, jax.Array]]
     distribution: TensorVariable
@@ -55,15 +52,10 @@ class ParameterFactory:
     """
 
     def __init__(self, prepared):
-        self.layouts = prepared.parameter_layouts
-        self.blocks = prepared.blocks_by_kind
+        self.layouts = prepared.parameters.layouts
+        self.blocks = prepared.parameters.blocks_by_kind
         self.bindings = {}
         self.reported = set()
-        self._dif_strengths = {
-            plan.blocks[0].binding_id: plan.dif_strength
-            for plan in prepared.regressions
-            if plan.dif_strength is not None
-        }
 
     def build(self, kinds, *, regressions=None):
         """Construct each final kind once, using its prepared native blocks."""
@@ -135,19 +127,47 @@ class ParameterFactory:
         floor, ceiling = scalar_prior_bounds(prior)
         dtype = np.result_type(prior.dtype, lower_binding.dtype)
         lower = pt.reshape(pt.reshape(lower_binding, (-1,))[lower_entries], shape)
+        name = f"_parameter_{block.binding_id}_raw"
+        lower = pt.maximum(lower, pt.cast(floor, dtype))
+        if isinstance(prior.owner.op, pm.Beta.rv_type) and upper_limit == 1:
+            # S(c) = I_(1-c)(beta, alpha). Reflect the native truncated draw
+            # as well, so inverse-CDF sampling never subtracts a tiny tail from 1.
+            alpha, beta = (pt.cast(p, dtype) for p in prior.owner.op.dist_params(prior.owner))
+            return pm.CustomDist(
+                name,
+                lower,
+                alpha,
+                beta,
+                dist=self._upper_beta_dist,
+                logp=self._upper_beta_logp,
+                support_point=lambda rv, size, c, a, b: (1 + c) / 2,
+                default_transform=IntervalTransform(lambda size, c, *args: (c, pt.ones_like(c))),
+                shape=shape,
+            )
         return pm.Truncated(
-            f"_parameter_{block.binding_id}_raw",
+            name,
             prior,
-            lower=pt.maximum(lower, pt.cast(floor, dtype)),
+            lower=lower,
             upper=pt.minimum(pt.cast(ceiling, dtype), pt.cast(upper_limit, dtype)),
             shape=shape,
         )
+
+    @staticmethod
+    def _upper_beta_dist(lower, alpha, beta, size):
+        complement = pm.Beta.dist(alpha=beta, beta=alpha)
+        return 1 - pm.Truncated.dist(complement, upper=1 - lower, size=size)
+
+    @staticmethod
+    def _upper_beta_logp(value, lower, alpha, beta):
+        density = pm.logp(pm.Beta.dist(alpha=alpha, beta=beta), value)
+        log_tail = pm.logcdf(pm.Beta.dist(alpha=beta, beta=alpha), 1 - lower)
+        return pt.where(value >= lower, density - log_tail, -np.inf)
 
     def _free_draws(self, block, regressions):
         """Yield native free draws in each prepared prior group."""
         multiple = block.prior_role_index is not None
         strength, upper = None, None
-        if (spec := self._dif_strengths.get(block.binding_id)) is not None:
+        if (spec := block.dif_strength) is not None:
             upper = spec.upper
             name = f"dif_strength_{block.binding_id}"
             strength = bind_prior(
@@ -184,14 +204,7 @@ class ParameterFactory:
                 if noncentered:
                     node = declaration.owner
                     mean, scale = node.op.dist_params(node)
-                    draw = self.scaled(
-                        name,
-                        pm.Normal.dist(mu=0, sigma=1),
-                        scale,
-                        offset=mean,
-                        shape=shape,
-                        noncentered=True,
-                    )
+                    draw = mean + scale * pm.Normal(name, 0, 1, shape=shape)
                 else:
                     draw = bind_prior(declaration, name=name, shape=shape)
             yield positions, draw
@@ -208,14 +221,7 @@ class ParameterFactory:
             )
         family = binding.conditional["family"]
         if binding.noncentered:
-            draw = cls.scaled(
-                name,
-                pm.Normal.dist(mu=0, sigma=1),
-                scale,
-                offset=mean,
-                shape=(size,),
-                noncentered=True,
-            )
+            draw = mean + scale * pm.Normal(name, 0, 1, shape=(size,))
             return pt.exp(draw) if family == "LogNormal" else draw
         distribution = getattr(pm, family)
         bounds = binding.conditional["bounds"]
@@ -305,10 +311,10 @@ class ParameterFactory:
         value = pt.specify_shape(value, (*value.type.shape[:-1], count))
         distribution = prior_with_parameters(prior, *cls._ordered_parameters(prior, parameters))
         density = pm.logp(distribution, value)
+        normalizer = pt.constant(lgamma(count + 1), dtype=density.dtype)
         return pt.where(
             pt.all(pt.diff(value, axis=-1) > 0, axis=-1),
-            pt.sum(density, axis=-1)
-            + pt.gammaln(pt.as_tensor_variable(count + 1, dtype=density.dtype)),
+            pt.sum(density, axis=-1) + normalizer,
             -np.inf,
         )
 
@@ -363,6 +369,12 @@ def slot_values(batch, parameters, person_effects):
     return result
 
 
+def keyed_loading(values, batch):
+    """Apply the prepared statement signs in the loading's own dtype."""
+    loading = values["loading_magnitude"]
+    return loading * pt.cast(batch.keying, loading.dtype)
+
+
 def register_response(batch, distribution, *, forward=False):
     """Register a marginal RV for observed responses or forward generation."""
     if batch.y is None and not forward:
@@ -398,7 +410,8 @@ def response_rv(
     output = wrap_jax(response_kernel, allow_eval=False)(*arguments, **options)
     if beta:
         alpha, beta_shape = output
-        alpha = check_parameters(alpha, *checks, msg=message)
+        if checks:
+            alpha = check_parameters(alpha, *checks, msg=message)
         distribution = pm.Beta.dist(alpha=alpha, beta=beta_shape, size=size)
     else:
         logs = check_parameters(output, *checks, msg=message) if checks else output

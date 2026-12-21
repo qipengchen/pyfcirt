@@ -5,6 +5,32 @@ model is built. Saved results keep those identities so that xarray and ArviZ
 can select samples by their dimensions, and PyFCIRT can associate them with
 blocks, items, traits and response categories.
 
+## Prepared data
+
+[`PreparedData.from_inputs()`](generated/pyfcirt.PreparedData.from_inputs.md)
+validates one declaration per channel. A model also exposes this object as
+`model.prepared`. Its four components have distinct responsibilities.
+
+- `prepared.design` holds the ordered units, entity labels, membership, scales,
+  pairs and population groups.
+- `prepared.cohort` holds the current people in response order
+  and their integer group positions.
+- `prepared.parameters.layouts[kind]` gives the final dimensions, shape, fixed values
+  and labelled `entry_data` for that kind. Iterate over
+  `prepared.parameters.layouts.values()` to inspect every layout. The plan also holds
+  the measurement gathers, population layout, regressions and `uses`.
+- `prepared.observations` holds administration records, source rows, encoded batches
+  and an index linking likelihood factors to their source rows. The person
+  and unit of each response follow its administration. These read-only
+  arrays are shared across prior and regression edits. `prepared.batches`
+  binds the encoded events to the active parameter plan.
+
+Use `prepared.coords[dim]` for primary axis labels and `prepared.output_coords`
+for auxiliary identities. `prepared.design_dataset` and `prepared.observed_data`
+provide labelled views. The optional calibration supplies
+`prepared.fixed_parameters`. The result groups below come from
+`prepared.result_metadata` and the model's result publication step.
+
 ## Parameter arrays
 
 Within `model.idata.posterior`, values use the same names in forced-choice
@@ -88,17 +114,27 @@ each native batch together. Use [predictive_view()](generated/pyfcirt.predictive
 for matching observed and replicated values. For a block with multiple response
 supports, read the native batch arrays using `response_support` instead.
 
+For direct native ranking distributions, a constant `orders` catalogue must
+contain each permutation of the zero-based statement positions exactly once.
+Each pattern belongs to one event. Padded events may contain no patterns.
+
 ### Constraint and prior binding
 
 Preparation resolves statistical declarations against the actual entities.
+Ranking declarations snapshot `reference_statements` as an immutable tuple
+of integer or string IDs. Supply a collection even for a single reference.
 Inactive item–trait cells have no loading entry. Shared entries have one
 construction rule and can have several uses. Fixed entry values, ordered groups
 and dependent bounds are explicit. For example, a 4PL upper asymptote links to
 the corresponding lower asymptote. The native distribution uses that lower
-bound along with its own support. External parameter values are checked against
+bound along with its own support. For a Beta upper prior the conditional
+density divides the prior density by the survival probability at the lower
+asymptote. The interval transform still maps to the original upper value.
+External parameter values are checked against
 the same fixed and joint constraints. Fixed-value validation allows absolute
 roundoff of eight machine epsilons at the supplied floating-point precision
-with zero relative tolerance. Fixed integer values must match exactly.
+with zero relative tolerance. Integer values must match exactly, including
+comparisons between integer and floating-point arrays.
 
 Different prior laws use the prepared entries assigned to each measurement
 role. Use a model-qualified selector such as
@@ -107,6 +143,9 @@ categorical TIRT and GTUM threshold prior overrides and regression targets.
 Existing joint priors and ordered threshold distributions retain their joint law.
 A regression target uses
 its fitted predictor rows, coefficient pool and prepared target entries.
+Noncentered Normal slopes require finite positive scales in every entry.
+Built-in signed location intervals retain the same endpoint dtypes across
+PyTensor casting policies. Native coordinate identities retain dtype information.
 Known predictor encodings carry over to new respondents. Measurement parameters
 normally remain shared across population groups; group-specific trait
 distributions retain their own labelled axes.
@@ -126,9 +165,9 @@ the corresponding item labels.
 import pyfcirt as fc
 
 bundle = fc.load_example("simulated_mirt", model="DichotomousIRT", n_persons=3)
-prepared = fc.PreparedInputs.from_inputs(bundle.data)
+prepared = fc.PreparedData.from_inputs(bundle.data)
 item_positions = prepared.output_coords.loading_item_index.values[:3]
-print(prepared.constant_data.item.values[item_positions].tolist())
+print(prepared.design.items[item_positions].tolist())
 ```
 
 ```text
@@ -142,14 +181,30 @@ and model declarations, then use [attach_samples()](generated/pyfcirt.Model.atta
 The result contains metadata and samples, while native priors, fitted formula
 encoders and a live PyMC graph remain in memory. Attachment checks the supplied
 sample axes, parameter identities, constraints and observation batch.
+Canonical posterior variables are data variables with dimensions
+`(chain, draw, *prepared_axes)` in that order. Both sample axes require
+nonempty, unique, explicit labels without missing values. Partial native output selection is valid.
 
 For recursive scoring, preserve `calibration_evidence` along with the
 posterior. It records the respondents and batches covered by the incoming
 approximation. Scoring checks new respondents against the verified history.
+The two nonempty collections contain distinct lowercase 64-digit hexadecimal
+identities. The group attribute `incoming_approximation_id` identifies the
+original fit with 32 lowercase hexadecimal digits. The prepared scoring
+calibration retains the incoming ID and history independently of the current
+response batch. Attachment and external summaries reject conflicts with
+that history, repeated respondents and contradictory calibration modes.
+A saved tree alone cannot establish the historical truth of its contents.
 Reusable native calibration draws also carry a coordinate identity for the
 shared parameterization and native bounds. When attaching untagged draws with
 `assume_same_batch=True`, verify that their native calibration coordinates match
 before using them in a new approximation.
+The live approximation also records the coefficient bindings and native
+transforms of learned DIF strengths. Transfer checks those records and
+requires coverage of the destination graph's active calibration dependencies.
+The fitted prior owns a snapshot of its fixed complement. Reading
+`fixed_parameters` returns a detached copy. Replacing the snapshot creates
+a new `fit_id` and therefore a distinct incoming approximation.
 Reconstructing the round for fitting or prior prediction also requires its
 original runtime approximation.
 
@@ -167,7 +222,9 @@ Fixed entries keep the declared value and have no respondent effect. The
 measurement family continues to own parameter constraints and response laws.
 
 The preparation layer resolves targets through the existing measurement
-relations and fits the respondent formula through Formulae. A frozen encoder
+relations and fits the respondent formula through Formulae. DIF specification
+passes preparation a frozen declaration per target and RHS, including any
+pairwise settings and reference overrides. A frozen encoder
 and coefficient identities survive a change in respondent cohort. Measurement-
 and respondent-level declarations update their respective components
 atomically. The graph gathers their values for the requested observations.
@@ -181,15 +238,25 @@ reference-centered matrix is part of the frozen design identity. The
 prepared categorical design supplies the respondent and group counts when
 the truncated L1 loading-strength default is resolved. Existing fitted
 encodings retain their resolved prior when applied to new respondents.
-One pool may serve multiple free parameters when sharing is explicit. An
+One pool may serve multiple free parameters when sharing is explicit.
+Its trait index is the common trait of its surviving targets, or `-1` when
+there is no single trait. Unit uses retain all affected memberships. An
 ordered threshold vector receives a common shift. Positive scales and signed
 half-axis locations receive multiplicative effects via the log link.
 
 The fitted-unit coefficients are obtained from the saved coefficient draws
 and any retained hierarchical scales using their prepared pool indices.
+The prepared regression exposes the residual scale block directly to construction
+and analysis. A fixed scale has a block with fixed entries. An absent block
+means the regression has no separate residual scale.
 Explicit coefficient priors and joint contrast priors use fitted units
 directly. The analysis uses the frozen encoder to compare two profiles at
 the same baseline draw, then reports the difference on the parameter scale.
+The fitted law records the native templates, coefficient parameterization,
+scale mask and joint events separately from the encoder. For DIF, preparation
+also records the coefficient families, any spike inclusion probability and
+whether the strength prior permits finite density at zero for a binary contrast.
+Analysis checks the requested contrast against this information.
 A DIF regression may carry a single frozen strength declaration for its
 free coefficient pools. Construction binds the scalar strength once and
 publishes the resulting coefficients in the existing layout. Analysis and

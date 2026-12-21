@@ -7,36 +7,50 @@ the labelled data and results.
 
 ## Declarations and preparation
 
-- `models/specification.py` defines measurement and population parameter roles,
-  defaults, domains and identification policy. `data/design.py` parses input
-  declarations. `data/constraints.py` resolves policy for the concrete design.
-- `data/prepare.py` holds the resolved base layout in `_FrozenDesign`, along
-  with reusable fixed-value arrays and measurement gathers. It publishes one
-  complete `PreparedInputs` candidate for fitting, scoring or generation.
-- `data/regressions.py` tracks ordinary prior overrides, baseline regressions
-  and respondent-level DIF in `ParameterDeclarations`. It assigns ownership
-  by binding and prior role and aligns predictor rows to coefficient pools.
-  `covariates/design.py` owns Formulae encoding and training transforms.
-- `compile_parameters()` resolves the effective declarations against the frozen
-  layout and builds the complete parameter plan. `data/coordinates.py` finalizes
-  canonical entries, native blocks, gathers and uses. The resulting
-  `CompiledParameters` carries that catalogue, the population layout, prepared
-  regressions and resolved DIF anchors. A prior or regression update compiles
-  a new plan using the frozen design and existing response batches.
-  `model.py` publishes the validated candidate and invalidates the previous
-  graph and derived results.
-- `data/encoding.py` binds normalized responses to the compiled measurement
-  gathers. Each typed `PreparedBatch` supplies the likelihood kind, observation
-  indices, category support and source-row relationships. Scoring and generation
-  align new people to frozen group labels and apply fitted predictor encodings.
-  Preparation reuses the calibration catalogue when the measurement axes
-  remain unchanged and rebinds the person-dependent inputs.
+[`PreparedData.from_inputs()`](reference/generated/pyfcirt.PreparedData.from_inputs.md)
+assembles four components. The same preparation path serves `Model.prepare()`.
 
-`constant_data` provides a labelled projection of the prepared layout and
-response arrays. `result_metadata` projects design, response support, parameter
-entries, usage and applicable fixed values into the result tree. Both
-projections flow from preparation to consumers. The graph takes its runtime
-bindings directly from the compiled layouts and batches.
+1. **Design.** `data/inputs.py` declares channel inputs and parses design strings.
+   `data/design.py` resolves membership, features and keyed overrides into a
+   `MeasurementDesign` with typed units, scales and entity axes.
+2. **Cohort.** `data/responses.py` validates responses, administration and
+   comparison direction against those units. `data/design.py` fits the
+   population groups and aligns each person to a group. The `Cohort` holds
+   person labels, typed identity keys and group positions.
+3. **Parameters.** `models/specification.py` declares roles, domains, defaults
+   and identification policy. `data/constraints.py` resolves these rules into
+   a concrete `Structure`. `data/targets.py` selects free roles and maintains
+   the active declarations, pool identities and ordinary overrides in `SpecState`.
+   `data/regressions.py` aligns entities, binds pools and anchors, checks
+   training rank and replays the fitted predictors. `covariates/design.py`
+   fits the Formulae encoder and applies the frozen transformations.
+   `covariates/priors.py` resolves the coefficient and residual laws, including
+   DIF strength, joint events and eligibility for evidence calculations.
+   In `data/parameters.py`, `compile_parameters()` produces a
+   `ParameterPlan` with the canonical layouts, native blocks, measurement
+   gathers, usage relationships, population bindings and fitted regressions.
+4. **Observations.** `data/encoding.py` encodes normalized rows once. The
+   `ObservationPlan` holds the administration, source rows, likelihood events
+   and their relationships. Each bound batch combines its encoded support
+   with the current parameter bindings and applicable DIF effects.
+
+`data/prepare.py` assembles these components and validates optional calibration
+values through `data/validation.py`. A prior or regression edit compiles a
+candidate against the existing design and observations. Unchanged formulas
+keep their fitted encoders. After validation, `model.py` replaces the prepared
+state, invalidates the graph and removes results derived from the old settings.
+
+Scoring and generation align a new cohort to the frozen population groups and
+apply the training encoders. Ordinary respondent replay reuses parameter entries
+even when the number of people changes. A resized person-by-block effect needs
+new bindings. `data/generation.py` builds schedules and returns generated
+answers to the same observation encoder.
+
+`data/projection.py` derives identities, graph coordinates and labelled views.
+The observation plan caches its answer and support projections so that
+parameter edits share the underlying read-only arrays. `result_metadata`
+combines the design and support with the current parameter entries, usage
+and any fixed calibration values for publication.
 
 ## Native construction and estimation
 

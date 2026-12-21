@@ -1,11 +1,11 @@
-"""Runtime preparation and one native graph, separate from persisted result arrays."""
+"""Public model declarations and native PyMC sampling."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Self
-from uuid import uuid4
 
+import jax
 import numpy as np
 import pymc as pm
 import xarray as xr
@@ -13,74 +13,154 @@ import xarray as xr
 from pyfcirt import simulation
 from pyfcirt.analysis import (
     checks,
+    coefficients,
     description,
+    dif,
     information,
+    observed,
     prediction,
     reliability,
-    summary,
     traits,
 )
-from pyfcirt.analysis.output import (
-    POSTERIOR_DEPENDENT_GROUPS,
-    finalize_samples,
-    fixed_reference,
-    parameter_point,
-    posterior_samples,
-    prepare_outputs,
-    replace_output_groups,
-    validate_attached_samples,
-)
-from pyfcirt.data import prepare as preparation
-from pyfcirt.data.design import (
+from pyfcirt.analysis.inputs import parameter_point
+from pyfcirt.covariates.specification import dif_declarations, regression_declarations
+from pyfcirt.data import generation, targets
+from pyfcirt.data.inputs import (
     ComparisonColumn,
-    FCDesignMapping,
     FCInput,
-    ItemDesignMapping,
     ItemInput,
     ResponseTable,
 )
-from pyfcirt.data.prepare import PreparedInputs
-from pyfcirt.models.assembly import ModelGraph
-from pyfcirt.models.population import population_output_attrs
-from pyfcirt.models.priors import PriorPreparation
+from pyfcirt.data.prepare import PreparedData, prepare_priors, prepare_regressions
 from pyfcirt.models.specification import PopulationSpec
+from pyfcirt.runtime import ModelRuntime, RuntimeOwner
 from pyfcirt.scoring import scoring
 
 if TYPE_CHECKING:
     import pandas as pd
+    from numpy.typing import ArrayLike
     from pymc.util import RandomState
     from pytensor.tensor.variable import TensorVariable
 
-    from pyfcirt.analysis.dif import DIFContrasts, DIFProfile
     from pyfcirt.covariates.specification import Regression, RegressionOptions
+    from pyfcirt.models.specification import MeasurementSpec
 
 
-_EVIDENCE_DIMS = {"people": "evidence_person", "batches": "evidence_batch"}
+def score_model(
+    reference: Model,
+    new_responses,
+    *,
+    format: str | None = None,
+    person_data: pd.DataFrame | None = None,
+    administration=None,
+    parameters: xr.Dataset | None = None,
+    calibration="point",
+    approximation=None,
+) -> Model:
+    """Construct an independent scoring graph without running an estimator.
 
-
-def _checked_evidence_ids(people, batches) -> tuple[frozenset[str], frozenset[str]]:
-    for name, values in (("people", people), ("batches", batches)):
-        if any(not isinstance(key, str) or not key for key in values):
-            raise ValueError(f"calibration_evidence requires valid {name} identities")
-    if bool(people) != bool(batches):
-        raise ValueError("calibration_evidence must track both people and batches")
-    return frozenset(people), frozenset(batches)
-
-
-def _read_evidence(evidence: xr.DataTree) -> tuple[frozenset[str], frozenset[str]]:
-    for name, dim in _EVIDENCE_DIMS.items():
-        if name not in evidence or evidence[name].dims != (dim,):
-            raise ValueError(f"calibration_evidence requires valid {name} identities")
-    return _checked_evidence_ids(
-        evidence["people"].values.tolist(), evidence["batches"].values.tolist()
+    Point mode uses explicit parameters, an existing fixed snapshot, or final
+    posterior means, in that order. Posterior mode supplies calibration priors
+    estimated from the reference posterior by default.
+    """
+    prepared, incoming = scoring.prepare_scoring_model(
+        reference,
+        new_responses,
+        format=format,
+        person_data=person_data,
+        administration=administration,
+        parameters=parameters,
+        calibration=calibration,
+        approximation=approximation,
     )
+    return Model(prepared, _approximation=incoming)
 
 
-class Model:
+def score(
+    model: Model,
+    new_responses,
+    *,
+    format: str | None = None,
+    person_data=None,
+    administration=None,
+    parameters: xr.Dataset | None = None,
+    calibration="point",
+    approximation=None,
+    var_names=None,
+    **sample_kwargs,
+) -> Model:
+    """Fit new abilities with native sampling and the selected calibration law.
+
+    Both modes call Model.fit. Posterior mode uses the feedback target: the new
+    responses can update shared calibration quantities. It is not an equal-weight
+    average of separately normalized conditional scoring posteriors.
+    """
+    scored = score_model(
+        model,
+        new_responses,
+        format=format,
+        person_data=person_data,
+        administration=administration,
+        parameters=parameters,
+        calibration=calibration,
+        approximation=approximation,
+    )
+    scored.fit(var_names=var_names, **sample_kwargs)
+    return scored
+
+
+def simulate(
+    model: Model | MeasurementSpec | str | None = None,
+    *,
+    source: Literal["prior", "posterior", "fixed"] = "prior",
+    parameters: xr.Dataset | Mapping[str, ArrayLike] | None = None,
+    draw: tuple[Hashable, Hashable] | None = None,
+    administration: xr.Dataset | None = None,
+    random_seed: int | None = None,
+    n_persons: int | None = None,
+    n_traits: int | None = None,
+    n_blocks: int | None = None,
+    block_size: int | None = None,
+    response_format: Literal["rank", "pick", "mole"] | None = None,
+) -> Model:
+    """Generate one real response draw and return an independent, unfitted Model.
+
+    Without a prepared model, generate a balanced forced-choice design and
+    simulate from its priors. Posterior generation selects one actual joint
+    sample. Fixed generation accepts a labelled parameter point or a mapping
+    of canonical parameter names to arrays. Existing people retain that point's
+    theta and individual effects. An explicit generation_schedule declares a
+    fresh population draw: only global parameters are fixed, and the same
+    population graph draws new theta and required person effects.
+
+    Without a schedule, existing administration and recorded nonresponse rows remain.
+    TIRT/GTUM produce explicit comparisons, with no joint ranking interpretation.
+    Truth is stored under parameters/generation, never as a posterior or as the
+    fixed conditions of the returned model. No posterior MCMC is performed.
+    """
+    prepared, truth = simulation.generate_simulation(
+        model,
+        source=source,
+        parameters=parameters,
+        draw=draw,
+        administration=administration,
+        random_seed=random_seed,
+        n_persons=n_persons,
+        n_traits=n_traits,
+        n_blocks=n_blocks,
+        block_size=block_size,
+        response_format=response_format,
+    )
+    result = Model(prepared)
+    result._runtime.publish_outputs({"parameters/generation": truth})
+    return result
+
+
+class Model(RuntimeOwner):
     """Own runtime preparation and build its native graph only when requested.
 
     Register response tables and prepare them together once. Existing
-    ``PreparedInputs`` are reused.
+    ``PreparedData`` are reused.
     A different design or new respondents belong to another Model.
     Posterior arrays and computed results live only in ``idata``. Graph objects
     and evaluation caches are runtime conveniences and are never serialized.
@@ -88,7 +168,7 @@ class Model:
 
     def __init__(
         self,
-        prepared: PreparedInputs
+        prepared: PreparedData
         | FCInput
         | ItemInput
         | tuple[FCInput | ItemInput, ...]
@@ -99,30 +179,15 @@ class Model:
     ):
         self._pending_inputs: dict[type[FCInput] | type[ItemInput], FCInput | ItemInput] = {}
         self._pending_population: tuple[PopulationSpec, pd.DataFrame | None] | None = None
-        self._person_data: pd.DataFrame | None = None
-        self._prepared = None
-        self._built = None
-        self._calibration_prior = _approximation
+        self._runtime = ModelRuntime(_approximation)
         if prepared is not None:
             self.prepare(prepared, marginal_correlation=marginal_correlation)
         elif marginal_correlation is not None or _approximation is not None:
             raise ValueError("Pass prepared inputs with constructor options, or use prepare()")
-        else:
-            self._idata = xr.DataTree()
-
-    @property
-    def prepared(self) -> PreparedInputs:
-        if self._prepared is None:
-            raise ValueError("Prepare the model's data first")
-        return self._prepared
 
     def prepare(
         self,
-        inputs: PreparedInputs
-        | FCInput
-        | ItemInput
-        | tuple[FCInput | ItemInput, ...]
-        | None = None,
+        inputs: PreparedData | FCInput | ItemInput | tuple[FCInput | ItemInput, ...] | None = None,
         *,
         marginal_correlation: bool | None = None,
         **preparation_options: Any,
@@ -132,7 +197,7 @@ class Model:
         Args:
             inputs: Prepared inputs or response declarations. None uses registered tables.
             marginal_correlation: Include marginal trait correlation among graph outputs.
-            **preparation_options: Options for PreparedInputs.from_inputs.
+            **preparation_options: Options for PreparedData.from_inputs.
 
         Returns:
             This model with its prepared data and initial result metadata.
@@ -141,7 +206,7 @@ class Model:
             TypeError: Preparation options conflict with registered or prepared inputs.
             ValueError: The model is already prepared or its declarations are invalid.
         """
-        if self._prepared is not None:
+        if self._runtime.is_prepared:
             raise ValueError(
                 "This model is already prepared; create a new Model for different data"
             )
@@ -163,42 +228,21 @@ class Model:
             if registered_people is not None:
                 preparation_options["person_data"] = registered_people
         person_data = preparation_options.get("person_data")
-        if isinstance(inputs, PreparedInputs):
+        if isinstance(inputs, PreparedData):
             if preparation_options:
                 raise TypeError("Pass preparation options with input declarations")
             prepared = inputs
         else:
-            prepared = PreparedInputs.from_inputs(inputs, **preparation_options)
+            prepared = PreparedData.from_inputs(inputs, **preparation_options)
         if marginal_correlation is not None:
-            from pyfcirt.data.regressions import prepare_regressions
-
             prepared = prepare_regressions(prepared, marginal_correlation=marginal_correlation)
-        candidate = prepared.data
-        groups = dict(prepared.result_metadata)
-        if (approximation := self._calibration_prior) is not None:
-            groups["calibration_evidence"] = xr.Dataset(
-                {
-                    name: (_EVIDENCE_DIMS[name], np.asarray(sorted(ids), dtype=str))
-                    for name, ids in (
-                        ("people", approximation.evidence_people),
-                        ("batches", approximation.evidence_batches),
-                    )
-                },
-                attrs={"incoming_approximation_id": approximation._fit_id},
-            )
-        idata = xr.DataTree.from_dict(groups)
-        for name in ("calibration_uncertainty", "point_source"):
-            if name in candidate.attrs:
-                idata.attrs[name] = candidate.attrs[name]
-        person_snapshot = None if person_data is None else person_data.copy(deep=True)
-        self._output_attrs = population_output_attrs(prepared.constant_data.sizes["person"])
-        self._idata, self._prepared, self._person_data = idata, prepared, person_snapshot
+        self._runtime.install_prepared(prepared, person_data)
         self._pending_inputs.clear()
         self._pending_population = None
         return self
 
     def _add_input(self, declaration: FCInput | ItemInput) -> Self:
-        if self._prepared is not None:
+        if self._runtime.is_prepared:
             raise ValueError(
                 "This model is already prepared; create a new Model for different data"
             )
@@ -207,7 +251,7 @@ class Model:
 
     def add_fc(
         self,
-        design: pd.DataFrame | str | FCDesignMapping | Mapping,
+        design: pd.DataFrame | str | Mapping,
         responses: pd.DataFrame,
         *,
         format: str,
@@ -239,8 +283,8 @@ class Model:
         regression_by_group: bool = False,
         priors: Mapping[str, TensorVariable] | None = None,
     ) -> Self:
-        """Register a population and optional respondent table before preparation."""
-        if self._prepared is not None:
+        """Register a population and snapshot the respondent table before preparation."""
+        if self._runtime.is_prepared:
             raise ValueError("Set the population before preparing the model")
         population = PopulationSpec(
             group=group,
@@ -250,12 +294,15 @@ class Model:
             regression_by_group=regression_by_group,
             priors=priors,
         )
-        self._pending_population = population, person_data
+        self._pending_population = (
+            population,
+            None if person_data is None else person_data.copy(deep=True),
+        )
         return self
 
     def add_items(
         self,
-        design: pd.DataFrame | str | ItemDesignMapping | Mapping,
+        design: pd.DataFrame | str | Mapping,
         responses: pd.DataFrame,
         *,
         format: str,
@@ -266,191 +313,15 @@ class Model:
         table = ResponseTable(responses, format=format, person_id_column=person_id_column)
         return self._add_input(ItemInput(design, table, **input_options))
 
-    @property
-    def idata(self) -> xr.DataTree:
-        return self._idata
-
-    @property
-    def _bindings(self):
-        if self._built is None:
-            self._built = ModelGraph.build(self.prepared, approximation=self._calibration_prior)
-        return self._built
-
-    @property
-    def _posterior_calibrated(self) -> bool:
-        return (
-            self.prepared.data.attrs.get("calibration_uncertainty") == scoring.POSTERIOR_CALIBRATION
-            or "calibration_evidence" in self.idata
-        )
-
-    @property
-    def _fixed_reference(self) -> xr.Dataset | None:
-        """Use the prepared point or an externally supplied reference for analysis."""
-        return fixed_reference(self.prepared, self.idata)
-
-    @property
-    def _point_calibrated(self) -> bool:
-        return self._fixed_reference is not None and not self._posterior_calibrated
-
-    def _prior_conditioning(self) -> str:
-        """Report the runtime prior and require it for a reconstructed scoring round."""
-        if self._calibration_prior is not None:
-            return scoring.POSTERIOR_CALIBRATION
-        if self._posterior_calibrated:
-            raise ValueError(
-                "This scoring round requires its original incoming approximation. "
-                "Reconstruct it with score_model(..., approximation=...)."
-            )
-        return "fixed_parameters" if self.prepared.fixed_parameters is not None else "full prior"
-
-    def _fit_bindings(self, overwrite):
-        if self.prepared.data.attrs["purpose"] != "observed":
-            raise ValueError("Generate real responses before fitting a generation schedule")
-        if "posterior" in self.idata and not overwrite:
-            raise ValueError("A posterior already exists; pass overwrite=True to replace it")
-        self._prior_conditioning()
-        return self._bindings
-
-    def _require_mutable(self):
-        if (
-            self._calibration_prior is not None
-            or self._fixed_reference is not None
-            or any(name in self.idata for name in ("posterior", "estimates"))
-        ):
-            raise ValueError("Complete model declarations before fitting or attaching samples")
-
-    def _checked_samples(self, idata, *, assume_same_batch=False):
-        """Return an aligned posterior after checking the frozen sample contract."""
-        if idata is self.idata:
-            return posterior_samples(idata)
-        fixed = self.prepared.result_metadata.get("fixed_parameters")
-        posterior = validate_attached_samples(self.prepared, idata, fixed=fixed)
-        if "fixed_parameters" in idata and (
-            fixed is None or not fixed.equals(idata["fixed_parameters"].dataset)
-        ):
-            raise ValueError("Samples use a different fixed calibration snapshot")
-        identity = idata.attrs.get("scoring_batch_identity")
-        if identity is not None and (
-            not isinstance(identity, str) or identity != self.prepared.scoring_batch_identity
-        ):
-            raise ValueError("Samples belong to a different prepared response batch")
-        evidence = idata.get("calibration_evidence")
-        if (approximation := self._calibration_prior) is not None:
-            incoming = None if evidence is None else evidence.attrs.get("incoming_approximation_id")
-            if incoming is not None and (
-                not isinstance(incoming, str) or incoming != approximation._fit_id
-            ):
-                raise ValueError("Scoring samples used a different incoming approximation")
-            if (identity is None or incoming is None) and not assume_same_batch:
-                raise ValueError(
-                    "Scoring samples lack a batch or incoming approximation identity; use "
-                    "assume_same_batch=True only when both match"
-                )
-            if evidence is not None and _read_evidence(evidence) != (
-                approximation.evidence_people,
-                approximation.evidence_batches,
-            ):
-                raise ValueError("Scoring samples contain different incoming evidence")
-        elif evidence is not None:
-            _read_evidence(evidence)
-        elif (
-            self._posterior_calibrated
-            or idata.attrs.get("calibration_uncertainty") == scoring.POSTERIOR_CALIBRATION
-        ):
-            raise ValueError("Recursive scoring samples require the calibration_evidence group")
-        return posterior
-
     def attach_samples(self, idata: xr.DataTree, *, assume_same_batch: bool = False) -> None:
         """Attach samples, optionally affirming the untagged batch and incoming prior."""
-        if not isinstance(assume_same_batch, bool):
-            raise TypeError("assume_same_batch must be boolean")
-        if "posterior" in self.idata:
-            raise ValueError("This model already has samples; create a fresh Model")
-        posterior = self._checked_samples(idata, assume_same_batch=assume_same_batch)
-        # Saved predictions/checks may describe different response data. Attach
-        # posterior draws and sampler statistics; evaluate analyses on this model.
-        attrs = dict(self.idata.attrs)
-        attrs.update(
-            {
-                key: value
-                for key, value in idata.attrs.items()
-                if key.startswith("sampling_") or key == "sampling"
-            }
-        )
-        coordinates = scoring.CALIBRATION_COORDINATES
-        if coordinates in idata.attrs:
-            attrs[coordinates] = idata.attrs[coordinates]
-        elif assume_same_batch:
-            attrs[coordinates] = ModelGraph.calibration_coordinates(self.prepared)
-        attrs.update(
-            inference_method=idata.attrs.get("inference_method", "mcmc"),
-            posterior_run_id=idata.attrs.get("posterior_run_id") or uuid4().hex,
-        )
-        self._publish_outputs(
-            {
-                name: idata[name].to_dataset()
-                for name in ("sample_stats", "calibration_evidence")
-                if name in idata and (name == "sample_stats" or name not in self.idata)
-            },
-            attrs=attrs,
-            verified_posterior=posterior,
-            posterior_batch_verified=(
-                assume_same_batch or idata.attrs.get("scoring_batch_identity") is not None
-            ),
-        )
-
-    def _publish_outputs(self, groups, **options):
-        self._idata = prepare_outputs(
-            self.prepared, self.idata, groups, variable_attrs=self._output_attrs, **options
-        )
-
-    def _publish_samples(self, sampled, *, sampling_attrs):
-        self._idata = finalize_samples(
-            self.prepared,
-            self.idata,
-            sampled,
-            sampling_attrs={
-                **sampling_attrs,
-                scoring.CALIBRATION_COORDINATES: ModelGraph.calibration_coordinates(self.prepared),
-            },
-            variable_attrs=self._output_attrs,
-        )
-        return self.idata
+        self._runtime.attach_samples(idata, assume_same_batch=assume_same_batch)
 
     def build(self) -> pm.Model:
         """Return the cached native model; a scoring graph requires its runtime prior."""
-        self._prior_conditioning()
-        return self._bindings.model
-
-    def _committed_evidence(self) -> tuple[frozenset[str], frozenset[str]]:
-        people, batches = frozenset(), frozenset()
-        if (approximation := self._calibration_prior) is not None:
-            people, batches = approximation.evidence_people, approximation.evidence_batches
-        elif (evidence := self.idata.get("calibration_evidence")) is not None:
-            people, batches = _read_evidence(evidence)
-        elif self._posterior_calibrated:
-            raise ValueError("Restore calibration_evidence before continuing recursive scoring")
-        if "posterior" in self.idata and (observed := self.prepared.observed_person_keys):
-            batch = self.prepared.scoring_batch_identity
-            if self.idata.attrs.get("scoring_batch_identity") != batch:
-                raise ValueError(
-                    "Posterior samples lack a verified batch identity for observed evidence; "
-                    "recreate the model and attach_samples(..., assume_same_batch=True) "
-                    "only when the samples used these prepared answers and predictors"
-                )
-            return people | observed, batches | {batch}
-        return people, batches
-
-    def _scoring_exclusions(self, approximation) -> frozenset[str]:
-        """Return the verified incoming respondent IDs for new data preparation."""
-        people, batches = approximation.evidence_people, approximation.evidence_batches
-        if not isinstance(people, frozenset) or not isinstance(batches, frozenset):
-            raise ValueError("Approximation requires immutable person and batch identities")
-        people, batches = _checked_evidence_ids(people, batches)
-        committed_people, committed_batches = self._committed_evidence()
-        if not (committed_people <= people and committed_batches <= batches):
-            raise ValueError("Approximation omits evidence already committed by the reference")
-        return people
+        runtime = self._runtime
+        runtime.prior_conditioning()
+        return runtime.bindings.model
 
     def available_covariate_targets(
         self,
@@ -463,9 +334,9 @@ class Model:
         Filter by the level of the predicted parameter or by regression kind.
         Prepare the model before calling this method.
         """
-        from pyfcirt.data.regressions import available_covariate_targets
-
-        return available_covariate_targets(self.prepared, level=level, kind=kind)
+        return targets.available_covariate_targets(
+            self.prepared.parameters.spec_state, level=level, kind=kind
+        )
 
     def add_regressions(
         self,
@@ -493,9 +364,6 @@ class Model:
             TypeError: Declarations, tables or options have invalid types.
             ValueError: The model is ineligible for updates or a regression cannot be prepared.
         """
-        from pyfcirt.covariates.specification import regression_declarations
-        from pyfcirt.data.regressions import prepare_regressions
-
         declarations, qualified_priors = regression_declarations(
             formulas,
             person_data=person_data,
@@ -505,7 +373,7 @@ class Model:
             id_columns=id_columns,
             options=options,
         )
-        self._update_parameters(
+        self._runtime.update_parameters(
             prepare_regressions, declarations, qualified_priors=qualified_priors
         )
 
@@ -540,14 +408,11 @@ class Model:
             TypeError: A target, predictor or prior option has an invalid type.
             ValueError: Data or targets are invalid, or the model is ineligible for updates.
         """
-        from pyfcirt.covariates.specification import dif_declarations
-        from pyfcirt.data.regressions import prepare_regressions
-
         if person_data is None:
-            person_data = self._person_data
+            person_data = self._runtime.person_data
         if person_data is None:
             raise ValueError("Supply person_data or register it before preparation")
-        declarations, options = dif_declarations(
+        declarations, dif_options = dif_declarations(
             targets,
             person_data,
             formula=formula,
@@ -558,50 +423,11 @@ class Model:
             prior_options=prior_options,
             reference_levels=reference_levels,
         )
-        self._update_parameters(
-            prepare_regressions, declarations, person_effects=True, dif_options=options
-        )
-
-    def dif_summary(
-        self,
-        contrasts: DIFContrasts | None = None,
-        *,
-        at: DIFProfile | None = None,
-        prob: float = 0.95,
-        significant_only: bool = False,
-        bayes_factor: bool = False,
-        prior_draws: int = 4000,
-        random_seed: int | None = None,
-    ) -> pd.DataFrame:
-        """Summarize posterior differences and optional per-parameter Bayes factors.
-
-        Args:
-            contrasts: Predictor or crossed-group names mapped to (from, to) values.
-            at: Predictor values held fixed across the profiles.
-            prob: Posterior equal-tailed interval probability.
-            significant_only: Keep contrasts whose interval excludes zero.
-            bayes_factor: Compare the fitted DIF coefficient against zero for eligible TIRT terms.
-            prior_draws: Number of draws for continuous-prior Bayes factors.
-            random_seed: Nonnegative seed for prior draws.
-
-        Returns:
-            Parameter contrasts and intervals on the measurement scale, with optional evidence.
-
-        Raises:
-            TypeError: Contrast, profile or flag inputs have invalid types.
-            ValueError: Required DIF samples are missing or a contrast is unsupported.
-        """
-        from pyfcirt.analysis.dif import summarize_dif
-
-        return summarize_dif(
-            self,
-            contrasts=contrasts,
-            at=at,
-            prob=prob,
-            significant_only=significant_only,
-            bayes_factor=bayes_factor,
-            prior_draws=prior_draws,
-            random_seed=random_seed,
+        self._runtime.update_parameters(
+            prepare_regressions,
+            declarations,
+            person_effects=True,
+            dif_options=dif_options,
         )
 
     def set_priors(self, priors: Mapping[str, TensorVariable]) -> None:
@@ -610,37 +436,13 @@ class Model:
         Unrelated roles and respondent-level DIF terms retain their declarations.
         Complete updates before fitting or fixing.
         """
-        from pyfcirt.data.regressions import prepare_priors
-
-        self._update_parameters(prepare_priors, priors)
-
-    def _update_parameters(self, prepare, declarations, **options):
-        """Prepare a candidate with one prior cache, then publish after validation."""
-        self._require_mutable()
-        with PriorPreparation():
-            candidate = prepare(self.prepared, declarations, **options)
-        self._publish(candidate)
-
-    def _publish(self, candidate):
-        """Invalidate derived results only after a specification update succeeds."""
-        self._idata = replace_output_groups(
-            self.idata,
-            candidate.result_metadata,
-            remove=(
-                *self.prepared.result_metadata,
-                "prior",
-                "prior_predictive",
-                "observed_data",
-                *POSTERIOR_DEPENDENT_GROUPS,
-            ),
-        )
-        self._prepared = candidate
-        self._built = None
+        self._runtime.update_parameters(prepare_priors, priors)
 
     # Bound methods expose the existing workflows without duplicating their logic.
-    data_coverage = summary.data_coverage
-    response_data = summary.response_data
-    coef = summary.coef
+    data_coverage = observed.data_coverage
+    response_data = observed.response_data
+    coef = coefficients.coef
+    dif_summary = dif.summarize_dif
     summary = description.model_summary
     trait_summary = traits.trait_summary
     parameter_point = parameter_point
@@ -652,36 +454,11 @@ class Model:
     information_reliability = reliability.information_reliability
     information = information.information
     reliability = reliability.reliability
-    generation_schedule = preparation.generation_schedule
-    simulate = simulation.simulate
+    generation_schedule = generation.generation_schedule
+    simulate = simulate
     posterior_approximation = scoring.posterior_approximation
-    score_model = scoring.score_model
-    score = scoring.score
-
-    def _sampling_names(self, var_names=None) -> list[str]:
-        """Select outputs and retain final calibration parameters needed by consumers."""
-        if isinstance(var_names, str):
-            raise TypeError("var_names must be a sequence of variable names")
-        selected = self._bindings.sampling_names() if var_names is None else list(var_names)
-        if self._calibration_prior is not None:
-            selected.extend(
-                name for name in self._calibration_prior.var_names if name not in selected
-            )
-        return selected
-
-    def _final_sampling_names(self, var_names=None) -> list[str]:
-        """Apply the prepared final-node storage policy for specialized samplers."""
-        selected = self._sampling_names(var_names)
-        required = {"theta"} | {
-            layout.kind
-            for layout in self.prepared.parameters
-            if len(layout.free_flat) and layout.point_parameter
-        }
-        if (fixed := self.prepared.fixed_parameters) is not None:
-            required -= fixed.data_vars.keys()
-        if missing := required - set(selected):
-            raise ValueError(f"Missing required final storage nodes: {sorted(missing)}")
-        return selected
+    score_model = score_model
+    score = score
 
     def fit(
         self,
@@ -689,7 +466,7 @@ class Model:
         draws: int = 1000,
         tune: int = 1000,
         chains: int | None = None,
-        target_accept: float = 0.8,
+        target_accept: float | None = None,
         nuts_sampler: Literal["pymc", "nutpie", "numpyro", "blackjax"] | None = "blackjax",
         random_seed: RandomState = None,
         var_names: Sequence[str] | None = None,
@@ -703,10 +480,11 @@ class Model:
             draws: Retained draws per chain.
             tune: Tuning iterations per chain.
             chains: Chain count. None delegates selection to PyMC.
-            target_accept: Target acceptance probability for NUTS.
+            target_accept: NUTS target. Defaults to 0.8 unless supplied in native options.
             nuts_sampler: Native sampler name or None for automatic selection.
             random_seed: Seed, seed sequence or NumPy random state accepted by PyMC.
-            var_names: Additional native outputs to retain alongside final parameters.
+            var_names: Native outputs to retain. An explicit sequence replaces the default
+                selection. Required calibration outputs are appended when applicable.
             retain_calibration: Keep shared native draws for posterior scoring.
             overwrite: Allow the fit to replace an existing posterior.
             **sample_kwargs: Additional options forwarded to PyMC sampling.
@@ -715,61 +493,84 @@ class Model:
             Published result tree with the retained posterior and sampler outputs.
 
         Raises:
+            TypeError: An output name selection is a bare string.
             ValueError: Output options, sampling variables or model state prevent fitting.
         """
-        if sample_kwargs.get("return_inferencedata") is False:
+        if "model" in sample_kwargs or "model" in (sample_kwargs.get("idata_kwargs") or {}):
+            raise TypeError("Model.fit owns the native model argument")
+        if not isinstance(retain_calibration, bool):
+            raise TypeError("retain_calibration must be boolean")
+        native_output = sample_kwargs.get("return_inferencedata", True)
+        if not isinstance(native_output, bool):
+            raise TypeError("return_inferencedata must be boolean")
+        if not native_output:
             raise ValueError("Model.fit requires native InferenceData output")
-        bindings = self._fit_bindings(overwrite)
-        selected = self._sampling_names(var_names)
-        if retain_calibration and self._calibration_prior is None:
+        runtime = self._runtime
+        bindings = runtime.fit_bindings(overwrite)
+        candidate = bindings.prepared
+        selected = runtime.sampling_names(var_names)
+        if retain_calibration and runtime.calibration_prior is None:
             native, dependencies = bindings.calibration_source()
             shared = set().union(*dependencies.values())
             selected.extend(
                 rv.name for rv in native.free_RVs if rv in shared and rv.name not in selected
             )
+        # PyMC mutates the nested mapping when it normalizes direct NUTS options.
+        legacy = sample_kwargs.get("nuts_sampler_kwargs") is not None
+        if legacy and "nuts" in sample_kwargs:
+            raise ValueError("Cannot pass both nuts_sampler_kwargs and nuts")
+        option = "nuts_sampler_kwargs" if legacy else "nuts"
+        nuts = dict(sample_kwargs.get(option) or {})
+        if "target_accept" in nuts:
+            if target_accept is not None:
+                raise ValueError("target_accept was defined twice")
+            target_accept = nuts["target_accept"]
+        else:
+            target_accept = 0.8 if target_accept is None else target_accept
+            sample_kwargs["target_accept"] = target_accept
         if nuts_sampler in {"blackjax", "numpyro"}:
-            import jax
-
-            # Use the caller's native option name; PyMC validates conflicting options.
-            option = (
-                "nuts_sampler_kwargs"
-                if sample_kwargs.get("nuts_sampler_kwargs") is not None
-                else "nuts"
-            )
-            nuts = dict(sample_kwargs.get(option) or {})
             if "chain_method" not in nuts:
                 nuts["chain_method"] = (
                     "vectorized" if jax.default_backend() == "gpu" else "parallel"
                 )
-            sample_kwargs[option] = nuts
             if nuts_sampler == "blackjax" and nuts["chain_method"] == "vectorized":
                 sample_kwargs.setdefault("progressbar", False)
+        if nuts or option in sample_kwargs:
+            sample_kwargs[option] = nuts
         sample_kwargs.update(
             draws=draws,
             tune=tune,
             chains=chains,
-            target_accept=target_accept,
             nuts_sampler=nuts_sampler,
             random_seed=random_seed,
         )
         sample_kwargs.setdefault("compute_convergence_checks", False)
         idata_kwargs = bindings.idata_kwargs(sample_kwargs.pop("idata_kwargs", None))
         response_logp = ()
-        if log_likelihood := idata_kwargs.get("log_likelihood"):
+        log_likelihood = idata_kwargs.get("log_likelihood")
+        if isinstance(log_likelihood, str):
+            raise TypeError("log_likelihood must be a boolean or a sequence of response names")
+        if log_likelihood:
             # PyMC's converter requires all free RVs, including omitted raw values.
             # Evaluate the ordinary factors from the retained final nodes instead.
             ordinary = {
                 batch.response_name: batch
-                for batch in self.prepared.batches
+                for batch in candidate.batches
                 if batch.likelihood_kind != "rank"
             }
             requested = ordinary if log_likelihood is True else tuple(log_likelihood)
             if unknown := set(requested) - ordinary.keys():
                 raise ValueError(f"No ordinary response likelihood for {sorted(unknown)}")
             response_logp = tuple(ordinary[name] for name in requested)
+            if response_logp:
+                names = [batch.log_likelihood_name for batch in response_logp]
+                view = bindings.evaluation(var_names=names)
+                view.conditioned_names([view.model[name] for name in names], selected)
             idata_kwargs["log_likelihood"] = False
         with bindings.model:
-            sampled = pm.sample(var_names=selected, idata_kwargs=idata_kwargs, **sample_kwargs)
+            sampled = pm.sample(
+                model=bindings.model, var_names=selected, idata_kwargs=idata_kwargs, **sample_kwargs
+            )
         if response_logp:
             sampled["log_likelihood"] = xr.DataTree(
                 prediction.response_log_densities(
@@ -790,9 +591,9 @@ class Model:
             "random_seed",
             "compute_convergence_checks",
         ):
-            value = sample_kwargs.get(key)
+            value = target_accept if key == "target_accept" else sample_kwargs.get(key)
             if isinstance(value, np.generic):
                 value = value.item()
             if isinstance(value, (str, int, float)):
                 sampling_attrs[f"sampling_{key}"] = int(value) if isinstance(value, bool) else value
-        return self._publish_samples(sampled, sampling_attrs=sampling_attrs)
+        return runtime.publish_samples(sampled, candidate=candidate, sampling_attrs=sampling_attrs)

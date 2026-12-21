@@ -2,11 +2,10 @@
 
 import jax.numpy as jnp
 import pymc as pm
-import pytensor.tensor as pt
 from jax.nn import log_softmax
 
 from pyfcirt.models import categorical
-from pyfcirt.models.graph import response_rv
+from pyfcirt.models.graph import keyed_loading, response_rv
 
 
 class MGPPMDistribution(pm.Distribution):
@@ -21,10 +20,9 @@ class MGPPMDistribution(pm.Distribution):
         other explicitly declared events; None makes each complete pattern an event.
         """
         size = categorical.response_size(shape=shape, size=size)
-        theta = categorical._tensor(theta, name="theta")
-        loading = categorical._tensor(loading, name="loading")
-        intercept = categorical._tensor(intercept, name="intercept")
-        scores = categorical._tensor(scores, name="scores")
+        theta, loading, intercept, scores = categorical.static_tensors(
+            theta, loading, intercept, scores, names=("theta", "loading", "intercept", "scores")
+        )
         if scores.ndim != 2 or scores.type.shape[0] < 2:
             raise ValueError(
                 "scores must have shape (pattern, statement), with at least two patterns"
@@ -36,12 +34,13 @@ class MGPPMDistribution(pm.Distribution):
 
     @classmethod
     def bind(cls, spec, batch, *, ability, values):
-        loading = values["loading_magnitude"] * pt.cast(
-            batch.keying, values["loading_magnitude"].dtype
-        )
         return response_rv(
             cls.kernel,
-            (categorical._tensor(ability, name="theta"), loading, values["intercept"]),
+            (
+                categorical.static_tensor(ability, name="theta"),
+                keyed_loading(values, batch),
+                values["intercept"],
+            ),
             batch=batch,
             scores=batch.events.scores,
             membership=batch.events.membership,

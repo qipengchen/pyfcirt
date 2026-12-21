@@ -46,7 +46,7 @@ import pyfcirt as fc
 
 declaration = fc.GGUMRank()
 example = fc.load_example("simulated_ggum_rank", model=declaration, n_persons=3)
-prepared = fc.PreparedInputs.from_inputs(example.data)
+prepared = fc.PreparedData.from_inputs(example.data)
 print(fc.data_coverage(prepared).to_string())
 ```
 

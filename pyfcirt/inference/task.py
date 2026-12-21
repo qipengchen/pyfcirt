@@ -4,18 +4,28 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import cached_property
 from typing import NamedTuple
 
-import blackjax
 import jax
 import jax.numpy as jnp
 import numpy as np
 
 
+class NutsStats(NamedTuple):
+    """Scalar NUTS diagnostics published for each retained draw."""
+
+    is_divergent: jax.Array
+    energy: jax.Array
+    num_trajectory_expansions: jax.Array
+    num_integration_steps: jax.Array
+    acceptance_rate: jax.Array
+
+
 class TaskInfo(NamedTuple):
     """Native NUTS diagnostics and optional invariant-move diagnostics."""
 
-    nuts: object
+    nuts: NutsStats
     extra: object
 
 
@@ -31,6 +41,9 @@ def warmup(
     max_num_doublings=10,
 ):
     """Reuse native window adaptation without retaining unused warmup histories."""
+    # BlackJAX initializes the JAX backend on import. Allow set_platform() first.
+    import blackjax
+
     adaptation = blackjax.window_adaptation(
         blackjax.nuts,
         logdensity,
@@ -56,6 +69,8 @@ def run_chain(
     extra_step=None,
 ):
     """Compose native NUTS with an optional independently valid extra transition."""
+    import blackjax
+
     kernel = blackjax.nuts(
         logdensity, step_size, inverse_mass_matrix, max_num_doublings=max_num_doublings
     ).step
@@ -68,7 +83,14 @@ def run_chain(
             position, diagnostics = extra_step(extra_key, state.position)
             # An extra move changes both the cached density and gradient.
             state = blackjax.nuts.init(position, logdensity)
-        return state, (state, TaskInfo(info, diagnostics))
+        stats = NutsStats(
+            info.is_divergent,
+            info.energy,
+            info.num_trajectory_expansions,
+            info.num_integration_steps,
+            info.acceptance_rate,
+        )
+        return state, (state.position, TaskInfo(stats, diagnostics))
 
     return jax.lax.scan(retained, state, jax.random.split(key, draws))
 
@@ -77,30 +99,39 @@ def run_chain(
 class TaskGraph:
     """One native continuous task target and output compilation.
 
-    The task contains only the required new evidence and conditional priors, or
-    the caller selects factors explicitly. No FC layout or model names enter
-    this bridge. Runtime extra outputs use original RV coordinates, not old
-    transformed value variables.
+    Runtime extra outputs use original RV coordinates. Each evaluator receives
+    a mapping keyed by the active transformed value names.
     """
 
-    model: object
+    _model: object
     value_names: tuple[str, ...]
-    output_names: tuple[str, ...]
-    evaluate: Callable
+    model_output_names: tuple[str, ...]
+    logdensity: Callable
+    compile_outputs: Callable
+
+    @cached_property
+    def model(self):
+        """Expose a detached inspection clone, keeping the task snapshot private."""
+        from pymc.model.fgraph import clone_model
+
+        return clone_model(self._model)
+
+    def conversion_metadata(self):
+        """Read observations and labelled axes from the same snapshot as initialization."""
+        from pymc.backends.arviz import find_observations
+
+        return (
+            find_observations(self._model),
+            self._model.coords.copy(),
+            dict(self._model.named_vars_to_dims),
+        )
 
     @classmethod
-    def from_model(
-        cls,
-        model,
-        *,
-        terms=None,
-        output_names=None,
-        extra_outputs=None,
-    ):
+    def from_model(cls, model, *, extra_outputs=None):
         """Clone/bind a task once and compile its target and requested expressions."""
         from pymc.model.fgraph import clone_model
         from pymc.pytensorf import expand_inner_graph
-        from pymc.sampling.jax import get_jaxified_graph
+        from pymc.sampling.jax import _replace_shared_variables, get_jaxified_graph
         from pytensor.compile.mode import JAX
         from pytensor.compile.sharedvalue import SharedVariable
         from pytensor.graph.fg import FunctionGraph
@@ -127,14 +158,8 @@ class TaskGraph:
         ):
             raise ValueError("Register shared task inputs with pm.Data before graph construction")
         native = clone_model(model)
-        logp = native.logp(
-            None if terms is None else [native[name] for name in terms], jacobian=True
-        )
-        candidates = (
-            [native[name] for name in output_names]
-            if output_names is not None
-            else native.free_RVs + native.deterministics
-        )
+        logp = native.logp(jacobian=True)
+        candidates = native.free_RVs + native.deterministics
         names = [node.name for node in candidates]
         if len(names) != len(set(names)) or set(names).intersection(extra):
             raise ValueError("Task output names must be distinct from runtime and row outputs")
@@ -163,25 +188,37 @@ class TaskGraph:
         if not continuous or any(not value.dtype.startswith("float") for value in continuous):
             raise ValueError("The task must have continuous variables and no other discrete RVs")
         unused = set(native.value_vars) - set(continuous)
-        selected, outputs = [], []
+        selected = {}
         for name, expression in zip(names, expressions, strict=True):
             if unused.intersection(ancestors([expression])):
-                if output_names is not None or name in extra:
+                if name in extra:
                     raise ValueError(f"{name}: output depends on variables outside the target")
                 continue
-            selected.append(name)
-            outputs.append(expression)
-        evaluate = get_jaxified_graph(continuous, [logp, *outputs])
-        return cls(native, tuple(v.name for v in continuous), tuple(selected), evaluate)
+            selected[name] = expression
+        # All evaluators share the construction-time data, including those
+        # compiled later when the runner knows which outputs to retain.
+        logp, *outputs = _replace_shared_variables([logp, *selected.values()])
+        expressions = dict(zip(selected, outputs, strict=True))
+        value_names = tuple(v.name for v in continuous)
+        model_names = tuple(name for name in selected if name not in extra)
 
-    def logdensity(self, position):
-        """Evaluate the original transformed task density, including Potentials."""
-        return self.evaluate(*(position[name] for name in self.value_names))[0]
+        def compile_outputs(names, *, include_logdensity=False):
+            """Compile the requested outputs in order, with optional leading density."""
+            requested = [logp] if include_logdensity else []
+            requested.extend(expressions[name] for name in names)
+            evaluate = get_jaxified_graph(continuous, requested)
 
-    def outputs(self, position):
-        """Evaluate final nodes and runtime expressions from the same graph."""
-        values = self.evaluate(*(position[name] for name in self.value_names))[1:]
-        return dict(zip(self.output_names, values, strict=True))
+            def at_position(position):
+                return evaluate(*(position[name] for name in value_names))
+
+            return at_position
+
+        density = compile_outputs((), include_logdensity=True)
+
+        def logdensity(position):
+            return density(position)[0]
+
+        return cls(native, value_names, model_names, logdensity, compile_outputs)
 
     def initial_positions(self, seeds, *, initvals=None):
         """Use PyMC's per-chain initializers with one compilation for shared settings."""
@@ -197,7 +234,7 @@ class TaskGraph:
                 raise ValueError("initvals must contain one native initial-value mapping per chain")
             overrides = [dict(values or {}) for values in overrides]
         initialize = make_initial_point_fns_per_chain(
-            model=self.model, overrides=overrides, chains=len(seeds)
+            model=self._model, overrides=overrides, chains=len(seeds)
         )
         positions = []
         for function, seed in zip(initialize, seeds, strict=True):

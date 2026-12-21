@@ -2,7 +2,6 @@
 
 from functools import cached_property, partial
 from graphlib import CycleError, TopologicalSorter
-from numbers import Integral
 
 import jax.numpy as jnp
 import numpy as np
@@ -15,8 +14,8 @@ from pymc.distributions.transforms import LogTransform, Transform
 from pytensor import wrap_jax
 
 from pyfcirt.models import categorical
-from pyfcirt.models.graph import ResponseBinding, observe_augmented
-from pyfcirt.models.thurstonian.normal import region_logcdf, sobol_nodes, sobol_rule
+from pyfcirt.models.graph import ResponseBinding, keyed_loading, observe_augmented
+from pyfcirt.models.thurstonian.normal import _require_int, region_logcdf, sobol_nodes, sobol_rule
 
 
 class TIRTRankDistribution(pm.Distribution):
@@ -52,10 +51,15 @@ class TIRTRankDistribution(pm.Distribution):
         approximation with the shared stable inverse log-CDF kernel.
         No ranking probabilities are clipped or renormalized.
         """
-        theta = categorical._tensor(theta, name="theta")
-        loading = categorical._tensor(loading, name="loading")
-        intercept = categorical._tensor(intercept, name="intercept")
-        residual_variance = categorical._tensor(residual_variance, name="residual_variance")
+        orders = categorical.ranking_orders(orders)
+        membership = categorical.event_membership(membership, orders, name="orders")
+        theta, loading, intercept, residual_variance = categorical.static_tensors(
+            theta,
+            loading,
+            intercept,
+            residual_variance,
+            names=("theta", "loading", "intercept", "residual_variance"),
+        )
         if residual_variance.ndim < 1:
             raise ValueError("residual_variance must end in the complete statement axis")
         residual_variance = check_parameters(
@@ -81,9 +85,7 @@ class TIRTRankDistribution(pm.Distribution):
 
     @classmethod
     def bind(cls, spec, batch, *, ability, values):
-        loading = values["loading_magnitude"] * pt.cast(
-            batch.keying, values["loading_magnitude"].dtype
-        )
+        loading = keyed_loading(values, batch)
         intercept, residual_variance = values["intercept"], values["residual_variance"]
         mean, covariance = wrap_jax(cls._utility_moments, allow_eval=False)(
             ability[..., None], loading[..., None], intercept, residual_variance
@@ -124,10 +126,11 @@ class TIRTRankDistribution(pm.Distribution):
         chunk_size=128,
         size=None,
     ):
-        mean = categorical._tensor(mean, name="mean")
-        covariance = categorical._tensor(covariance, name="covariance")
-        orders = categorical.ranking_orders(orders)
-        contrasts = categorical._tensor(contrasts, name="contrasts")
+        mean, covariance = categorical.static_tensors(
+            mean, covariance, names=("mean", "covariance")
+        )
+        orders = categorical.static_tensor(orders, name="orders")
+        contrasts = categorical.static_tensor(contrasts, name="contrasts")
         pattern_count, statement_count = orders.type.shape
         if contrasts.type.shape != (pattern_count, statement_count - 1, statement_count):
             raise ValueError("contrasts must have shape (pattern, statement - 1, statement)")
@@ -135,7 +138,6 @@ class TIRTRankDistribution(pm.Distribution):
             raise ValueError("mean must end in the complete statement axis")
         if covariance.ndim < 2 or covariance.type.shape[-2:] != (statement_count, statement_count):
             raise ValueError("covariance must end in the complete statement-by-statement axes")
-        membership = categorical.event_membership(membership, orders, name="orders")
         event = _GaussianEvent(
             statement_count - 1, n_points=n_points, seed=seed, chunk_size=chunk_size
         )
@@ -289,7 +291,8 @@ class TIRTRankDistribution(pm.Distribution):
         pattern = jnp.all(order[..., None, :] == orders, axis=-1)
         if membership is not None:
             pattern = jnp.any(jnp.asarray(membership) & pattern[..., None, :], axis=-1)
-        return jnp.argmax(pattern, axis=-1)
+        # Symbolic catalogues can only be checked against the realized order at runtime.
+        return jnp.where(pattern.sum(axis=-1) == 1, jnp.argmax(pattern, axis=-1), -1)
 
     @staticmethod
     def _project_differences(raw, mask):
@@ -378,21 +381,25 @@ class _GaussianEvent:
 
     def __init__(self, dimension, *, n_points, seed, chunk_size):
         self._sample_nodes = sobol_rule(dimension, n_points=n_points, seed=seed)
-        if isinstance(chunk_size, bool) or not isinstance(chunk_size, Integral) or chunk_size < 1:
-            raise ValueError("chunk_size must be a positive integer")
+        _require_int(chunk_size, 1, "chunk_size must be a positive integer")
         self._chunk_size = chunk_size
 
     @cached_property
     def _nodes(self):
-        return categorical._tensor(self._sample_nodes(), name="nodes")
+        return categorical.static_tensor(self._sample_nodes(), name="nodes")
 
     def log_probabilities(self, mean, covariance, orders, contrasts, *members):
         membership = members[0] if members else None
+        mean, covariance, contrasts = categorical.static_tensors(
+            mean, covariance, contrasts, names=("mean", "covariance", "contrasts")
+        )
         return wrap_jax(TIRTRankDistribution._log_probs, allow_eval=False)(
-            categorical._tensor(mean, name="mean"),
-            categorical._tensor(covariance, name="covariance"),
-            categorical._tensor(contrasts, name="contrasts"),
-            None if membership is None else categorical._tensor(membership, name="membership"),
+            mean,
+            covariance,
+            contrasts,
+            None
+            if membership is None
+            else categorical.static_tensor(membership, name="membership"),
             nodes=self._nodes,
             chunk_size=self._chunk_size,
         )
@@ -416,6 +423,9 @@ class _GaussianEvent:
         rng = np.random.default_rng() if rng is None else rng
         words = rng.integers(0, 2**32, size=2, dtype=np.uint32)
         key = jr.wrap_key_data(jnp.asarray(words), dtype="threefry2x32")
-        return np.asarray(
+        draws = np.asarray(
             TIRTRankDistribution._random(key, mean, covariance, orders, membership), dtype=np.int64
         )
+        if np.any(draws < 0):
+            raise ValueError("Generated order must match exactly one ranking event")
+        return draws

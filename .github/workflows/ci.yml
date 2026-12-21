@@ -91,7 +91,7 @@ jobs:
           use-public-rspm: true
       - name: Install Python and R packages
         run: |
-          python -m pip install -e ".[covariates]"
+          python -m pip install -e ".[covariates,io]"
           Rscript -e 'install.packages(c("reticulate", "posterior", "ggplot2"))'
           R CMD INSTALL r/pyfcirt
       - name: Run R integration tests without MCMC
@@ -106,6 +106,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      PYFCIRT_RUN_MCMC_SMOKE: '1'
       JAX_PLATFORMS: cpu
       JAX_ENABLE_X64: 'true'
       OMP_NUM_THREADS: '1'
@@ -123,7 +124,7 @@ jobs:
       - name: Install smoke test dependencies
         run: python -m pip install -e ".[test,covariates,posterior,numpyro]"
       - name: Run short MCMC integration tests
-        run: python -m pytest tests/integration/test_mcmc_smoke.py -m slow --durations=4
+        run: python -m pytest tests/integration/test_mcmc_smoke.py -m "slow and mcmc" --durations=4
 
   quality:
     needs: plan
@@ -224,6 +225,11 @@ jobs:
           command += [*tests, '-m', 'not slow and not reference and not recovery']
           subprocess.run(command, check=True)
           PY
+      - name: Verify golden contracts with PyTensor's default casting policy
+        if: env.FULL_CHECKS == 'true' && runner.os == 'Linux'
+        env:
+          PYTENSOR_FLAGS: mode=FAST_COMPILE,cxx=,floatX=float64,cast_policy=custom,traceback__limit=0
+        run: python -m pytest tests/data/test_redesign_golden.py -q -m "not slow and not reference and not recovery"
       - name: Require 90% overall branch coverage
         if: env.FULL_CHECKS == 'true' && runner.os == 'Linux'
         run: >-

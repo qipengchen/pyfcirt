@@ -27,17 +27,20 @@ Summarize the population's trait means, SDs and correlations.
 : Additional keyword arguments for `arviz_stats.summary()`. Use `var_names`
   to select moment variables, `coords` to select labels, `kind` to select
   statistics, and `round_to` to set precision. To subset posterior samples,
-  pass the original `chain` and `draw` labels in `coords`.
+  pass the original `chain` and `draw` labels in `coords`. Each selected sample
+  axis must retain at least one label and every label on it must be unique.
 
 ## Returns
 
 xarray.Dataset
-: `population_mean` and `population_sd` have `trait` and `summary`
+: `trait_mean` and `trait_sd` have `trait` and `summary`
   dimensions. `trait_correlation` adds `trait_aux`. With groups selected,
   `population_group` labels the groups. Fixed moments have missing uncertainty.
 
 ## Notes
 
+A constant predictor adds no variation to predicted means when all selected people
+share its coefficient.
 With predictors, marginal correlations incorporate differences in predicted means across the reference people as well as the conditional residual variation.
 
 ## Examples

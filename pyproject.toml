@@ -57,9 +57,10 @@ only-include = ["pyfcirt", "CHANGELOG.md", "LICENSE", "LICENSES", "NOTICE", "REA
 testpaths = ["tests"]
 addopts = "--import-mode=importlib --strict-markers"
 markers = [
-    "slow: subprocess documentation and supplied-trace continuation checks",
+    "slow: extended checks, subprocesses and opt-in sampling smoke tests",
+    "mcmc: real posterior sampling smoke tests, requires PYFCIRT_RUN_MCMC_SMOKE=1",
     "reference: direct comparison in isolated R2jags or legacy ArviZ environments",
-    "recovery: long GPU MCMC on model-matched simulations; requires --run-recovery",
+    "recovery: reserved for separately authorized parameter recovery studies",
 ]
 
 [tool.ruff]

@@ -17,7 +17,10 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   }
 
   m <- prepare_calibration()
-  stopifnot(m$data_coverage()$n_persons == 90L)
+  prepared <- attr(m, "python")$prepared
+  stopifnot(m$data_coverage()$n_persons == 90L,
+            length(reticulate::py_to_r(prepared$cohort$people)) == 90L,
+            reticulate::py_to_r(prepared$observations$purpose) == "observed")
   observed <- m$response_data(blocks = "B1")
   counts <- response_counts(observed)
   stopifnot(sum(counts$count) == nrow(observed), all(counts$proportion >= 0))
@@ -26,6 +29,24 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   view <- predictive_view(prior, block = "B1")
   stopifnot(nrow(view$yrep) == 3L, ncol(view$yrep) == length(view$y),
             nrow(view$samples) == 3L, length(view$response_support) > 0L)
+
+  round_trip <- function(source) {
+    path <- tempfile(fileext = ".nc")
+    on.exit(unlink(path))
+    save_results(source, path)
+    restored <- prepare_calibration()
+    stopifnot(identical(restored$attach_samples(path), restored))
+    restored
+  }
+
+  # Supply the labelled prior arrays as a persistence fixture, leaving m unfitted.
+  xr <- reticulate::import("xarray", convert = FALSE)
+  supplied <- prepare_calibration()
+  arrays <- reticulate::py_get_item(prior, "prior")$to_dataset()
+  supplied$attach_samples(xr$DataTree$from_dict(list(posterior = arrays)))
+  restored <- round_trip(supplied)
+  stopifnot(identical(as_draws(supplied, variables = c("loading", "theta")),
+                      as_draws(restored, variables = c("loading", "theta"))))
 
   if (identical(Sys.getenv("PYFCIRT_R_SAMPLE"), "true")) {
     sample_args <- list(draws = 40L, tune = 40L, chains = 2L, progressbar = FALSE,
@@ -44,13 +65,9 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
     logs <- m$log_likelihood(store = FALSE, progressbar = FALSE)
     stopifnot(is.finite(waic(logs)$WAIC), is.finite(dic(logs)$DIC))
 
-    path <- tempfile(fileext = ".nc")
-    save_results(m, path)
-    restored <- prepare_calibration()
-    restored$attach_samples(path)
+    restored <- round_trip(m)
     stopifnot(identical(as_draws(m, variables = "loading"),
                         as_draws(restored, variables = "loading")))
-    unlink(path)
 
     scored <- do.call(restored$score, c(list(new_responses = answers[is_new, ],
                                              format = example$format, random_seed = 44L),

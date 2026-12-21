@@ -9,7 +9,7 @@ your own tables, or pass an existing data declaration to prepare it immediately.
 
 ## Parameters
 
-`prepared` : PreparedInputs, FCInput, ItemInput, tuple of inputs or None
+`prepared` : PreparedData, FCInput, ItemInput, tuple of inputs or None
 : An existing prepared design or data declaration. A tuple can combine
   forced-choice and individual-item declarations. With `None`, register your
   tables and call `prepare()`.
@@ -37,7 +37,12 @@ data argument. You can register both sets of responses before one
 `prepare()` call to analyze them jointly. If you already have a data
 declaration, pass it directly instead. Options such as `person_data`
 and `population` go to `prepare()`. See
-[preparation options](pyfcirt.PreparedInputs.from_inputs.md).
+[preparation options](pyfcirt.PreparedData.from_inputs.md).
+
+`set_population(person_data=...)` takes a pandas deep copy at registration.
+Preparation snapshots the effective table for later DIF declarations. To change
+the registered table, register it again before preparation. A model created from
+`PreparedData` needs explicit person data for new DIF terms.
 
 For example, prepare the design and answers from a bundled dataset.
 This returns the prepared `Model`. Call `data_coverage()` to check the

@@ -29,7 +29,10 @@ already have means and variances on labelled person axes.
 Fisher information and population integration. It uses the local covariance approximation
 $[I(\theta)+R^{-1}]^{-1}$, where $I$ is likelihood information and $R$
 is the fixed population covariance. The approximation requires a shared
-answered form and one zero-mean normal population.
+answered form and one zero-mean normal population. Active respondent-level DIF
+makes the measurement parameters depend on the respondent. In that case,
+`information_reliability()` raises `NotImplementedError`. Use `reliability()`
+to summarize posterior score uncertainty instead.
 
 [Frick (2023), Fisher information for forced-choice blocks](https://doi.org/10.1007/s11336-023-09931-8).
 

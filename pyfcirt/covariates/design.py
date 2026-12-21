@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from math import isfinite, prod
-from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -12,7 +11,7 @@ import xarray as xr
 
 from pyfcirt.common.validation import align_rows, require_frame
 from pyfcirt.covariates.pairwise import group_basis
-from pyfcirt.covariates.specification import Regression, formula_columns
+from pyfcirt.covariates.specification import Regression, import_formulae, validate_formula
 
 
 def _feature_rows(data, features, positions, identities, context):
@@ -43,19 +42,25 @@ def _category_values(values, context, name, keys):
     return result
 
 
-def _category_key(value):
+def category_key(value):
     """Keep integer, boolean and string labels distinct across encoders."""
+    if isinstance(value, tuple):
+        return tuple(map(category_key, value))
     if isinstance(value, np.generic):
         value = value.item()
     return type(value), value
 
 
+def _is_continuous(values):
+    return (
+        pd.api.types.is_numeric_dtype(values)
+        and not pd.api.types.is_bool_dtype(values)
+        and not isinstance(values.dtype, pd.CategoricalDtype)
+    )
+
+
 def _numeric(values, context, name, keys):
-    if (
-        not pd.api.types.is_numeric_dtype(values)
-        or pd.api.types.is_bool_dtype(values)
-        or pd.api.types.is_complex_dtype(values)
-    ):
+    if not _is_continuous(values) or pd.api.types.is_complex_dtype(values):
         _feature_error(context, name, keys, [True] * len(keys), "requires real numeric values")
     # Keep Formulae preprocessing at host float64 precision on every backend.
     array = values.to_numpy(dtype="float64")
@@ -69,23 +74,19 @@ def _rescale(values, record):
     return (values - record["center"]) / record["scale"]
 
 
-def _training_features(
-    frame, keys, reference, spec, context, reference_levels, population_reference
-):
+def _training_features(frame, keys, reference, context, *, center, standardize, references):
     records, prior_scales = [], {}
-    group, group_reference = population_reference
     for name in frame:
         values = frame[name]
         if values.isna().any():
             _feature_error(context, name, keys, values.isna(), "contains missing values")
-        numeric = pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
-        if numeric and not isinstance(values.dtype, pd.CategoricalDtype):
-            if name in reference_levels:
+        if _is_continuous(values):
+            if name in references:
                 raise ValueError(f"{context}: {name!r} must be categorical to set a reference")
             array = _numeric(values, context, name, keys)
             selected = array[reference]
             with np.errstate(over="ignore"):
-                deviation = float(selected.std(ddof=0))
+                deviation = 0.0 if np.all(selected == selected[0]) else float(selected.std(ddof=0))
             if deviation == 0 or not isfinite(deviation):
                 _feature_error(
                     context, name, keys, reference.tolist(), "has zero reference variation"
@@ -95,25 +96,22 @@ def _training_features(
                 kind="numeric",
                 dtype="float64",
                 levels=[],
-                center=float(selected.mean()) if spec.center_predictors else 0.0,
-                scale=deviation if spec.standardize_predictors else 1.0,
+                center=float(selected.mean()) if center else 0.0,
+                scale=deviation if standardize else 1.0,
             )
-            prior_scales[name] = 1.0 if spec.standardize_predictors else deviation
+            prior_scales[name] = 1.0 if standardize else deviation
             frame[name] = _rescale(array, record)
         else:
             observed = _category_values(values, context, name, keys)
             if isinstance(values.dtype, pd.CategoricalDtype):
-                present = set(observed)
-                levels = [value for value in values.cat.categories if value in present]
-                levels = _category_values(levels, context, name, keys)
+                codes = np.unique(values.cat.codes)
+                levels = _category_values(values.cat.categories.take(codes), context, name, keys)
             else:
                 levels = list(dict.fromkeys(observed))
-            if name == group:
-                reference_levels.setdefault(name, group_reference)
-            if name in reference_levels:
-                level = reference_levels[name]
+            if name in references:
+                level = references[name]
                 try:
-                    index = [_category_key(value) for value in levels].index(_category_key(level))
+                    index = [category_key(value) for value in levels].index(category_key(level))
                 except ValueError:
                     raise ValueError(
                         f"{context}: unknown reference level {level!r} for {name!r}"
@@ -141,26 +139,24 @@ def _transformed(frame, records, keys, context):
         else:
             observed = _category_values(values, context, name, keys)
             levels = record["levels"]
-            allowed = {_category_key(level) for level in levels}
-            invalid = [_category_key(value) not in allowed for value in observed]
+            allowed = {category_key(level) for level in levels}
+            invalid = [category_key(value) not in allowed for value in observed]
             if any(invalid):
                 _feature_error(context, name, keys, invalid, "contains unknown training categories")
             result[name] = pd.Categorical(observed, categories=levels, ordered=True)
     return result
 
 
-def _compile(formula, frame, include_intercept):
-    try:
-        import formulae
-    except ModuleNotFoundError as error:
-        if error.name != "formulae":
-            raise
-        raise ImportError("Regression formulas require pyfcirt[covariates]") from error
-    common = formulae.design_matrices(formula, frame, na_action="error").common
-    matrix = pd.DataFrame(index=frame.index) if common is None else common.as_dataframe()
-    if not include_intercept:
-        matrix = matrix.drop(columns="Intercept", errors="ignore")
-    return common, matrix, formulae.__version__
+def _design_frame(common, include_intercept):
+    if common is None:
+        return pd.DataFrame(), None
+    matrix = common.as_dataframe()
+    intercept = next(
+        (term.name for term in common.terms.values() if term.kind == "intercept"), None
+    )
+    if intercept is not None and not include_intercept:
+        return matrix.drop(columns=intercept), None
+    return matrix, intercept
 
 
 _GROUP_FACTOR = "difGroup"
@@ -173,7 +169,7 @@ def _crossed_frame(frame, columns, *, levels=None, reference_levels=None):
         levels = tuple(joint.unique().tolist())
         if reference_levels:
             required = [
-                (i, _category_key(reference_levels[name]))
+                (i, category_key(reference_levels[name]))
                 for i, name in enumerate(columns)
                 if name in reference_levels
             ]
@@ -181,7 +177,7 @@ def _crossed_frame(frame, columns, *, levels=None, reference_levels=None):
                 (
                     level
                     for level in levels
-                    if all(_category_key(level[i]) == value for i, value in required)
+                    if all(category_key(level[i]) == value for i, value in required)
                 ),
                 None,
             )
@@ -225,15 +221,16 @@ def fit_design(
     """Freeze Formulae coding and training transforms in the requested entity order.
 
     An internal caller can supply rows already matched against this same source
-    table and ID columns, or feature columns from the syntax check.
+    table and ID columns, or feature columns from the syntax check. Direct calls
+    raise ValueError for malformed formula syntax.
     """
     if not isinstance(spec, Regression):
         raise TypeError("fit_design requires a Regression declaration")
     if not isinstance(include_intercept, bool):
         raise TypeError("include_intercept must be a bool")
     formula = spec.formula.strip()
-    columns = (spec.id,) if isinstance(spec.id, str) else spec.id
-    features = formula_columns(formula) if feature_columns is None else feature_columns
+    columns = spec.id_columns
+    features = validate_formula(formula) if feature_columns is None else feature_columns
     if set(features).intersection(columns):
         raise ValueError("Regression formula cannot include its ID columns")
     context = f"Regression {formula!r}"
@@ -249,27 +246,35 @@ def fit_design(
             raise TypeError("reference_rows must contain bool values")
         if reference.shape != (len(frame),) or not reference.any():
             raise ValueError("reference_rows must match keys and select at least one row")
-    reference_levels = dict(reference_levels or {})
+    references = dict(reference_levels or {})
+    group, group_reference = population_reference
+    if group in frame and not _is_continuous(frame[group]):
+        references.setdefault(group, group_reference)
     records, prior_scales = _training_features(
-        frame, identities, reference, spec, context, reference_levels, population_reference
+        frame,
+        identities,
+        reference,
+        context,
+        center=spec.center_predictors,
+        standardize=spec.standardize_predictors,
+        references=references,
     )
     levels = None
     if group_columns:
         if any(record["kind"] != "category" for record in records):
             raise ValueError("Crossed DIF groups require categorical columns")
-        frame, levels = _crossed_frame(frame, group_columns, reference_levels=reference_levels)
+        frame, levels = _crossed_frame(frame, group_columns, reference_levels=references)
     expression = _GROUP_FACTOR if group_columns else formula
-    common, matrix, version = _compile(expression, frame, include_intercept)
+    formulae = import_formulae()
+    # Formulas use only validated columns. Capturing this frame would retain the caller's table.
+    common = formulae.design_matrices(
+        expression, frame, na_action="error", env=formulae.environment.Environment([])
+    ).common
+    matrix, intercept = _design_frame(common, include_intercept)
     values = _finite_matrix(matrix, identities, context)
     terms = list(matrix.columns)
     if not terms:
         raise ValueError(f"{context} has no design columns; an empty regression is unnecessary")
-    if not include_intercept and "Intercept" in spec.priors:
-        raise ValueError(
-            f"{context}: omit the Intercept prior because the base model provides the intercept"
-        )
-    if unknown := spec.priors.keys() - {*terms, "common"}:
-        raise ValueError(f"{context} has priors for unknown design columns: {sorted(unknown)!r}")
     divisors = {}
     for term in common.terms.values():
         divisor = (
@@ -284,10 +289,6 @@ def fit_design(
                 f"{context}, term {term.name!r}: invalid prior scale; adjust feature units"
             )
         divisors.update({label: divisor for label in term.labels if label in terms})
-    # Native remaining-SD laws are recorded only in resolved_priors by the binder.
-    residual_sd = (
-        float(spec.parameter_residual_sd) if isinstance(spec.parameter_residual_sd, Real) else None
-    )
     result = xr.Dataset(
         {"X": (("row", "term"), values)},
         coords=dict(row=np.arange(len(frame)), term=terms),
@@ -298,12 +299,9 @@ def fit_design(
             center_predictors=spec.center_predictors,
             standardize=spec.standardize_predictors,
             include_intercept=include_intercept,
+            intercept=intercept,
             prior_scale_divisors=divisors,
-            resolved_priors={},
-            residual_sd=residual_sd,
-            noncentered=spec.deviation_noncentered,
-            coefficient_noncentered=spec.coefficient_noncentered,
-            compiler_version=version,
+            compiler_version=formulae.__version__,
             reference_rows="all" if reference_rows is None else reference.tolist(),
             reference_group=None,
             encoder=common,
@@ -330,7 +328,12 @@ def pairwise_design(training):
         if (
             len(records) != 1
             or records[0]["kind"] != "category"
-            or training.attrs["encoder"].terms.keys() - {"Intercept"} != {records[0]["name"]}
+            or {
+                term.name
+                for term in training.attrs["encoder"].terms.values()
+                if term.kind != "intercept"
+            }
+            != {records[0]["name"]}
         ):
             raise ValueError("PairwiseL1 requires a single categorical group term")
         levels = records[0]["levels"]
@@ -363,9 +366,7 @@ def apply_design(
         transformed, _ = _crossed_frame(transformed, columns, levels=attrs["group_levels"])
     common = attrs["encoder"]
     terms = training.term.values.tolist()
-    matrix = common.evaluate_new_data(transformed).as_dataframe()
-    if not attrs["include_intercept"]:
-        matrix = matrix.drop(columns="Intercept", errors="ignore")
+    matrix, _ = _design_frame(common.evaluate_new_data(transformed), attrs["include_intercept"])
     if list(matrix.columns) != attrs.get("encoded_terms", terms):
         raise ValueError(f"{context}: new-data design columns differ from the frozen encoding")
     values = _finite_matrix(matrix, identities, context)

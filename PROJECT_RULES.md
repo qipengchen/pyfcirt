@@ -23,66 +23,93 @@ changing a boundary. Update this map in the same change when responsibilities mo
 
 - `pyfcirt/__init__.py` exposes the public interface; it is not a second execution
   path. Subpackage initialization files provide package documentation/exports.
-- `pyfcirt/model.py` owns Model configuration, lazy graph lifetime, sample
-  attachment, verified recursive evidence, native fit orchestration and atomic
-  configuration/result replacement.
+- `pyfcirt/model.py` owns pending Model declarations, the public configuration
+  interface, native fit orchestration and construction of independent Models.
+  Its `score_model`, `score` and `simulate` functions also serve as Model methods.
+  They consume complete scoring or simulation candidates, fit the scoring result
+  when requested and publish generation truth through the result's runtime.
+- `pyfcirt/runtime.py` owns each model's prepared state, respondent snapshot,
+  lazy graph lifetime, calibration mode and verified incoming history, sample
+  attachment and atomic configuration/result replacement. Consumers use `model_runtime(model)`
+  for lazy graph access, prior and fit guards, checked samples, calibration
+  references and evidence, and atomic result publication. Posterior analysis
+  can access the graph of a restored scoring round independently of prior
+  execution, which requires the original runtime approximation.
 - `pyfcirt/config.py` owns process device/precision configuration through native APIs.
-- `pyfcirt/simulation.py` generates responses and records generation truth using
-  the existing measurement distributions and prepared schedules.
+- `pyfcirt/simulation.py` uses the existing measurement distributions and prepared
+  schedules to return prepared responses, validated truth and reproducible seed metadata.
 - `pyfcirt/plotting.py` displays existing responses/checks/posteriors, reusing
-  native plotting facilities; it does not fit models or invent probability laws.
+  native plotting facilities. It closes its own figures when rendering fails.
 
 ### Data preparation
 
-- `pyfcirt/data/prepare.py` owns `PreparedInputs` and the publication of complete
-  initial, scoring and generation candidates. It combines the frozen design,
-  compiled parameters and encoded batches, validates final parameters and resolves
-  fixed population covariance. It also creates simulation designs and labels
-  fixed simulation arrays.
-- `pyfcirt/data/design.py` owns input declarations and parses design notation.
-- `pyfcirt/data/encoding.py` normalizes storage formats and encodes/decodes actual response
-  events, category supports and observation provenance. It constructs typed batches
-  from compiled measurement gathers and projects the labelled response catalogue.
-  Prepared batches define likelihood kinds and names shared by construction, prediction and checks.
-- `pyfcirt/data/constraints.py` applies model-owned identification/domain/prior declarations
-  to the concrete design; resolves anchors, connected components and local blocks.
-- `pyfcirt/data/coordinates.py` owns the canonical parameter catalogue, native
-  blocks, measurement gathers and usage relationships. Finalization builds the
-  runtime layouts and projects them onto the existing labelled axes and names.
-- `pyfcirt/data/regressions.py` owns the effective ordinary, baseline regression and DIF
-  declarations. It freezes predictor encodings and prior pools, resolves ownership by
-  binding and role, and publishes `CompiledParameters` with the catalogue, population
-  layout and prepared regressions. It also rebinds person rows to shared layouts.
-- `pyfcirt/data/grouping.py` aligns people to frozen population groups and reference labels.
-- `pyfcirt/data/arrays.py` collects aligned arrays and explicit coordinate declarations
-  before one Dataset construction. The temporary builder stays inside preparation.
-- `pyfcirt/data/examples.py` loads bundled declarations/data and their study provenance.
+- `pyfcirt/data/inputs.py` declares channels, response tables and scales and
+  parses design strings, including model options and direction declarations.
+- `pyfcirt/data/design.py` validates design membership, resolves keyed unit
+  overrides, aligns statement features and builds `MeasurementDesign`. It owns
+  group fitting and alignment, `Cohort` and unit selection on live and saved designs.
+- `pyfcirt/data/responses.py` validates response formats, statuses, values,
+  administration and comparison direction for training, scoring and generation.
+  It normalizes new channels against the frozen design.
+- `pyfcirt/data/constraints.py` applies the model declarations to concrete
+  entities. It resolves pair order, components, anchors, local blocks, slots and
+  prior shapes in `Structure` and resizes person-dependent blocks.
+- `pyfcirt/data/targets.py` owns the target catalogue, selectors, exclusions,
+  active declaration state and fitted binding contracts. It applies ordinary
+  overrides, compacts surviving pools and resizes person-dependent priors.
+- `pyfcirt/data/regressions.py` aligns entities, resolves pools and anchors,
+  checks training rank and binds fitted encoders and laws to concrete targets.
+  It replays frozen predictors and rebinds respondent rows.
+- `pyfcirt/data/parameters.py` compiles `Structure` and `SpecState` into one
+  `ParameterPlan` with canonical layouts, native blocks, measurement gathers,
+  usage relationships, population bindings and prepared regressions. The plan
+  retains its declaration state. Cohort rebinding reuses unchanged catalogues.
+- `pyfcirt/data/encoding.py` indexes administration and response rows, encodes
+  likelihood events, support and observation origins in `ObservationPlan`,
+  binds batches to the current plan and decodes generated responses.
+- `pyfcirt/data/projection.py` derives calibration and batch identities and
+  projects prepared arrays into graph coordinates, labelled datasets, auxiliary
+  coordinates and persisted result metadata.
+- `pyfcirt/data/validation.py` aligns external final parameter axes and checks
+  structural values, support, linked bounds and fixed calibration snapshots.
+- `pyfcirt/data/prepare.py` assembles `PreparedData` from design, cohort,
+  parameters and observations, with optional calibration. It prepares complete
+  update candidates, binds covariance interventions and coordinates respondent
+  replay for scoring and generation.
+- `pyfcirt/data/generation.py` builds simulation designs and schedules, labels
+  simulation inputs and passes generated answers back through preparation.
+- `pyfcirt/data/examples.py` loads bundled declarations, data and study provenance.
+- `pyfcirt/data/__init__.py` exports the public preparation interface.
 
-Preparation publishes complete inputs. Construction and analysis consume the
-compiled indices and constraints. The labelled `constant_data` and result
-metadata are projections of the prepared design, parameter catalogue and
-response batches. Replaying new people reuses the calibration catalogue when
-the measurement parameter axes are unchanged.
+Construction consumes the parameter plan and bound batches. Analysis and
+publication use prepared identities and labelled projections. Prior and
+regression edits reuse the original observations. Respondent replay applies
+frozen encodings and recompiles only when person-dependent block sizes change.
+`runtime.py` installs a validated candidate and replaces the model's graph and
+results atomically.
 
 ### Model declarations, native construction and response laws
 
-- `pyfcirt/models/specification.py` owns model/population declarations, parameter meaning,
-  defaults, admissible roles, statistical constraints and reporting policy.
+- `pyfcirt/models/specification.py` owns separate measurement and population declarations,
+  their shared immutable prior contract, and role defaults for ordinary and regression laws.
+  It declares parameter meaning, admissible roles, statistical constraints and reporting policy.
 - `pyfcirt/models/priors.py` owns native template validation, subsetting and direct
-  PyMC binding, including access to the native default transform. Prior descriptions
-  support equality and display. Data code selects concrete targets and validates
+  PyMC binding, including stable native coordinate descriptions and default transforms.
+  Prior descriptions support equality and display. Data code selects concrete targets and validates
   external final values from the prepared entries.
-- `pyfcirt/models/graph.py` owns canonical final parameter construction, likelihood
-  gathers and native observation registration. Its categorical and Beta response
+- `pyfcirt/models/graph.py` owns canonical final parameter construction, keyed loading,
+  likelihood gathers and native observation registration. Its categorical and Beta response
   builder binds the same model kernel arguments for inference and information.
+  Response bindings retain the supplied batch, whose concrete type is specified at assembly.
 - `pyfcirt/models/assembly.py` composes one native ModelGraph from prepared bindings.
   It owns native calibration interventions, retained and reported graph outputs, the evaluation
-  clone, response-expression rebinding, bounded deterministic point compilation
-  and native-coordinate identity.
+  clone and its output registration lifecycle, response-expression rebinding,
+  bounded deterministic point compilation and native-coordinate identity.
   It consumes prepared data.
-- `pyfcirt/models/population.py` owns ability nodes and population mean/covariance laws.
+- `pyfcirt/models/population.py` owns ability nodes and population mean/covariance laws,
+  including native covariance construction and centered-trait gathers.
 - `pyfcirt/models/categorical.py` owns shared stable categorical log densities, response
-  sizing and aggregation of complete patterns into declared events.
+  sizing, static response tensor conversion and aggregation of complete patterns into declared events.
 - `pyfcirt/models/dist.py` exports the public native measurement distributions.
   Each family owns its underlying distribution implementation.
 - `pyfcirt/models/likert.py` owns DichotomousIRT, GPCM and GGUM response distributions.
@@ -99,26 +126,52 @@ the measurement parameter axes are unchanged.
 ### Covariates
 
 - `pyfcirt/covariates/specification.py` owns Regression declarations/options and formula
-  syntax, independently of concrete measurement target indices.
-- `pyfcirt/covariates/design.py` fits/applies Formulae encoders and training transforms.
+  syntax, including the frozen DIF declarations passed to preparation, independently
+  of concrete measurement target indices.
+- `pyfcirt/covariates/design.py` fits and replays Formulae encoders, including
+  training scales, references, typed categories, column identity and pairwise bases.
+- `pyfcirt/covariates/priors.py` resolves fitted coefficient and residual laws
+  from role defaults and overrides. It owns prior slicing, joint events, DIF
+  strengths and prior eligibility for evidence calculations.
 - `pyfcirt/covariates/pairwise.py` owns the normalized pairwise group prior and its RNG.
 - `pyfcirt/covariates/spike_slab.py` owns the point-zero prior declaration and its native
   indicator and slab nodes.
+- `pyfcirt/covariates/effects.py` binds DIF coefficients and applies indexed means,
+  coefficient scaling and respondent offsets for native graphs and analysis.
 - `pyfcirt/covariates/model.py` creates each prepared regression's mean/scale expressions
   once, then routes them to target nodes. It does not refit feature encoders.
 
 ### Results and analysis
 
-- `pyfcirt/analysis/output.py` owns validated posterior access, final
-  parameter sources, labelled draw selection, point extraction and atomic result
-  publication. It attaches prepared identities and replaces posterior-dependent results.
+- `pyfcirt/analysis/samples.py` owns inference-method resolution, posterior validation,
+  labelled sample selection, provenance matching, final parameter sources and
+  structural fixed entries. `SampleSource` carries the prepared layouts, draws,
+  fixed reference and inference method for one operation.
+- `pyfcirt/analysis/publication.py` validates attached samples and result groups,
+  pools likelihood batches, invalidates obsolete groups and constructs complete
+  replacement trees with authoritative calibration metadata.
+  ModelRuntime publishes the validated tree.
+- `pyfcirt/analysis/inputs.py` resolves analysis inputs using `runtime.py`.
+  It supplies prepared data, calibration references and current or
+  external samples, and extracts labelled final parameter points.
+- `pyfcirt/analysis/labels.py` projects prepared measurement, response and entity
+  identities into display labels and measurement overview tables.
+- `pyfcirt/analysis/output.py` selects posterior entries for the R interface
+  and exports coordinate labels without losing integer precision.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction
-  and pooled marginal response log likelihood.
-- `pyfcirt/analysis/summary.py` presents data and response summaries and coefficient
-  statistics using existing entries, usage relationships and native ArviZ.
+  and marginal response log likelihood. It checks cache eligibility and builds
+  the complete prediction before requesting storage of the selected groups.
+- `pyfcirt/analysis/__init__.py` documents the analysis package.
+- `pyfcirt/analysis/observed.py` summarizes pre-fit administration coverage and
+  projects observed responses and category counts for reporting and plotting.
+- `pyfcirt/analysis/summary.py` owns shared native ArviZ options, sample and
+  variable selection, statistic columns and display formatting in `SummarySpec`.
+- `pyfcirt/analysis/coefficients.py` selects canonical measurement and regression
+  entries, summarizes each once and associates them with their usage and context.
 - `pyfcirt/analysis/description.py` renders text descriptions of the prepared model and priors.
-- `pyfcirt/analysis/dif.py` contrasts respondent profiles using the fitted regression encoders
-  and posterior measurement parameters.
+- `pyfcirt/analysis/dif.py` owns the signature and computation of `summarize_dif`,
+  bound directly as `Model.dif_summary`. It contrasts respondent profiles using
+  the fitted regression encoders and posterior measurement parameters.
 - `pyfcirt/analysis/traits.py` summarizes final population/trait moments with current-person
   and group context; it does not re-estimate model parameters.
 - `pyfcirt/analysis/checks.py` computes Pearson PPP and residual discrepancies from the
@@ -128,33 +181,45 @@ the measurement parameter axes are unchanged.
 - `pyfcirt/analysis/information.py` computes Fisher information from distribution kernels
   and aggregates using prepared observation relations.
 - `pyfcirt/analysis/reliability.py` computes empirical and information-based reliability
-  from existing ability uncertainty/information.
+  from existing ability uncertainty/information. It checks bound effects and
+  aligns the common answered form before population integration.
 
 Native xarray handles persistence. Saved metadata is an identity/constraint
 projection, not a serialized live graph, prior operator or Formulae encoder.
 
 ### Scoring, shared support and specialized inference
 
-- `pyfcirt/scoring/scoring.py` coordinates runtime posterior approximation and
-  independent point or posterior scoring models. It supplies remaining native
-  RV means for the fixed complement and passes Model-verified respondent exclusions
-  to data preparation. It reuses prior binding and ordinary Model.fit.
-- `pyfcirt/common/validation.py` owns shared identifier, frame and random seed validation.
-- `pyfcirt/scoring/approximation.py` fits per-kind densities in PyMC's
-  unconstrained coordinates and applies them to native graphs at runtime.
+- `pyfcirt/scoring/scoring.py` coordinates posterior approximation and selects
+  point or posterior calibration. It supplies native RV means for the fixed
+  complement, passes runtime-verified respondent exclusions to preparation
+  and returns prepared scoring data with the optional incoming approximation.
+- `pyfcirt/common/validation.py` owns shared identifier, frame and random seed validation
+  and precision-aware comparison of fixed values.
+- `pyfcirt/scoring/approximation.py` validates empirical support, fits densities in
+  PyMC's unconstrained coordinates, owns the fixed calibration snapshot and checks
+  fitted coordinate compatibility before applying priors to native graphs.
 - `pyfcirt/inference/conditional_mode.py` owns regional proposals and native independence-MH.
 - `pyfcirt/inference/task.py` owns continuous native BlackJAX task state, warmup and chains.
+  Its complete frozen task snapshot supplies the target, outputs, initialization,
+  observations and conversion metadata.
 - `pyfcirt/inference/runner.py` runs those tasks and converts native outputs; publication
   policy remains with the common result owner.
 - `pyfcirt/inference/gtum.py` supplies the specialized experimental GTUM applicability and
-  proposal geometry. Ordinary model estimation remains in Model.fit/native PyMC.
+  proposal geometry. It calls the shared runner and publishes samples through
+  the same runtime as ordinary Model.fit/native PyMC.
 
 ### Supporting project areas
 
 - `pyfcirt/_example_data/` contains bundled data/provenance resources, not an
   alternative preparation or statistical implementation.
-- `tests/` owns deterministic behavioral/numerical regression checks; ordinary
-  tests do not run calibration/scoring MCMC.
+- `tests/` mirrors the owning Python domains in `common/`, `data/`, `covariates/`,
+  `models/` (including `thurstonian/`), `analysis/`, `inference/` and `scoring/`.
+  Root tests exercise the public interface and runtime. `tests/integration/`
+  covers persistence, installation, notebooks and opt-in sampling smoke tests.
+  `tests/factories/` supplies fresh inputs and draws, `tests/assertions.py`
+  owns shared checks and `tests/reference/` holds independent numerical oracles.
+  Collected modules do not import each other. Ordinary tests exclude calibration
+  and scoring MCMC.
 - `docs/` owns public API/data contracts, mathematical explanations and executed
   user examples. `scripts/` owns explicit developer/validation workflows.
 - `r/pyfcirt/` owns the R interface and conversion to R analysis objects. Python

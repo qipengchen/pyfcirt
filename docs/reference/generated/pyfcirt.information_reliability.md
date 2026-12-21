@@ -10,7 +10,9 @@ Approximate reliability at fixed calibration using the full Fisher matrix.
 
 `model` : Model
 : Fitted MCMC model with a common answered form and one zero-mean Gaussian
-  population. Individual nuisance effects and composite rankings are excluded.
+  population. Individual nuisance effects, active respondent-level DIF
+  and composite rankings are excluded. The same measurement parameters
+  must apply to every respondent, including in point scoring.
 
 `draw` : tuple or None
 : One `(chain_label, draw_label)`. `None` uses posterior means.

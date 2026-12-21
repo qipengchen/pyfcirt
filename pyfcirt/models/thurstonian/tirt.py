@@ -2,11 +2,11 @@
 
 import jax.numpy as jnp
 import pymc as pm
-import pytensor.tensor as pt
 
 from pyfcirt.models import categorical
+from pyfcirt.models.graph import keyed_loading
 from pyfcirt.models.thurstonian.normal import (
-    beta_shapes,
+    _beta_parameters,
     comparison_rv,
     interval_log_probs,
     utility_difference,
@@ -57,9 +57,7 @@ class TIRTDistribution(pm.Distribution):
     def bind(cls, spec, batch, *, ability, values):
         """Use the prepared pairs and the same numerical outputs for every analysis."""
 
-        loading = values["loading_magnitude"] * pt.cast(
-            batch.keying, values["loading_magnitude"].dtype
-        )
+        loading = keyed_loading(values, batch)
         thresholds = values["thresholds"]
         return cls._create(
             ability,
@@ -91,7 +89,7 @@ class TIRTDistribution(pm.Distribution):
         if link not in {"probit", "logit", "beta_probit", "beta_logit"}:
             raise ValueError("TIRT link must be probit, logit, beta_probit or beta_logit")
         beta = link.startswith("beta_")
-        arguments = dict(theta=theta, loading=loading, thresholds=thresholds)
+        categorical_arguments = None
         checks = ()
         if beta:
             if statement_effect is not None or residual_variance is not None:
@@ -101,15 +99,21 @@ class TIRTDistribution(pm.Distribution):
         else:
             if statement_effect is None or residual_variance is None:
                 raise ValueError("Categorical TIRT requires statement_effect and residual_variance")
-            residual_variance = categorical._tensor(residual_variance, name="residual_variance")
+            residual_variance = categorical.static_tensor(
+                residual_variance, name="residual_variance"
+            )
             if residual_variance.ndim < 1 or residual_variance.type.shape[-1] != 2:
                 raise ValueError("residual_variance requires a final two-statement axis")
-            arguments.update(statement_effect=statement_effect, residual_variance=residual_variance)
+            categorical_arguments = dict(
+                statement_effect=statement_effect, residual_variance=residual_variance
+            )
             checks = (residual_variance > 0,)
         return comparison_rv(
             cls._beta_parameters if beta else cls.kernel,
-            arguments,
+            dict(theta=theta, loading=loading),
             direction,
+            thresholds=thresholds,
+            categorical_arguments=categorical_arguments,
             beta=beta,
             precision=precision,
             size=size,
@@ -133,19 +137,17 @@ class TIRTDistribution(pm.Distribution):
         """Use raw utility thresholds with the categorical residual comparison scale."""
         contrast = TIRTDistribution._contrast(theta, loading, statement_effect)
         scale = jnp.sqrt(jnp.sum(jnp.asarray(residual_variance), axis=-1))
-        z = jnp.asarray(thresholds) - jnp.asarray(direction)[..., None] * contrast[..., None]
-        z = z / scale[..., None]
         return interval_log_probs(
-            (TIRT_LOGIT_MULTIPLIER if link == "logit" else 1.0) * z, link=link
+            thresholds,
+            link=link,
+            contrast=jnp.asarray(direction) * contrast,
+            multiplier=(TIRT_LOGIT_MULTIPLIER if link == "logit" else 1.0) / scale,
         )
 
     @staticmethod
     def _beta_parameters(theta, loading, intercept, precision, direction, *, link):
-        """Apply the unscaled link to the oriented contrast minus its one offset."""
-        eta = jnp.asarray(direction) * (
-            TIRTDistribution._contrast(theta, loading) - jnp.asarray(intercept)
-        )
-        return beta_shapes(eta, precision, link=link)
+        contrast = TIRTDistribution._contrast(theta, loading)
+        return _beta_parameters(contrast, intercept, precision, direction, link=link)
 
     @staticmethod
     def _contrast(theta, loading, statement_effect=0.0):

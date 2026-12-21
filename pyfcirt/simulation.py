@@ -2,62 +2,51 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Hashable, Mapping
+from decimal import Decimal
 from secrets import randbits
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
 import xarray as xr
 from numpy.typing import ArrayLike
 
+from pyfcirt.analysis.inputs import read_parameter_point, sample_source
+from pyfcirt.analysis.prediction import jax_key, native_forward
+from pyfcirt.analysis.samples import inference_method
+from pyfcirt.common.validation import validate_seed
+from pyfcirt.data.generation import (
+    prepare_automatic_generation,
+    prepare_generated,
+    prepare_generation,
+    simulation_parameter_point,
+)
+from pyfcirt.data.validation import validate_parameters
+from pyfcirt.models.assembly import ModelGraph
+from pyfcirt.runtime import RuntimeOwner, model_runtime
+
 if TYPE_CHECKING:
-    from pyfcirt.model import Model
+    from pyfcirt.data.prepare import PreparedData
     from pyfcirt.models.specification import MeasurementSpec
 
 
-def simulate(
-    model: Model | MeasurementSpec | str | None = None,
+def generate_simulation(
+    model: RuntimeOwner | MeasurementSpec | str | None,
     *,
-    source="prior",
-    parameters: xr.Dataset | Mapping[str, ArrayLike] | None = None,
-    draw=None,
-    administration: xr.Dataset | None = None,
-    random_seed: int | None = None,
-    n_persons: int | None = None,
-    n_traits: int | None = None,
-    n_blocks: int | None = None,
-    block_size: int | None = None,
-    response_format: Literal["rank", "pick", "mole"] | None = None,
-) -> Model:
-    """Generate one real response draw and return an independent, unfitted Model.
-
-    Without a prepared model, generate a balanced forced-choice design and
-    simulate from its priors. Posterior generation selects one actual joint
-    sample. Fixed generation accepts a labelled parameter point or a mapping
-    of canonical parameter names to arrays. Existing people retain that point's
-    theta and individual effects. An explicit generation_schedule declares a
-    fresh population draw: only global parameters are fixed, and the same
-    population graph draws new theta and required person effects.
-
-    Without a schedule, existing administration and recorded nonresponse rows remain.
-    TIRT/GTUM produce explicit comparisons, with no joint ranking interpretation.
-    Truth is stored under parameters/generation, never as a posterior or as the
-    fixed conditions of the returned model. No posterior MCMC is performed.
-    """
-    from pyfcirt.analysis.prediction import jax_key, native_forward
-    from pyfcirt.common.validation import validate_seed
-    from pyfcirt.data.prepare import (
-        calibration_values,
-        prepare_automatic_generation,
-        prepare_generated,
-        prepare_generation,
-        validate_parameters,
-    )
-    from pyfcirt.model import Model
-    from pyfcirt.models.assembly import ModelGraph
-
-    automatic = not isinstance(model, Model)
+    source: str,
+    parameters: xr.Dataset | Mapping[str, ArrayLike] | None,
+    draw: tuple[Hashable, Hashable] | None,
+    administration: xr.Dataset | None,
+    random_seed: int | None,
+    n_persons: int | None,
+    n_traits: int | None,
+    n_blocks: int | None,
+    block_size: int | None,
+    response_format: str | None,
+) -> tuple[PreparedData, xr.Dataset]:
+    """Return prepared generated responses and their validated joint parameter draw."""
+    automatic = not isinstance(model, RuntimeOwner)
     if source not in {"prior", "posterior", "fixed"}:
         raise ValueError("source must be prior, posterior or fixed")
     if (source == "fixed") != (parameters is not None):
@@ -91,24 +80,26 @@ def simulate(
         graph = ModelGraph.build(prepared)
         point = selected_draw = None
     else:
+        runtime = model_runtime(model)
         prepared = model.prepared
         point, selected_draw = _generation_point(
-            model, source, parameters, draw, selection, existing_people=administration is None
+            model,
+            runtime,
+            source,
+            parameters,
+            draw,
+            selection,
+            existing_people=administration is None,
         )
         if source == "prior":
-            model._prior_conditioning()
+            runtime.prior_conditioning()
         if administration is None:
-            graph = model._bindings
+            graph = runtime.bindings
         else:
-            fixed = (
-                calibration_values(prepared, point, existing=prepared.fixed_parameters)
-                if point is not None
-                else None
-            )
-            prepared = prepare_generation(prepared, administration, fixed_parameters=fixed)
-            approximation = model._calibration_prior if source == "prior" else None
+            prepared = prepare_generation(prepared, administration, fixed_parameters=point)
+            approximation = runtime.calibration_prior if source == "prior" else None
             graph = ModelGraph.build(prepared, approximation=approximation)
-    names = [*prepared.point_layouts, "theta"]
+    names = [*prepared.parameters.point_layouts, "theta"]
     response_names = [batch.response_name for batch in prepared.batches]
     if source == "prior" or administration is not None:
         # One native call shares the same joint parameter realization with its answers.
@@ -132,35 +123,31 @@ def simulate(
     state = prepare_generated(prepared, one[response_names])
     if selected_draw is not None:
         truth = truth.assign_coords(source_chain=selected_draw[0], source_draw=selected_draw[1])
+    # Decimal preserves every word even beyond Python's integer-to-string digit limit.
+    entropy_text = str(Decimal(entropy))
     truth.attrs = {
         "source": source,
-        "random_seed": "unspecified" if seed is None else seed,
-        "seed_entropy": str(entropy),
+        "random_seed": "unspecified" if seed is None else seed if seed < 2**63 else entropy_text,
+        "seed_entropy": entropy_text,
         "rng": "jax.random",
         "forward_seed": forward_seed,
         "source_inference_method": (
-            model.idata.attrs.get("inference_method", "external")
-            if source == "posterior"
-            else "none"
+            inference_method(model.idata) if source == "posterior" else "none"
         ),
         "person_parameters": "fresh population draw"
         if automatic or administration is not None
         else "same people",
         "response_law": "native measurement events; TIRT/GTUM are comparisons, not joint rankings",
     }
-    result = Model(state)
-    result._publish_outputs({"parameters/generation": truth})
-    return result
+    return state, truth
 
 
-def _generation_point(model, source, parameters, draw, selection, *, existing_people):
+def _generation_point(model, runtime, source, parameters, draw, selection, *, existing_people):
     """Select and align the supplied point or one actual posterior draw."""
-    from pyfcirt.analysis.output import posterior_samples, read_parameter_point
-    from pyfcirt.data.prepare import simulation_parameter_point, validate_parameters
-
     point = selected_draw = None
     if source == "posterior":
-        posterior = posterior_samples(model.idata)
+        samples = sample_source(model, runtime.fixed_reference)
+        posterior = samples.posterior
         if draw is None:
             index = int(
                 jax.random.randint(
@@ -171,9 +158,7 @@ def _generation_point(model, source, parameters, draw, selection, *, existing_pe
                 posterior.chain.values[index // posterior.sizes["draw"]],
                 posterior.draw.values[index % posterior.sizes["draw"]],
             )
-        point = read_parameter_point(
-            model, posterior=posterior, draw=draw, include_person=existing_people
-        )
+        point = read_parameter_point(samples, draw=draw, include_person=existing_people)
         selected_draw = tuple(draw)
     elif source == "fixed":
         point = simulation_parameter_point(model.prepared, parameters)
@@ -181,7 +166,7 @@ def _generation_point(model, source, parameters, draw, selection, *, existing_pe
             point = validate_parameters(
                 model.prepared,
                 point,
-                fixed_parameters=model._fixed_reference,
+                fixed_parameters=runtime.fixed_reference,
                 include_theta=True,
             )
 

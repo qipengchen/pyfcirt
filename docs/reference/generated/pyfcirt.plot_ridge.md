@@ -10,7 +10,8 @@ Plot marginal posterior distributions with credible intervals.
 
 `data` : xarray.Dataset or xarray.DataTree
 : Posterior with the selected variable and at least two sampled states on
-  the `chain` and `draw` axes.
+  the `chain` and `draw` axes. A tree must contain a `posterior` group.
+  Missing posterior data raises `ValueError`.
 
 `var_name` : str
 : Posterior variable. Default: `"theta"`.
@@ -24,8 +25,9 @@ Plot marginal posterior distributions with credible intervals.
 `col_wrap` : int
 : Maximum panel columns. Default: 4.
 
-`ci_probs` : tuple of float
-: Credible interval masses. Default: `(0.5, 0.95)`.
+`ci_probs` : sequence of float or None
+: Supply two increasing masses strictly between zero and one, such as
+  the default `(0.5, 0.95)`. Use an empty sequence or `None` to omit intervals.
 
 `figsize` : tuple or None
 : Figure size in inches.

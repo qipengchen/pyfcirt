@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from functools import cache
 from itertools import combinations
 from numbers import Integral, Real
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -14,26 +13,42 @@ import xarray as xr
 from arviz_stats import bayes_factor as arviz_bayes_factor
 from arviz_stats import eti
 
-from pyfcirt.analysis.output import final_parameter_sources, posterior_samples
+from pyfcirt.analysis.inputs import sample_source
+from pyfcirt.analysis.labels import measurement_entry_labels
+from pyfcirt.analysis.samples import SampleSource
 from pyfcirt.common.validation import validate_seed
-from pyfcirt.covariates.design import apply_design
-from pyfcirt.covariates.model import effective_coefficients, offset_parameter
-from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
+from pyfcirt.covariates.design import apply_design, category_key
+from pyfcirt.covariates.effects import effective_coefficients, offset_parameter
+from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 type PredictorValue = str | int | float | bool
 type ContrastEndpoint = PredictorValue | tuple[PredictorValue, ...]
 type DIFContrasts = Mapping[str, tuple[ContrastEndpoint, ContrastEndpoint]]
 type DIFProfile = Mapping[str, PredictorValue]
 
-_ENTRY_COLUMNS = ("parameter_id", "units", "statement", "pair", "trait", "position")
+_DIF_RESULT_COLUMNS = (
+    "parameter_id",
+    "units",
+    "statement",
+    "pair",
+    "trait",
+    "position",
+    "parameter",
+    "predictor",
+    "reference",
+    "compared",
+    "reference_mean",
+    "compared_mean",
+    "mean",
+    "lower",
+    "upper",
+    "detected",
+)
 _BF_SCALES = {("loading", "log"): "log_loading", ("threshold", "identity"): "threshold"}
 
 
 def _profiles(plans, at, contrasts):
-    features, specs = set(), {}
+    features, specs = set(), []
     by_name = {plan.name: plan for plan in plans}
     for plan in plans:
         records = plan.feature_records
@@ -44,15 +59,14 @@ def _profiles(plans, at, contrasts):
             local = [
                 (record.name, (record.name,), record.levels, record.center) for record in records
             ]
-        for spec in local:
-            specs.setdefault(spec, set()).add(plan.name)
+        specs.extend((*spec, plan.name) for spec in local)
     if not isinstance(at, Mapping) or not isinstance(contrasts, Mapping):
         raise TypeError("at and contrasts must map predictor names to values")
     if unknown := (at.keys() - features) | (contrasts.keys() - {spec[0] for spec in specs}):
         raise ValueError(f"Unknown DIF predictors: {sorted(unknown)}")
 
     pairs = {}
-    for (key, columns, levels, center), active_plans in specs.items():
+    for key, columns, levels, center, plan_name in specs:
         if contrasts and key not in contrasts:
             continue
         if key in contrasts:
@@ -64,17 +78,25 @@ def _profiles(plans, at, contrasts):
             endpoints = combinations(levels, 2)
         else:
             center = at.get(key, center)
+            if not isinstance(center, Real) or pd.isna(center):
+                raise ValueError(f"{key}: numeric contrast center must be a nonmissing number")
             endpoints = [(center, center + 1)]
+        crossed = len(columns) > 1
         for low, high in endpoints:
-            if low == high:
-                raise ValueError(f"{key}: contrast endpoints must differ")
-            if len(columns) > 1 and any(
+            if crossed and any(
                 not isinstance(value, tuple) or len(value) != len(columns) for value in (low, high)
             ):
                 raise ValueError(f"{key}: compare tuples in the declared group column order")
-            pairs.setdefault((key, columns, low, high), {}).update(
-                dict.fromkeys(active_plans, len(levels))
-            )
+            if any(
+                not isinstance(part, (str, Real, np.bool_)) or pd.isna(part)
+                for part in (low + high if crossed else (low, high))
+            ):
+                raise ValueError(f"{key}: contrast endpoints must be nonmissing predictor values")
+            if low == high:
+                raise ValueError(f"{key}: contrast endpoints must differ")
+            comparison = key, columns, category_key((low, high))
+            _, _, counts = pairs.setdefault(comparison, (low, high, {}))
+            counts[plan_name] = len(levels)
 
     @cache
     def encode(name, comparison):
@@ -86,7 +108,8 @@ def _profiles(plans, at, contrasts):
         if plan.group_columns:
             center.update(zip(plan.group_columns, plan.group_levels[0], strict=True))
         center.update(at)
-        _, columns, low, high = comparison
+        _, columns, _ = comparison
+        low, high, _ = pairs[comparison]
         rows = pd.DataFrame(
             [
                 {
@@ -101,69 +124,24 @@ def _profiles(plans, at, contrasts):
     return pairs, encode
 
 
-def _draw_reader(model):
-    posterior = posterior_samples(model.idata)
-    fixed = model._fixed_reference
-    prepared = model.prepared
-    sample_dims = ("chain", "draw")
-    sample_shape = (posterior.sizes["chain"], posterior.sizes["draw"])
-    cache = {}
-
-    def read(kind, entries):
-        if kind not in cache:
-            layout = prepared.parameter_layouts[kind]
-            source, _, dimensions = next(
-                final_parameter_sources(prepared, {kind: layout}, fixed, posterior, sample_dims)
-            )
-            cache[kind] = (
-                source[kind]
-                .transpose(*dimensions, *layout.dims)
-                .stack(parameter_entry=layout.dims, create_index=False)
-            )
-        values = cache[kind]
-        flattened = entries.ravel()
-        shape = (int(np.prod(sample_shape)), *entries.shape)
-        selected = values.isel(parameter_entry=flattened).values
-        if selected.ndim == 1:
-            return np.broadcast_to(selected.reshape(entries.shape), shape)
-        return selected.reshape(shape)
-
-    return read
-
-
-def _coefficients(plan, read):
-    draws = read("regression_coefficient", plan.coefficient_entries)
-    scale = next((block for block in plan.blocks if block.key == "residual_sd"), None)
-    scale_draws = None if scale is None else read(scale.kind, scale.entry_index)
+def _coefficients(plan, source: SampleSource):
+    draws = source.entry_draws("regression_coefficient", plan.coefficient_entries)
+    scale = plan.residual_sd_block
+    scale_draws = None if scale is None else source.entry_draws(scale.kind, scale.entry_index)
     return effective_coefficients(plan, draws, scale_draws, tensor=np)
 
 
-def _entry_labels(prepared, kind, positions):
-    from pyfcirt.analysis.output import entity_labels, measurement_pair_labels
-
-    constant = prepared.constant_data
-    layout = prepared.parameter_layouts[kind]
-    labels = layout.entry_data[
-        ["unit_index", "statement_index", "pair_index", "trait_index", "threshold_position"]
-    ].isel({next(iter(layout.entry_data.dims)): positions})
-    parameter = labels.to_dataframe().reset_index()
-    parameter["parameter_id"] = labels.coords[next(iter(labels.dims))].values
-    units = prepared.parameter_units.loc[kind].groupby(level="entry_index")["unit_index"]
-    unit_labels = {
-        entry: tuple(constant.unit_id.values[indices.unique()]) for entry, indices in units
-    }
-    parameter["units"] = [unit_labels.get(entry, ()) for entry in positions]
-    parameter["statement"] = entity_labels(
-        parameter.statement_index, constant.statement_label.values
+def _entry_labels(prepared, membership, kind, positions):
+    design = prepared.design
+    entries = prepared.parameters.layouts[kind].entry_data
+    axis = next(iter(entries.dims))
+    selected = entries.isel({axis: positions})
+    labels = pd.DataFrame(measurement_entry_labels(design, selected))
+    return labels.assign(
+        parameter_id=selected[axis].values,
+        units=[membership.get((kind, entry), ()) for entry in positions],
+        position=labels.position.where(labels.position > 0),
     )
-    parameter["pair"] = measurement_pair_labels(
-        constant, parameter.pair_index.to_numpy(dtype=int), parameter.unit_index.to_numpy(dtype=int)
-    )
-    parameter["trait"] = entity_labels(parameter.trait_index, constant.trait.values)
-    parameter["position"] = (
-        parameter.threshold_position.where(parameter.threshold_position >= 0) + 1
-    )
-    return parameter[list(_ENTRY_COLUMNS)]
 
 
 def _contrast_offsets(matrix, coefficients):
@@ -172,12 +150,7 @@ def _contrast_offsets(matrix, coefficients):
 
 def _check_bf_plan(prepared, plan, matrix, *, group_count):
     """Check that the contrast frees one independent coefficient under the null."""
-    import pymc as pm
-
-    from pyfcirt.covariates.pairwise import PairwiseL1RV
-    from pyfcirt.models.priors import describe_prior
-
-    models = prepared.constant_data.unit_model.values
+    models = prepared.design.unit_models
     if (
         group_count != 2
         or matrix.shape[1] != 1
@@ -186,17 +159,12 @@ def _check_bf_plan(prepared, plan, matrix, *, group_count):
         or np.any(plan.standardized_coefficients)
     ):
         raise ValueError("Bayes factors require one eligible two-group TIRT coefficient")
-    inclusion = set()
-    for prior in plan.priors.values():
-        op = prior.owner.op
-        if isinstance(op, SpikeAndSlabRV):
-            _, args = describe_prior(prior)
-            probability, _ = (value.item() for _, value in args)
-            inclusion.add(probability)
-            continue
-        if not isinstance(op, (PairwiseL1RV, pm.Normal.rv_type, pm.Laplace.rv_type)):
-            raise ValueError("Bayes factors require a supported continuous or spike-and-slab prior")
-        inclusion.add(None)
+    strength = plan.dif_strength
+    if strength is not None and not strength.finite_mean:
+        raise ValueError("Bayes factors require a finite marginal prior density at zero")
+    if any(not prior.supports_evidence for prior in plan.dif_priors.values()):
+        raise ValueError("Bayes factors require a supported continuous or spike-and-slab prior")
+    inclusion = {prior.inclusion_probability for prior in plan.dif_priors.values()}
     if len(inclusion) != 1:
         raise ValueError("Each target requires a common prior inclusion probability")
     return inclusion.pop()
@@ -248,29 +216,41 @@ def _bf_fields(posterior, prior):
     return {"BF10": evidence[:, 0], "BF01": evidence[:, 1]}
 
 
-def _bf_prior_reader(model, pairs, *, draws, random_seed):
-    if len(pairs) != 1:
-        raise ValueError("Select one categorical contrast to compute Bayes factors")
+def _bf_prior_reader(runtime, *, fixed, draws, random_seed):
     if isinstance(draws, bool) or not isinstance(draws, Integral) or draws < 40:
         raise ValueError("prior_draws must be an integer of at least 40")
     random_seed = validate_seed(random_seed)
-    if model._prior_conditioning() != "full prior" or model._fixed_reference is not None:
+    if runtime.prior_conditioning() != "full prior" or fixed is not None:
         raise ValueError("Bayes factors require the original calibration fit")
 
     @cache
     def read():
         import pymc as pm
 
-        coefficient = model.build()["regression_coefficient"]
+        coefficient = runtime.bindings.model["regression_coefficient"]
         return pm.draw(coefficient, draws=int(draws), random_seed=random_seed).reshape(draws, -1)
 
     return read
 
 
+def _result_columns(plans, tested):
+    """Choose one evidence schema for all rows, including empty and filtered results."""
+    if tested is None:
+        return _DIF_RESULT_COLUMNS
+    spike = any(
+        prior.inclusion_probability is not None
+        for plan in plans
+        if plan.name in tested
+        for prior in plan.dif_priors.values()
+    )
+    indicators = ("bf_status", "inclusion_probability") if spike else ()
+    return (*_DIF_RESULT_COLUMNS, "BF10", "BF01", *indicators, "bf_scale")
+
+
 def summarize_dif(
-    model: Model,
-    *,
+    self: RuntimeOwner,
     contrasts: DIFContrasts | None = None,
+    *,
     at: DIFProfile | None = None,
     prob: float = 0.95,
     significant_only: bool = False,
@@ -281,7 +261,6 @@ def summarize_dif(
     """Summarize the to-minus-from draws on each measurement parameter's scale.
 
     Args:
-        model: Prepared model with respondent DIF terms and posterior draws.
         contrasts: Predictor or crossed-group names mapped to (from, to) values.
         at: Values held fixed when constructing the two profiles.
         prob: Posterior equal-tailed interval probability.
@@ -303,30 +282,36 @@ def summarize_dif(
         raise TypeError("significant_only must be boolean")
     if not isinstance(bayes_factor, bool):
         raise TypeError("bayes_factor must be boolean")
-    prepared = model.prepared
-    plans = prepared.person_effect_regressions
+    prepared = self.prepared
+    plans = prepared.parameters.person_effect_regressions
     if not plans:
         raise ValueError("The model has no respondent-level DIF terms")
     pairs, encode = _profiles(
         plans, {} if at is None else at, {} if contrasts is None else contrasts
     )
-    prior_reader = (
-        _bf_prior_reader(
-            model,
-            pairs,
-            draws=prior_draws,
-            random_seed=random_seed,
+    runtime = model_runtime(self)
+    fixed = runtime.fixed_reference
+    prior_reader = None
+    if bayes_factor:
+        if len(pairs) != 1:
+            raise ValueError("Select one categorical contrast to compute Bayes factors")
+        prior_reader = _bf_prior_reader(
+            runtime, fixed=fixed, draws=prior_draws, random_seed=random_seed
         )
-        if bayes_factor
-        else None
+    columns = _result_columns(plans, next(iter(pairs.values()))[2] if bayes_factor else None)
+    source = sample_source(self, fixed)
+    unit_ids = prepared.design.unit_ids
+    membership = (
+        prepared.parameter_unit_table()
+        .groupby(level=["kind", "entry_index"], sort=False)
+        .unit_index.agg(lambda units: tuple(unit_ids[units.unique()]))
     )
-    read = _draw_reader(model)
-    coefficients = {plan.name: _coefficients(plan, read) for plan in plans}
+    coefficients = {}
     results = []
-    for kind, bindings in prepared.person_effect_pools.items():
-        entries = prepared.parameter_layouts[kind].fixed.size
-        for comparison, group_counts in pairs.items():
-            name, _, low, high = comparison
+    for kind, bindings in prepared.parameters.person_effect_pools.items():
+        entries = prepared.parameters.layouts[kind].fixed.size
+        for comparison, (low, high, group_counts) in pairs.items():
+            name, _, _ = comparison
             affected = np.zeros(entries, dtype=bool)
             for plan, pools, _ in bindings:
                 if plan.name in group_counts:
@@ -334,13 +319,18 @@ def summarize_dif(
             positions = np.flatnonzero(affected)
             if not positions.size:
                 continue
-            base = read(kind, positions)
-            values = np.broadcast_to(base, (2, *base.shape)).copy()
+            base = source.entry_draws(kind, positions)
+            values = np.broadcast_to(base, (2, *base.shape)).astype(
+                np.result_type(base, np.float64)
+            )
             tested = []
             for plan, pools, link in bindings:
                 active_pools = pools[positions]
                 active = active_pools >= 0
                 if active.any():
+                    # Held predictors still contribute when they share a tested target.
+                    if plan.name not in coefficients:
+                        coefficients[plan.name] = _coefficients(plan, source)
                     matrix = encode(plan.name, comparison)
                     selected = active_pools[active]
                     offsets = _contrast_offsets(matrix, coefficients[plan.name][:, selected])
@@ -373,11 +363,11 @@ def summarize_dif(
                     evidence = _spike_evidence(contrast_draws, inclusion_prob)
                 evidence["bf_scale"] = scale
             results.append(
-                _entry_labels(prepared, kind, positions).assign(
+                _entry_labels(prepared, membership, kind, positions).assign(
                     parameter=kind,
                     predictor=name,
-                    reference=[low] * len(positions),
-                    compared=[high] * len(positions),
+                    reference=pd.Series([low] * len(positions), dtype=object),
+                    compared=pd.Series([high] * len(positions), dtype=object),
                     reference_mean=values[0].mean(axis=0),
                     compared_mean=values[1].mean(axis=0),
                     mean=difference.mean(axis=0),
@@ -388,28 +378,6 @@ def summarize_dif(
                 )
             )
     if not results:
-        columns = [
-            *_ENTRY_COLUMNS,
-            "parameter",
-            "predictor",
-            "reference",
-            "compared",
-            "reference_mean",
-            "compared_mean",
-            "mean",
-            "lower",
-            "upper",
-            "detected",
-        ]
-        if bayes_factor:
-            columns.extend(("BF10", "BF01"))
-            if any(
-                isinstance(prior.owner.op, SpikeAndSlabRV)
-                for plan in plans
-                for prior in plan.priors.values()
-            ):
-                columns.extend(("bf_status", "inclusion_probability"))
-            columns.append("bf_scale")
         return pd.DataFrame(columns=columns)
-    summary = pd.concat(results, ignore_index=True)
+    summary = pd.concat(results, ignore_index=True).reindex(columns=columns)
     return summary.loc[summary.detected].reset_index(drop=True) if significant_only else summary

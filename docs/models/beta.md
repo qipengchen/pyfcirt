@@ -27,8 +27,14 @@ spec = fc.TIRT(
     link="beta_logit",
     priors={"response_precision": pm.Gamma.dist(alpha=2, beta=0.1)},
 )
-block = fc.BlockSpec("ratings", model=spec, response_format=None, scale=fc.UnitIntervalScale())
+blocks = {"ratings": {"model": spec, "response_format": None, "scale": fc.UnitIntervalScale()}}
 ```
+
+Pass `blocks` to `FCInput` or `model.add_fc()` for a block named `ratings`.
+After preparation, `model.prepared.parameters.layouts["comparison_offset"]`
+contains one entry per pair. The `response_precision` layout identifies the
+shared precision. The observation index in `model.prepared.observations.index`
+links each answered comparison to its person, unit and pair.
 
 GTUM Beta uses the same prior key with `fc.GTUM(link="beta_logit", priors=...)`.
 The example Gamma has mean 20; choose a proper prior for the rating dispersion
