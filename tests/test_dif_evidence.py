@@ -1,5 +1,7 @@
 """Numerical and public-workflow checks for DIF evidence."""
 
+import inspect
+
 import numpy as np
 import pandas as pd
 import pymc as pm
@@ -71,6 +73,24 @@ def _prior_as_samples(model, *, draws=1500):
     coords = {dim: model.prepared.coords[dim] for name in names for dim in dimensions[name].dims}
     dataset = xr.Dataset(variables, coords={"chain": [0], "draw": np.arange(draws), **coords})
     return xr.DataTree.from_dict({"/posterior": model.prepared.annotate_coordinates(dataset)})
+
+
+def test_dif_summary_is_model_only_and_preserves_signature():
+    assert not hasattr(fc, "dif_summary")
+    parameters = inspect.signature(fc.Model.dif_summary).parameters
+    assert list(parameters) == [
+        "self",
+        "contrasts",
+        "at",
+        "prob",
+        "significant_only",
+        "bayes_factor",
+        "prior_draws",
+        "random_seed",
+    ]
+    assert parameters["contrasts"].kind is inspect.Parameter.POSITIONAL_OR_KEYWORD
+    assert parameters["contrasts"].default is None
+    assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(parameters.values())[2:])
 
 
 def test_dif_summary_accepts_positional_or_keyword_contrasts():

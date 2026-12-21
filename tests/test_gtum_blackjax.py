@@ -263,6 +263,23 @@ def test_shared_runner_result_publication_is_atomic_and_preserves_native_outputs
     xr.testing.assert_identical(model.idata, before)
 
 
+def test_gtum_runner_failure_preserves_runtime(monkeypatch):
+    from pyfcirt.inference import gtum, runner
+
+    model = gtum_model()
+    prepared, tree, graph = model.prepared, model.idata, model.build()
+    before = tree.copy(deep=True)
+
+    def fail_runner(*args, **kwargs):
+        raise RuntimeError("runner stopped before sampling")
+
+    monkeypatch.setattr(runner, "sample_task", fail_runner)
+    with pytest.raises(RuntimeError, match="runner stopped before sampling"):
+        gtum.sample_gtum(model, compute_convergence_checks=False)
+    assert model.prepared is prepared and model.idata is tree and model.build() is graph
+    xr.testing.assert_identical(tree, before)
+
+
 def test_removed_pymc_engine_has_no_compatibility_dispatch():
     from pyfcirt.inference.gtum import sample_gtum
 

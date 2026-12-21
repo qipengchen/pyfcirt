@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import pymc as pm
 import pytest
 import xarray as xr
@@ -185,6 +186,46 @@ def test_registered_channels_prepare_together_and_can_be_corrected():
     assert model.data_coverage().equals(fc.data_coverage(expected))
     with pytest.raises(ValueError, match="already prepared"):
         model.add_items(items.design, items.responses.frame, format="item_long")
+
+
+def test_registered_population_survives_late_prepare_failure(monkeypatch):
+    _, items = mixed_inputs()
+    people = pd.DataFrame({"person_id": [1, 2], "site": ["B", "A"]})
+    model = (
+        fc.Model()
+        .add_items(items.design, items.responses.frame, format="item_long", items=items.items)
+        .set_population(group="site", reference_group="A", person_data=people)
+    )
+    empty = model.idata
+
+    def fail_publication(groups):
+        assert "design" in groups
+        raise RuntimeError("late metadata failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(xr.DataTree, "from_dict", fail_publication)
+        with pytest.raises(RuntimeError, match="late metadata failure"):
+            model.prepare()
+    assert model.idata is empty and not empty.children
+    with pytest.raises(ValueError, match="Prepare the model"):
+        _ = model.prepared
+    assert model.prepare() is model
+    assert set(model.prepared.coords["population_group"]) == {"A", "B"}
+    assert model.prepared.parameters.population.reference_group == "A"
+    model.add_dif_terms("items.intercept", formula="site")
+    assert model.prepared.parameters.person_effect_regressions
+
+
+def test_prepared_constructor_dif_requires_explicit_people():
+    people = pd.DataFrame({"person_id": [1, 2], "site": ["B", "A"]})
+    original = fc.Model().set_population(person_data=people).prepare(mixed_inputs())
+    restored = fc.Model(original.prepared)
+    with pytest.raises(ValueError, match="Supply person_data"):
+        restored.add_dif_terms("items.intercept", formula="site")
+    assert restored.prepared is original.prepared
+    restored.add_dif_terms("items.intercept", formula="site", person_data=people)
+    assert restored.prepared.parameters.person_effect_regressions
+    assert not original.prepared.parameters.person_effect_regressions
 
 
 def test_model_coef_binds_current_results(supplied_model, monkeypatch):

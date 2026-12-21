@@ -34,6 +34,34 @@ def test_simulate_without_inputs_uses_default_balanced_fc_design(monkeypatch):
     assert "posterior" not in result.idata and "generation" in result.idata["parameters"]
 
 
+def test_automatic_simulation_constructs_exactly_one_result_model(monkeypatch):
+    initialize = fc.Model.__init__
+    constructed = []
+
+    def record(model, *args, **kwargs):
+        constructed.append(model)
+        initialize(model, *args, **kwargs)
+
+    monkeypatch.setattr(fc.Model, "__init__", record)
+    result = fc.simulate(n_persons=2, n_blocks=2, random_seed=44)
+    assert constructed == [result]
+    assert "generation" in result.idata["parameters"]
+
+
+def test_simulation_result_is_independent_of_reference_runtime():
+    reference = mixed_model()
+    prepared, tree, graph = reference.prepared, reference.idata, reference.build()
+    before = tree.copy(deep=True)
+    result = reference.simulate(random_seed=31)
+    assert result is not reference and result.prepared is not prepared
+    assert result.idata is not tree and result.build() is not graph
+    assert "generation" in result.idata["parameters"]
+    result.idata.attrs["study"] = "simulation"
+    assert reference.prepared is prepared and reference.idata is tree
+    assert reference.build() is graph
+    xr.testing.assert_identical(tree, before)
+
+
 def test_automatic_design_balances_incomplete_blocks_and_replays_seed():
     options = dict(n_persons=4, n_traits=5, n_blocks=7, block_size=3, response_format="mole")
     first = fc.simulate(**options, random_seed=57)
