@@ -5,6 +5,32 @@ model is built. Saved results keep those identities so that xarray and ArviZ
 can select samples by their dimensions, and PyFCIRT can associate them with
 blocks, items, traits and response categories.
 
+## Prepared data
+
+[`PreparedData.from_inputs()`](generated/pyfcirt.PreparedData.from_inputs.md)
+validates one declaration per channel. A model also exposes this object as
+`model.prepared`. Its four components have distinct responsibilities.
+
+- `prepared.design` holds the ordered units, entity labels, membership, scales,
+  pairs and population groups.
+- `prepared.cohort` holds the current people in response order
+  and their integer group positions.
+- `prepared.parameters.layouts[kind]` gives the final dimensions, shape, fixed values
+  and labelled `entry_data` for that kind. Iterate over
+  `prepared.parameters.layouts.values()` to inspect every layout. The plan also holds
+  the measurement gathers, population layout, regressions and `uses`.
+- `prepared.observations` holds administration records, source rows, encoded batches
+  and an index linking likelihood factors to their source rows. The person
+  and unit of each response follow its administration. These read-only
+  arrays are shared across prior and regression edits. `prepared.batches`
+  binds the encoded events to the active parameter plan.
+
+Use `prepared.coords[dim]` for primary axis labels and `prepared.output_coords`
+for auxiliary identities. `prepared.design_dataset` and `prepared.observed_data`
+provide labelled views. The optional calibration supplies
+`prepared.fixed_parameters`. The result groups below come from
+`prepared.result_metadata` and the model's result publication step.
+
 ## Parameter arrays
 
 Within `model.idata.posterior`, values use the same names in forced-choice
@@ -126,9 +152,9 @@ the corresponding item labels.
 import pyfcirt as fc
 
 bundle = fc.load_example("simulated_mirt", model="DichotomousIRT", n_persons=3)
-prepared = fc.PreparedInputs.from_inputs(bundle.data)
+prepared = fc.PreparedData.from_inputs(bundle.data)
 item_positions = prepared.output_coords.loading_item_index.values[:3]
-print(prepared.constant_data.item.values[item_positions].tolist())
+print(prepared.design.items[item_positions].tolist())
 ```
 
 ```text

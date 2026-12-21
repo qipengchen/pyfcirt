@@ -38,50 +38,47 @@ changing a boundary. Update this map in the same change when responsibilities mo
 
 ### Data preparation
 
-- `pyfcirt/data/prepare.py` owns `PreparedInputs`, candidate publication and shared
-  respondent replay for scoring and generation. It combines the frozen design,
-  compiled parameters and encoded batches and binds fixed covariance interventions.
-- `pyfcirt/data/inputs.py` owns input declarations and parses design notation.
-- `pyfcirt/data/design.py` resolves input declarations into a `DesignChannel` with
-  validated membership, statement features and ordered `UnitRecord` entries with
-  frozen `ScaleSpec` support. It selects units on live and saved designs, fits
-  population groups and aligns new people to the frozen group and trait axes.
-- `pyfcirt/data/responses.py` validates storage formats, response values, comparison
-  direction and administration for training, scoring and generation. Its
-  `ResponseChannel` carries aligned rows, administration, format and person order.
-- `pyfcirt/data/encoding.py` encodes and decodes response events, category support
-  and observation origins. It constructs typed batches from compiled measurement
-  gathers and projects labelled response arrays. Prepared batches define likelihood
-  kinds and names shared by construction, prediction and checks.
-- `pyfcirt/data/drafts.py` carries typed design, local block and measurement-slot
-  references through layout, identification and parameter compilation.
-- `pyfcirt/data/constraints.py` applies model-owned identification, domain and prior
-  declarations to the concrete design, resolving anchors, components and local blocks.
-- `pyfcirt/data/coordinates.py` lays out normalized entities and compiles the canonical
-  parameter catalogue, native blocks, measurement gathers and usage relationships.
-  Its prepared regression contract exposes the optional residual scale block.
-- `pyfcirt/data/regressions.py` indexes eligible selectors and free roles once in
-  `TargetCatalogue` for discovery and updates. Measurement and DIF pooling share
-  free positions. Fitted declarations retain the encoder, coefficient law, original
-  pools and role bindings without the caller's regression tables.
-  `ParameterDeclarations` owns stable allocation, replacement and person replay.
-  `CompiledParameters` carries the parameter catalogue, population layout and
-  prepared regressions to runtime consumers.
-- `pyfcirt/data/validation.py` aligns external final parameter axes and validates
-  structural values, support and calibration snapshots for preparation and analysis.
+- `pyfcirt/data/inputs.py` declares channels, response tables and scales and
+  parses design strings, including model options and direction declarations.
+- `pyfcirt/data/design.py` validates design membership, resolves keyed unit
+  overrides, aligns statement features and builds `MeasurementDesign`. It owns
+  group fitting and alignment, `Cohort` and unit selection on live and saved designs.
+- `pyfcirt/data/responses.py` validates response formats, statuses, values,
+  administration and comparison direction for training, scoring and generation.
+  It normalizes new channels against the frozen design.
+- `pyfcirt/data/constraints.py` applies the model declarations to concrete
+  entities. It resolves pair order, components, anchors, local blocks, slots and
+  prior shapes in `Structure` and resizes person-dependent blocks.
+- `pyfcirt/data/regressions.py` owns target discovery, free-role selection,
+  pooling, ordinary prior overrides and fitted regression and DIF declarations
+  in `SpecState`. It aligns predictor rows and replays fitted encoders.
+- `pyfcirt/data/parameters.py` compiles `Structure` and `SpecState` into one
+  `ParameterPlan` with canonical layouts, native blocks, measurement gathers,
+  usage relationships, population bindings and prepared regressions. The plan
+  retains its declaration state. Cohort rebinding reuses unchanged catalogues.
+- `pyfcirt/data/encoding.py` indexes administration and response rows, encodes
+  likelihood events, support and observation origins in `ObservationPlan`,
+  binds batches to the current plan and decodes generated responses.
+- `pyfcirt/data/projection.py` derives calibration and batch identities and
+  projects prepared arrays into graph coordinates, labelled datasets, auxiliary
+  coordinates and persisted result metadata.
+- `pyfcirt/data/validation.py` aligns external final parameter axes and checks
+  structural values, support, linked bounds and fixed calibration snapshots.
+- `pyfcirt/data/prepare.py` assembles `PreparedData` from design, cohort,
+  parameters and observations, with optional calibration. It prepares complete
+  update candidates, binds covariance interventions and coordinates respondent
+  replay for scoring and generation.
 - `pyfcirt/data/generation.py` builds simulation designs and schedules, labels
-  simulation inputs, and feeds replayed people and generated responses into preparation.
-- `pyfcirt/data/metadata.py` computes prepared identities and projects labelled
-  coordinates and persisted measurement, parameter and response metadata.
-- `pyfcirt/data/arrays.py` collects aligned arrays and explicit coordinate declarations
-  before one Dataset construction. The builder carries labelled arrays.
-- `pyfcirt/data/examples.py` loads bundled declarations/data and their study provenance.
+  simulation inputs and passes generated answers back through preparation.
+- `pyfcirt/data/examples.py` loads bundled declarations, data and study provenance.
+- `pyfcirt/data/__init__.py` exports the public preparation interface.
 
-Preparation publishes complete inputs. Construction and analysis consume the
-compiled indices and constraints. The labelled `constant_data` and result
-metadata are projections of the prepared design, parameter catalogue and
-response batches. Replaying new people reuses the calibration catalogue when
-the measurement parameter axes are unchanged.
+Construction consumes the parameter plan and bound batches. Analysis and
+publication use prepared identities and labelled projections. Prior and
+regression edits reuse the original observations. Respondent replay applies
+frozen encodings and recompiles only when person-dependent block sizes change.
+`model.py` publishes a validated candidate and replaces the model's graph and
+results atomically.
 
 ### Model declarations, native construction and response laws
 

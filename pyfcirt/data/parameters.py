@@ -658,7 +658,7 @@ def compile_parameters(
     spec_state: SpecState,
     *,
     prev_plan: ParameterPlan | None = None,
-) -> tuple[ParameterPlan, SpecState]:
+) -> ParameterPlan:
     """Compile directly from local constraints, preserving surviving logical pool IDs."""
     effective = apply_prior_overrides(structure, spec_state)
     population = effective.population
@@ -891,7 +891,7 @@ def compile_parameters(
             declaration = replace(declaration, entry_ids=ids)
         published.append(declaration)
     state = replace(spec_state, regressions=tuple(published))
-    plan = ParameterPlan(
+    return ParameterPlan(
         structure,
         state,
         MappingProxyType(layouts),
@@ -901,7 +901,6 @@ def compile_parameters(
         plans,
         layout,
     )
-    return plan, state
 
 
 def rebind_cohort(plan: ParameterPlan, cohort: Cohort, spec_state: SpecState) -> ParameterPlan:

@@ -213,7 +213,7 @@ class PreparedData:
                     qualified_priors=qualified_priors,
                     theta_alignment=person_alignment if same_person_table else None,
                 )
-            parameters, _ = compile_parameters(design, structure, cohort, snapshot)
+            parameters = compile_parameters(design, structure, cohort, snapshot)
         rows = index_response_rows(cohort.people, design.units_by_channel, channels)
         prepared = with_observations(design, cohort, parameters, rows, purpose=purpose)
         if fixed_parameters is not None:
@@ -229,7 +229,7 @@ class PreparedData:
 
     @cached_property
     def observed_data(self) -> xr.Dataset:
-        return projection.observed_data(self.observations)
+        return self.observations.observed_data.copy(deep=False)
 
     @cached_property
     def _measurement_catalog(self):
@@ -323,7 +323,7 @@ class PreparedData:
 
 
 def _compile_candidate(prepared: PreparedData, state: SpecState) -> PreparedData:
-    plan, _ = compile_parameters(
+    plan = compile_parameters(
         prepared.design,
         prepared.parameters.structure,
         prepared.cohort,
@@ -460,7 +460,7 @@ def replay_cohort(
         return cohort, rebind_cohort(plan, cohort, state)
     with PriorPreparation():
         structure, state = resize_priors(structure, state)
-        parameters, _ = compile_parameters(design, structure, cohort, state, prev_plan=plan)
+        parameters = compile_parameters(design, structure, cohort, state, prev_plan=plan)
     return cohort, parameters
 
 

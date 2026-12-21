@@ -34,8 +34,10 @@ m$fit(..., var_names = NULL)
   the columns `person_id`, `block_id`, `statement_1`, `statement_2` and
   `response`. Set `response_format` to `"rank"`, `"pick"`, `"mole"` or
   `NULL` for direct comparisons. Use `kind` for `DichotomousIRT` variants.
-- `prepare()` validates and aligns the registered tables. Optional arguments
-  include `person_data = NULL` and
+- `prepare()` validates and aligns the registered tables. The Python backend
+  keeps the [`PreparedData`](generated/pyfcirt.PreparedData.md) object on the
+  model. Inspect it from R with `m$data_coverage()` and `m$response_data()`.
+  Optional arguments include `person_data = NULL` and
   `theta_parameterization = "centered"`. For multiple groups, pass
   `population = list(group = "school", reference_group = "A")` and a
   `person_data` table with `person_id` and `school`. Include

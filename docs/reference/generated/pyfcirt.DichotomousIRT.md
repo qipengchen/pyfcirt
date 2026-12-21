@@ -46,8 +46,8 @@ import pyfcirt as fc
 
 declaration = fc.DichotomousIRT(kind="1PL")
 example = fc.load_example("simulated_mirt", model=declaration, n_persons=3)
-prepared = fc.PreparedInputs.from_inputs(example.data)
-print(prepared.constant_data.sizes["loading_id"])
+prepared = fc.PreparedData.from_inputs(example.data)
+print(len(prepared.coords["loading_id"]))
 ```
 
 ```text

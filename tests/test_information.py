@@ -322,7 +322,7 @@ def test_native_gaussian_rank_information_retains_refinement_diagnostics():
         ),
         model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     prior = fc.prior_predictive(model, draws=1, random_seed=16, store=False)
     point = prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
     result = fc.information(model, parameters=point, store=False, progressbar=False)
@@ -352,7 +352,7 @@ def test_rank_information_short_tail_matches_full_batch(monkeypatch):
         model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}),
         response_format="rank",
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     prior = fc.prior_predictive(model, draws=1, random_seed=16, store=False)
     point = prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
     point = point.assign(

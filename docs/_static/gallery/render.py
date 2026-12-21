@@ -199,7 +199,7 @@ def render(data, output):
         ("GGUMRank", "ggum_rank"),
     ]:
         example = fc.load_example(f"simulated_{slug}", model=model, n_persons=50)
-        prepared = fc.PreparedInputs.from_inputs(example.data)
+        prepared = fc.PreparedData.from_inputs(example.data)
         counts = fc.response_counts(fc.response_data(prepared, blocks=["B1"]))
         fig, ax = canvas()
         sns.barplot(

@@ -8,7 +8,7 @@ Get labelled observed answers for descriptive analysis.
 
 ## Parameters
 
-`data` : Model or PreparedInputs
+`data` : Model or PreparedData
 : Recorded answers and design. No posterior is required.
 
 `blocks`, `items` : sequence or None

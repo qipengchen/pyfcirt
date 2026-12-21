@@ -9,7 +9,7 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.model import model_runtime
-from tests.helpers import assert_same_preparation, mixed_inputs, mixed_model
+from tests.helpers import assert_same_preparation, mixed_inputs, mixed_model, runtime_snapshot
 
 
 def pair_input(**options):
@@ -42,7 +42,7 @@ def pair_input(**options):
 )
 def test_design_mapping_errors_are_reported_before_layout(design):
     with pytest.raises((TypeError, ValueError)):
-        fc.PreparedInputs.from_inputs(replace(pair_input(), design=design))
+        fc.PreparedData.from_inputs(replace(pair_input(), design=design))
 
 
 @pytest.mark.parametrize(
@@ -63,7 +63,7 @@ def test_dataframe_design_errors_have_no_automatic_repair(change):
     source = pair_input()
     responses = source.responses.frame.assign(block_id="b")
     with pytest.raises((TypeError, ValueError)):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(source, design=design, responses=replace(source.responses, frame=responses))
         )
 
@@ -87,19 +87,19 @@ def test_dataframe_design_errors_have_no_automatic_repair(change):
 )
 def test_unit_declaration_errors_are_checked_without_model_build(options):
     with pytest.raises((TypeError, ValueError)):
-        fc.PreparedInputs.from_inputs(pair_input(**options))
+        fc.PreparedData.from_inputs(pair_input(**options))
 
 
 def test_ranking_binary_scale_and_labelled_graded_scale_are_frozen():
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         pair_input(scale=fc.CategoryScale((0, 1), labels=("no", "yes")))
     )
-    assert state.data["constant_data"].attrs["units"][0]["scale"]["labels"] == ["no", "yes"]
+    assert state.design.units[0].scale.labels == ("no", "yes")
     source = graded_input("equal")
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(source, scale=fc.CategoryScale(("low", "equal", "high"), labels=("L", "E", "H")))
     )
-    assert state.data["constant_data"].attrs["units"][0]["scale"]["labels"] == ["L", "E", "H"]
+    assert state.design.units[0].scale.labels == ("L", "E", "H")
 
 
 @pytest.mark.parametrize(
@@ -110,7 +110,7 @@ def test_invalid_rank_events_are_rejected_as_recorded(response):
     source = pair_input()
     source.responses.frame.at[0, "response"] = response
     with pytest.raises((TypeError, ValueError)):
-        fc.PreparedInputs.from_inputs(source)
+        fc.PreparedData.from_inputs(source)
 
 
 @pytest.mark.parametrize("value", ["not numeric", True, float("inf"), [1]])
@@ -118,12 +118,12 @@ def test_statement_feature_values_must_be_supported_scalars(value):
     source = pair_input()
     features = pd.DataFrame({"statement_id": ["a"], "feature": [value]})
     if isinstance(value, (str, bool)):
-        state = fc.PreparedInputs.from_inputs(replace(source, statement_features=features))
-        values = state.data["constant_data"].statement_feature_0.values
+        state = fc.PreparedData.from_inputs(replace(source, statement_features=features))
+        values = state.design.statement_features["feature"]
         assert values[0] == value and pd.isna(values[1])
     else:
         with pytest.raises(ValueError):
-            fc.PreparedInputs.from_inputs(replace(source, statement_features=features))
+            fc.PreparedData.from_inputs(replace(source, statement_features=features))
 
 
 def test_statement_features_preserve_scalars_and_distinguish_absent_values():
@@ -137,8 +137,8 @@ def test_statement_features_preserve_scalars_and_distinguish_absent_values():
         },
         dtype=object,
     )
-    state = fc.PreparedInputs.from_inputs(replace(source, statement_features=features))
-    assert state.data["constant_data"].statement_feature_0.values.tolist() == [
+    state = fc.PreparedData.from_inputs(replace(source, statement_features=features))
+    assert state.design.statement_features[7].tolist() == [
         2.0,
         3,
         None,
@@ -155,7 +155,7 @@ def test_statement_features_preserve_scalars_and_distinguish_absent_values():
         features.assign(statement_id="unknown"),
     ):
         with pytest.raises(ValueError):
-            fc.PreparedInputs.from_inputs(replace(source, statement_features=bad))
+            fc.PreparedData.from_inputs(replace(source, statement_features=bad))
 
 
 def test_shared_design_values_must_be_consistent_across_blocks():
@@ -175,13 +175,13 @@ def test_shared_design_values_must_be_consistent_across_blocks():
             other[column] = "original"
         other.loc[0, column] = value
         with pytest.raises(ValueError, match="Conflicting|conflicting"):
-            fc.PreparedInputs.from_inputs(replace(source, design=pd.concat([first, other])))
+            fc.PreparedData.from_inputs(replace(source, design=pd.concat([first, other])))
     with pytest.raises(ValueError, match="at least one unit"):
-        fc.PreparedInputs.from_inputs(replace(source, design=design.iloc[:0]))
+        fc.PreparedData.from_inputs(replace(source, design=design.iloc[:0]))
     items = mixed_inputs()[1]
     duplicate = pd.DataFrame({"item_id": [7, 7], "trait": ["A", "A"]})
     with pytest.raises(ValueError, match="Duplicate item/trait"):
-        fc.PreparedInputs.from_inputs(replace(items, design=duplicate, items={}))
+        fc.PreparedData.from_inputs(replace(items, design=duplicate, items={}))
 
 
 def test_item_fixed_loadings_reject_nonreal_values_and_one_pl_conflicts():
@@ -196,7 +196,7 @@ def test_item_fixed_loadings_reject_nonreal_values_and_one_pl_conflicts():
             responses=replace(items.responses, frame=items.responses.frame.iloc[:2]),
         )
         with pytest.raises(ValueError):
-            fc.PreparedInputs.from_inputs(source)
+            fc.PreparedData.from_inputs(source)
 
 
 @pytest.mark.parametrize(
@@ -211,12 +211,12 @@ def test_item_fixed_loadings_reject_nonreal_values_and_one_pl_conflicts():
 )
 def test_design_grammar_rejects_empty_quoted_and_unknown_declarations(text):
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(replace(pair_input(), design=text))
+        fc.PreparedData.from_inputs(replace(pair_input(), design=text))
 
 
 def test_item_sides_can_be_declared_for_only_some_items():
     source = mixed_inputs()[1]
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(
             source,
             design="[traits]\nA~ 7 ordinal\nside +~ 7",
@@ -227,26 +227,26 @@ def test_item_sides_can_be_declared_for_only_some_items():
             ),
         )
     )
-    assert state.data["constant_data"].item_location_side.values[0, 0] == 1
+    assert state.design.item_location_side[0, 0] == 1
 
 
 def test_mixed_catalog_is_typed_complete_and_detached():
     inputs = mixed_inputs()
-    state = fc.PreparedInputs.from_inputs(inputs)
-    frozen = state.data.copy(deep=True)
+    state = fc.PreparedData.from_inputs(inputs)
+    frozen = runtime_snapshot(state)
     inputs[0].responses.frame.at[0, "response"][0] = 2
-    xr.testing.assert_identical(state.data, frozen)
-    c = state.data["constant_data"]
+    xr.testing.assert_identical(runtime_snapshot(state), frozen)
+    c = state.design_dataset
     assert c.person.values.tolist() == [1, 2]
     assert c.block.values.tolist() == ["pair", "7", "quad"]
     assert c.item.values.tolist() == ["pair", "ordinal"]
-    assert [u["response_format"] for u in c.attrs["units"]] == ["rank", "pick", "mole", None, None]
+    assert [u.response_format for u in state.design.units] == ["rank", "pick", "mole", None, None]
     assert all(
         batch.events.response_format is None
         for batch in state.batches
         if c.unit_channel.values[batch.unit_index] == "items"
     )
-    assert "posterior" not in state.data
+    assert "posterior" not in state.result_metadata
     assert fc.Model(state).prepared is state
 
 
@@ -255,18 +255,18 @@ def test_mixed_catalog_is_typed_complete_and_detached():
 )
 def test_bad_preparation_options(option, value):
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(mixed_inputs(), **{option: value})
+        fc.PreparedData.from_inputs(mixed_inputs(), **{option: value})
 
 
 def test_declarations_and_channels_must_be_explicit():
     source = mixed_inputs()[0]
     for data in ([], (), source.responses, (source, source)):
         with pytest.raises((TypeError, ValueError)):
-            fc.PreparedInputs.from_inputs(data)
+            fc.PreparedData.from_inputs(data)
     with pytest.raises(ValueError, match="response_format"):
-        fc.PreparedInputs.from_inputs(replace(source, response_format="comparison"))
+        fc.PreparedData.from_inputs(replace(source, response_format="comparison"))
     with pytest.raises(ValueError, match="format"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(source, responses=replace(source.responses, format="guess"))
         )
 
@@ -277,22 +277,20 @@ def test_person_ids_are_explicit_labels(identifier):
     frame = source.responses.frame.astype({"person_id": object}).copy()
     frame.loc[0, "person_id"] = identifier
     with pytest.raises((ValueError, TypeError)):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(source, responses=replace(source.responses, frame=frame))
         )
 
 
 def test_declared_unobserved_categories_are_preserved():
-    state = fc.PreparedInputs.from_inputs(mixed_inputs()[1])
-    units = state.data["constant_data"].attrs["units"]
-    assert units[1]["scale"]["categories"] == [0, 1, 2]
+    state = fc.PreparedData.from_inputs(mixed_inputs()[1])
+    units = state.design.units
+    assert units[1].scale.categories == (0, 1, 2)
     source = mixed_inputs()[1]
     bad = source.responses.frame.copy()
     bad.loc[2, "response"] = 999
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(
-            replace(source, responses=replace(source.responses, frame=bad))
-        )
+        fc.PreparedData.from_inputs(replace(source, responses=replace(source.responses, frame=bad)))
 
 
 def test_duplicate_answers_and_unknown_units_are_not_repaired():
@@ -302,7 +300,7 @@ def test_duplicate_answers_and_unknown_units_are_not_repaired():
         source.responses.frame.assign(item_id="unknown"),
     ):
         with pytest.raises(ValueError):
-            fc.PreparedInputs.from_inputs(
+            fc.PreparedData.from_inputs(
                 replace(source, responses=replace(source.responses, frame=frame))
             )
 
@@ -334,7 +332,7 @@ def graded_input(response, *, beta=False):
 @pytest.mark.parametrize("response", [0.0, 1.0, -0.1, 1.1])
 def test_beta_data_rejects_endpoints_and_outside_support(response):
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(graded_input(response, beta=True))
+        fc.PreparedData.from_inputs(graded_input(response, beta=True))
 
 
 def test_beta_reversed_pair_uses_the_same_unit_interval_support():
@@ -350,14 +348,14 @@ def test_beta_reversed_pair_uses_the_same_unit_interval_support():
     forward = fc.ResponseTable(frame, format="comparison_long")
     reversed_frame = frame.assign(statement_1="b", statement_2="a", response=0.75)
     reverse = replace(forward, frame=reversed_frame)
-    expected = fc.PreparedInputs.from_inputs(replace(source, responses=forward))
-    actual = fc.PreparedInputs.from_inputs(replace(source, responses=reverse))
+    expected = fc.PreparedData.from_inputs(replace(source, responses=forward))
+    actual = fc.PreparedData.from_inputs(replace(source, responses=reverse))
     assert actual.batches[0].y.tolist() == expected.batches[0].y.tolist()
 
     # The smallest positive float rounds to an excluded endpoint when reflected.
     rounded = replace(reverse, frame=reversed_frame.assign(response=float.fromhex("0x1p-1074")))
     with pytest.raises(ValueError, match="reversed response cannot be represented"):
-        fc.PreparedInputs.from_inputs(replace(source, responses=rounded))
+        fc.PreparedData.from_inputs(replace(source, responses=rounded))
 
 
 def test_beta_scalar_precision_and_offset_have_canonical_entries(tmp_path):
@@ -370,12 +368,14 @@ def test_beta_scalar_precision_and_offset_have_canonical_entries(tmp_path):
             priors={"response_precision": pm.Gamma.dist(alpha=2, beta=1)},
         ),
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
-    parameters = {layout.kind: layout for layout in prepared.parameters}
+    prepared = fc.PreparedData.from_inputs(source)
+    parameters = prepared.parameters.layouts
     assert parameters["response_precision"].shape == (1,)
     assert parameters["comparison_offset"].shape == (1,)
     assert "threshold" not in parameters
-    precision = next(block for block in prepared.blocks if block.key == "response_precision")
+    precision = next(
+        block for block in prepared.parameters.blocks if block.key == "response_precision"
+    )
     assert precision.shape == ()
     assert precision.entry_index.shape == ()
     assert parameters["response_precision"].entry_data.unit_index.item() == 0
@@ -413,8 +413,8 @@ def test_constraint_metadata_associates_ordered_rows_and_bounds_and_roundtrips(t
         ),
         model=fc.DichotomousIRT(kind="4PL"),
     )
-    prepared = fc.PreparedInputs.from_inputs((fc_source, item_source))
-    parameters = {layout.kind: layout for layout in prepared.parameters}
+    prepared = fc.PreparedData.from_inputs((fc_source, item_source))
+    parameters = prepared.parameters.layouts
     threshold = parameters["threshold"].entry_data
     assert threshold.ordered.values.tolist() == [True] * 3
     assert threshold.ordered_count.values.tolist() == [3] * 3
@@ -437,13 +437,13 @@ def test_constraint_metadata_associates_ordered_rows_and_bounds_and_roundtrips(t
 
 
 def test_graded_scale_direction_and_complete_support_are_explicit():
-    state = fc.PreparedInputs.from_inputs(graded_input("equal"))
-    unit = state.data["constant_data"].attrs["units"][0]
-    assert unit["scale"]["categories"] == ["low", "equal", "high"]
-    assert unit["scale"]["higher_prefers"] == "second"
+    state = fc.PreparedData.from_inputs(graded_input("equal"))
+    unit = state.design.units[0]
+    assert unit.scale.categories == ("low", "equal", "high")
+    assert unit.scale.higher_prefers == "second"
     assert fc.data_coverage(state, details=True).iloc[0].n_categories == 3
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(graded_input("unknown"))
+        fc.PreparedData.from_inputs(graded_input("unknown"))
 
 
 def test_reversed_graded_scale_uses_declared_order_for_density_and_scores():
@@ -454,7 +454,7 @@ def test_reversed_graded_scale_uses_declared_order_for_density_and_scores():
     from pyfcirt.analysis.information import categorical_fisher
     from tests.helpers import labelled_point
 
-    model = fc.Model(fc.PreparedInputs.from_inputs(graded_input("high")))
+    model = fc.Model(fc.PreparedData.from_inputs(graded_input("high")))
     (response,) = model_runtime(model).bindings.responses
     theta = np.array([0.7, -0.3])
     loading = np.array([0.9, 1.2])
@@ -495,7 +495,7 @@ def test_reversed_graded_scale_uses_declared_order_for_density_and_scores():
 def test_invalid_declared_item_support(categories):
     source = mixed_inputs()[1]
     with pytest.raises((ValueError, TypeError)):
-        fc.PreparedInputs.from_inputs(replace(source, categories=categories))
+        fc.PreparedData.from_inputs(replace(source, categories=categories))
 
 
 def test_supplied_final_arrays_preserve_mixed_coordinate_types():
@@ -553,8 +553,8 @@ def test_documented_fc_design_string_matches_explicit_dataframe():
         format="block_long",
     )
     assert_same_preparation(
-        fc.PreparedInputs.from_inputs(fc.FCInput(design, responses)),
-        fc.PreparedInputs.from_inputs(fc.FCInput(explicit, responses)),
+        fc.PreparedData.from_inputs(fc.FCInput(design, responses)),
+        fc.PreparedData.from_inputs(fc.FCInput(explicit, responses)),
     )
 
 
@@ -578,8 +578,8 @@ def test_fc_range_and_block_model_declarations_match_mapping_overrides():
         ),
         format="block_long",
     )
-    expected = fc.PreparedInputs.from_inputs(fc.FCInput(mapping, responses, model=fc.TwoPLRank()))
-    assert_same_preparation(fc.PreparedInputs.from_inputs(fc.FCInput(design, responses)), expected)
+    expected = fc.PreparedData.from_inputs(fc.FCInput(mapping, responses, model=fc.TwoPLRank()))
+    assert_same_preparation(fc.PreparedData.from_inputs(fc.FCInput(design, responses)), expected)
 
 
 def test_item_design_string_ranges_shared_loadings_and_sides_match_dataframe():
@@ -605,8 +605,8 @@ def test_item_design_string_ranges_shared_loadings_and_sides_match_dataframe():
     )
     options = dict(model=fc.GGUM(), categories=(0, 1, 2))
     assert_same_preparation(
-        fc.PreparedInputs.from_inputs(fc.ItemInput(design, responses, **options)),
-        fc.PreparedInputs.from_inputs(fc.ItemInput(explicit, responses, **options)),
+        fc.PreparedData.from_inputs(fc.ItemInput(design, responses, **options)),
+        fc.PreparedData.from_inputs(fc.ItemInput(explicit, responses, **options)),
     )
 
 
@@ -635,7 +635,7 @@ def test_fc_design_string_conflicts_and_malformed_declarations_are_errors(text):
         format="block_long",
     )
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(fc.FCInput(text, responses))
+        fc.PreparedData.from_inputs(fc.FCInput(text, responses))
 
 
 @pytest.mark.parametrize(
@@ -653,7 +653,7 @@ def test_item_design_string_conflicts_are_errors(text):
         pd.DataFrame({"person_id": ["p"], "item_id": ["i"], "response": [1]}), format="item_long"
     )
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(fc.ItemInput(text, responses))
+        fc.PreparedData.from_inputs(fc.ItemInput(text, responses))
 
 
 def test_csv_json_preference_orders_match_in_memory_orders(tmp_path):
@@ -682,13 +682,13 @@ def test_csv_json_preference_orders_match_in_memory_orders(tmp_path):
     encoded.to_csv(path, index=False)
     loaded = pd.read_csv(path, dtype={"person_id": str, "block_id": str})
     assert loaded.response.iloc[2] == "[1, null, null, 4]"
-    actual = fc.PreparedInputs.from_inputs(
+    actual = fc.PreparedData.from_inputs(
         replace(source, responses=fc.ResponseTable(loaded, format="block_long"))
     )
-    assert_same_preparation(actual, fc.PreparedInputs.from_inputs(source))
+    assert_same_preparation(actual, fc.PreparedData.from_inputs(source))
     loaded.loc[0, "response"] = "[1, broken]"
     with pytest.raises(ValueError, match="JSON arrays"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(source, responses=fc.ResponseTable(loaded, format="block_long"))
         )
 
@@ -715,14 +715,14 @@ def test_dataframe_fixed_loading_and_residual_declarations_are_frozen():
         pd.DataFrame({"person_id": ["p"], "block_id": ["b"], "response": [[1, 2]]}),
         format="block_long",
     )
-    state = fc.PreparedInputs.from_inputs(fc.FCInput(design, responses, model=fc.TIRT()))
-    layouts = {layout.kind: layout for layout in state.parameters}
+    state = fc.PreparedData.from_inputs(fc.FCInput(design, responses, model=fc.TIRT()))
+    layouts = state.parameters.layouts
     for key, expected in (("loading", [1.0, 1.2]), ("residual_variance", [0.5, 0.8])):
         layout = layouts[key]
         assert len(layout.free_flat) == 0
         np.testing.assert_array_equal(layout.fixed.ravel(), expected)
     with pytest.raises(ValueError, match="conflicting loading anchors"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             fc.FCInput(design, responses, model=fc.TIRT(loading_anchors={"a": 2.0}))
         )
 
@@ -739,7 +739,7 @@ def test_invalid_dataframe_fixed_parameter_domains_fail_before_graph(column, val
         format="block_long",
     )
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(fc.FCInput(design, responses, model=fc.TIRT()))
+        fc.PreparedData.from_inputs(fc.FCInput(design, responses, model=fc.TIRT()))
 
 
 def test_item_dataframe_fixed_active_loadings_are_frozen():
@@ -752,8 +752,8 @@ def test_item_dataframe_fixed_active_loadings_are_frozen():
         pd.DataFrame({"person_id": ["p"], "item_id": ["shared"], "response": [1]}),
         format="item_long",
     )
-    state = fc.PreparedInputs.from_inputs(fc.ItemInput(design, responses))
-    loading = next(layout for layout in state.parameters if layout.kind == "loading")
+    state = fc.PreparedData.from_inputs(fc.ItemInput(design, responses))
+    loading = state.parameters.layouts["loading"]
     assert len(loading.free_flat) == 0
     np.testing.assert_array_equal(loading.fixed.ravel(), [1.0, 0.7])
 
@@ -768,9 +768,9 @@ def test_two_trait_tirt_pair_error_names_documented_anchor_inputs():
         format="block_long",
     )
     with pytest.raises(ValueError, match="loading_anchors=.*fix_loading"):
-        fc.PreparedInputs.from_inputs(fc.FCInput(design, responses, model=fc.TIRT()))
+        fc.PreparedData.from_inputs(fc.FCInput(design, responses, model=fc.TIRT()))
     point = fc.TIRT(loading_anchors={"left": 1.0, "right": 1.0})
-    prepared = fc.PreparedInputs.from_inputs(fc.FCInput(design, responses, model=point))
+    prepared = fc.PreparedData.from_inputs(fc.FCInput(design, responses, model=point))
     assert fc.data_coverage(prepared).index.tolist() == ["TIRT / rank"]
 
 
@@ -786,12 +786,12 @@ def test_omitted_block_fields_inherit_wildcard_response_format(override):
     source = pair_input(model=fc.TwoPLRank(), response_format="mole")
     design = "[traits]\nA ~ a\nB ~ b\n[blocks]\n* ~ [MGPPM, pick]\npair ~ a b"
     responses = replace(source.responses, frame=source.responses.frame.assign(response=[[1, None]]))
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(source, design=design, responses=responses, blocks=override)
     )
-    unit = state.data["constant_data"].attrs["units"][0]
-    assert unit["response_format"] == "pick"
-    assert state.constant_data.unit_model.item() == "MGPPM"
+    unit = state.design.units[0]
+    assert unit.response_format == "pick"
+    assert state.design_dataset.unit_model.item() == "MGPPM"
 
 
 @pytest.mark.parametrize(
@@ -815,10 +815,10 @@ def test_explicit_none_clears_inherited_response_format_fieldwise(override):
         responses=replace(source.responses, frame=source.responses.frame.assign(block_id="pair")),
         response_format="rank",
     )
-    state = fc.PreparedInputs.from_inputs(replace(source, blocks=override))
-    unit = state.data["constant_data"].attrs["units"][0]
-    assert unit["response_format"] is None
-    assert unit["scale"]["categories"] == ["low", "equal", "high"]
+    state = fc.PreparedData.from_inputs(replace(source, blocks=override))
+    unit = state.design.units[0]
+    assert unit.response_format is None
+    assert unit.scale.categories == ("low", "equal", "high")
     assert state.batches[0].events.response_format is None
 
 
@@ -830,10 +830,10 @@ def test_external_model_inline_response_format_and_wildcard_defaults_resolve_fie
     source = pair_input(model=fc.TwoPLRank(), response_format="mole")
     design = "[traits]\nA ~ a\nB ~ b\n[blocks]\n* ~ [MGPPM, rank]\npair ~ a b [TwoPLRank, pick]"
     responses = replace(source.responses, frame=source.responses.frame.assign(response=[[1, None]]))
-    actual = fc.PreparedInputs.from_inputs(
+    actual = fc.PreparedData.from_inputs(
         replace(source, design=design, responses=responses, blocks=override)
     )
-    expected = fc.PreparedInputs.from_inputs(
+    expected = fc.PreparedData.from_inputs(
         replace(pair_input(), responses=responses, response_format="pick")
     )
     assert_same_preparation(actual, expected)
@@ -865,10 +865,10 @@ def test_literal_constructor_string_mapping_and_dataframe_have_one_resolution(mo
             "keying": [1, 1],
         }
     )
-    expected = fc.PreparedInputs.from_inputs(replace(source, responses=responses))
+    expected = fc.PreparedData.from_inputs(replace(source, responses=responses))
     for design in (text, frame):
         assert_same_preparation(
-            fc.PreparedInputs.from_inputs(replace(source, design=design, responses=responses)),
+            fc.PreparedData.from_inputs(replace(source, design=design, responses=responses)),
             expected,
         )
 
@@ -892,7 +892,7 @@ def test_literal_constructor_string_mapping_and_dataframe_have_one_resolution(mo
 def test_block_options_reject_unknown_calls_nonliteral_and_duplicate_keywords(options):
     text = f"[traits]\nA ~ a\nB ~ b\n[blocks]\npair ~ a b {options}"
     with pytest.raises((TypeError, ValueError), match="[Ll]ine|pair"):
-        fc.PreparedInputs.from_inputs(replace(pair_input(), design=text))
+        fc.PreparedData.from_inputs(replace(pair_input(), design=text))
 
 
 @pytest.mark.parametrize(
@@ -908,7 +908,7 @@ def test_block_options_reject_unknown_calls_nonliteral_and_duplicate_keywords(op
 def test_duplicate_declaration_tokens_are_not_silently_overwritten(extra):
     text = f"[traits]\nA ~ a\nB ~ b\n[blocks]\npair ~ a b\n{extra}"
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(replace(pair_input(), design=text))
+        fc.PreparedData.from_inputs(replace(pair_input(), design=text))
 
 
 @pytest.mark.parametrize(
@@ -927,7 +927,7 @@ def test_duplicate_declaration_tokens_are_not_silently_overwritten(extra):
 )
 def test_external_mapping_override_errors_name_the_block(override):
     with pytest.raises((TypeError, ValueError), match="pair|absent"):
-        fc.PreparedInputs.from_inputs(pair_input(blocks=override))
+        fc.PreparedData.from_inputs(pair_input(blocks=override))
 
 
 @pytest.mark.parametrize(
@@ -936,7 +936,7 @@ def test_external_mapping_override_errors_name_the_block(override):
 def test_item_overrides_require_keyed_model_and_category_fields(overrides):
     source = mixed_inputs()[1]
     with pytest.raises((TypeError, ValueError), match="mapping|unknown override fields"):
-        fc.PreparedInputs.from_inputs(replace(source, items=overrides))
+        fc.PreparedData.from_inputs(replace(source, items=overrides))
 
 
 def test_input_override_defaults_are_independent():
@@ -953,8 +953,8 @@ def test_absent_response_format_defaults_to_complete_binary_scale(response):
     source = pair_input(response_format=None)
     frame = source.responses.frame.assign(response=[response])
     source = replace(source, responses=replace(source.responses, frame=frame))
-    actual = fc.PreparedInputs.from_inputs(source)
-    explicit = fc.PreparedInputs.from_inputs(replace(source, scale=fc.CategoryScale((0, 1))))
+    actual = fc.PreparedData.from_inputs(source)
+    explicit = fc.PreparedData.from_inputs(replace(source, scale=fc.CategoryScale((0, 1))))
     assert_same_preparation(actual, explicit)
 
 
@@ -963,7 +963,7 @@ def test_absent_response_format_does_not_infer_a_different_scale_from_values(res
     source = pair_input(response_format=None)
     frame = source.responses.frame.assign(response=[response])
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(source, responses=replace(source.responses, frame=frame))
         )
 
@@ -971,7 +971,7 @@ def test_absent_response_format_does_not_infer_a_different_scale_from_values(res
 def test_beta_comparisons_still_require_an_explicit_scale():
     source = graded_input(0.5, beta=True)
     with pytest.raises(ValueError, match="scale"):
-        fc.PreparedInputs.from_inputs(replace(source, scale=None))
+        fc.PreparedData.from_inputs(replace(source, scale=None))
 
 
 @pytest.mark.parametrize(
@@ -984,7 +984,7 @@ def test_beta_comparisons_still_require_an_explicit_scale():
 )
 def test_replaced_colon_equals_syntax_is_rejected(text):
     with pytest.raises(ValueError, match="Line"):
-        fc.PreparedInputs.from_inputs(replace(pair_input(), design=text))
+        fc.PreparedData.from_inputs(replace(pair_input(), design=text))
 
 
 @pytest.mark.parametrize("inline", ["[MGPPM]", "[MGPPM, pick]"])
@@ -992,8 +992,8 @@ def test_inline_model_only_inherits_wildcard_response_format(inline):
     source = pair_input(model=fc.TwoPLRank(), response_format="mole")
     text = f"[traits]\nA ~ a\nB ~ b\n[blocks]\n* ~ [TwoPLRank, pick]\npair ~ a b {inline}"
     responses = replace(source.responses, frame=source.responses.frame.assign(response=[[1, None]]))
-    actual = fc.PreparedInputs.from_inputs(replace(source, design=text, responses=responses))
-    expected = fc.PreparedInputs.from_inputs(
+    actual = fc.PreparedData.from_inputs(replace(source, design=text, responses=responses))
+    expected = fc.PreparedData.from_inputs(
         replace(pair_input(), responses=responses, response_format="pick")
     )
     assert_same_preparation(actual, expected)
@@ -1005,7 +1005,7 @@ def test_item_responses_require_integer_codes_from_declared_support(response):
     frame = source.responses.frame.astype({"response": object}).copy()
     frame.loc[2, "response"] = response
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(source, responses=replace(source.responses, frame=frame))
         )
 
@@ -1013,7 +1013,7 @@ def test_item_responses_require_integer_codes_from_declared_support(response):
 def test_item_overrides_also_reject_text_category_declarations():
     source = mixed_inputs()[1]
     with pytest.raises(ValueError, match="consecutive integers in increasing order"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(
                 source,
                 items={"ordinal": {"model": fc.GPCM(), "categories": ("low", "mid", "high")}},
@@ -1036,8 +1036,8 @@ def test_item_categories_allow_consecutive_integer_support_from_any_origin(
         model=model,
         categories=categories,
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
-    assert prepared.constant_data.attrs["units"][0]["scale"]["categories"] == list(categories)
+    prepared = fc.PreparedData.from_inputs(source)
+    assert prepared.design.units[0].scale.categories == tuple(categories)
     metadata = prepared.result_metadata
     category = metadata["categories"]
     count = len(categories)
@@ -1077,13 +1077,13 @@ def test_item_observation_source_columns_exist_even_without_answered_events(resp
         model=fc.GPCM(),
         categories=(0, 1, 2),
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
+    prepared = fc.PreparedData.from_inputs(source)
     for field in ("response_statement_1", "response_statement_2"):
         variable = prepared.observed_data.variables[field]
         assert variable.dims == ("response_row",)
         assert variable.dtype.kind == "i"
         assert variable.values.tolist() == [-1]
-    assert prepared.constant_data.sizes["obs"] == (1 if response is not None else 0)
+    assert prepared.design_dataset.sizes["obs"] == (1 if response is not None else 0)
     assert prepared.output_coords["obs_block_index"].values.tolist() == (
         [-1] if response is not None else []
     )
@@ -1105,7 +1105,7 @@ def test_saved_category_codes_distinguish_integer_and_text_and_keep_unobserved(t
         ),
         scale=fc.CategoryScale((1, "1", "unobserved"), higher_prefers="second"),
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
+    prepared = fc.PreparedData.from_inputs(source)
     metadata = prepared.result_metadata
     category = metadata["categories"]
     assert category.value_is_integer.values.tolist() == [True, False, False]
@@ -1138,7 +1138,7 @@ def test_saved_pick_and_mole_supports_keep_unknown_positions(tmp_path):
     import numpy as np
 
     pytest.importorskip("h5netcdf")
-    prepared = fc.PreparedInputs.from_inputs(mixed_inputs()[0])
+    prepared = fc.PreparedData.from_inputs(mixed_inputs()[0])
     metadata = prepared.result_metadata
     pick, mole = metadata["response_support/b1"], metadata["response_support/b2"]
     np.testing.assert_array_equal(pick.pattern, [[1, -1, -1], [2, -1, -1], [3, -1, -1]])
@@ -1185,7 +1185,7 @@ def test_saved_partial_comparison_support_keeps_signature_pair_order(tmp_path):
             }
         ),
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
+    prepared = fc.PreparedData.from_inputs(source)
     metadata = prepared.result_metadata
     support = metadata["response_support/b0"]
     assert support.attrs["pattern_kind"] == "comparison_signature"
@@ -1233,7 +1233,7 @@ def test_inline_model_conflicts_compare_complete_declarations_in_both_row_orders
     )
     for design in (frame, frame.iloc[::-1]):
         with pytest.raises(ValueError, match="conflicting model declarations"):
-            fc.PreparedInputs.from_inputs(replace(source, design=design))
+            fc.PreparedData.from_inputs(replace(source, design=design))
 
 
 def test_equivalent_native_inline_priors_are_compared_by_law_not_rv_identity():
@@ -1253,8 +1253,8 @@ def test_equivalent_native_inline_priors_are_compared_by_law_not_rv_identity():
             ],
         }
     )
-    first = fc.PreparedInputs.from_inputs(replace(pair_input(), design=frame))
-    second = fc.PreparedInputs.from_inputs(replace(pair_input(), design=frame.iloc[::-1]))
+    first = fc.PreparedData.from_inputs(replace(pair_input(), design=frame))
+    second = fc.PreparedData.from_inputs(replace(pair_input(), design=frame.iloc[::-1]))
     assert_same_preparation(first, second)
 
 
@@ -1263,9 +1263,9 @@ def test_old_task_keywords_are_rejected_without_a_compatibility_path():
         fc.FCInput("", None, default_task="pick")
     source = pair_input()
     with pytest.raises(ValueError, match="unknown override fields.*task"):
-        fc.PreparedInputs.from_inputs(replace(source, blocks={"pair": {"task": "pick"}}))
+        fc.PreparedData.from_inputs(replace(source, blocks={"pair": {"task": "pick"}}))
     with pytest.raises(ValueError, match="legacy design columns.*task"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(
                 source,
                 design=pd.DataFrame(

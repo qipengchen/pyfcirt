@@ -73,7 +73,7 @@ def test_current_model_supplied_draws_and_person_selection_are_recomputed(
     tmp_path, inference_method
 ):
     model = mixed_model()
-    constant = model.prepared.data["constant_data"].to_dataset()
+    constant = model.prepared.design_dataset
     values = np.array(
         [[[[0.1, 0.3], [1.0, -0.2]], [[0.5, 0.7], [1.8, -0.8]], [[0.9, 0.2], [2.2, -0.4]]]]
     )
@@ -128,7 +128,7 @@ def _fixed_information_reliability_case(*, missing=False, regression=False, one_
             format="item_long",
         ),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(data))
+    model = fc.Model(fc.PreparedData.from_inputs(data))
     if regression:
         model.add_regressions(
             {
@@ -220,7 +220,7 @@ def test_rank_information_reliability_batches_observations_and_population(monkey
         model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}),
         response_format="rank",
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     prior = fc.prior_predictive(model, draws=1, random_seed=16, store=False)
     point = prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
     point = point.assign(
@@ -401,7 +401,7 @@ def test_information_reliability_declines_person_effects_and_composite_rank_laws
             ),
             model=fc.TIRT(),
         )
-        model = fc.Model(fc.PreparedInputs.from_inputs(source))
+        model = fc.Model(fc.PreparedData.from_inputs(source))
     prior = fc.prior_predictive(model, draws=1, random_seed=9, store=False)
     supplied_posterior(
         model, prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True), inference_method="mcmc"

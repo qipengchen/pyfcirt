@@ -33,10 +33,10 @@ def test_mixed_asset_is_one_graded_comparison_input_and_requires_compatible_mode
     assert example.data.responses.frame.response.tolist() == [1] * 15
     assert example.data.design.location_side.tolist() == [-1, 1, -1] * 5
     assert {b["response_format"] for b in example.data.blocks.values()} == {None}
-    state = fc.PreparedInputs.from_inputs(example.data)
-    assert state.data["constant_data"].sizes["block"] == 5
+    state = fc.PreparedData.from_inputs(example.data)
+    assert state.design_dataset.sizes["block"] == 5
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(fc.load_example("mixed", model="MGPPM").data)
+        fc.PreparedData.from_inputs(fc.load_example("mixed", model="MGPPM").data)
 
 
 @pytest.mark.parametrize(
@@ -199,7 +199,7 @@ def test_item_and_continuous_resources_keep_declared_scales(name, model):
             example.data.items[example.data.design.item_id.iloc[0]]["categories"]
             == example.data.categories
         )
-        fc.PreparedInputs.from_inputs(example.data)
+        fc.PreparedData.from_inputs(example.data)
     else:
         assert all(
             isinstance(block["scale"], fc.UnitIntervalScale)
@@ -261,7 +261,7 @@ def test_companion_tables_and_metadata_are_independent_and_loading_does_not_fit(
     def forbidden(*args, **kwargs):
         pytest.fail("Loading an example must not prepare or fit a model")
 
-    monkeypatch.setattr(fc.PreparedInputs, "from_inputs", forbidden)
+    monkeypatch.setattr(fc.PreparedData, "from_inputs", forbidden)
     monkeypatch.setattr(fc.Model, "fit", forbidden)
     first = fc.load_example("custom_tirt", model="TIRT", n_persons=2)
     second = fc.load_example("custom_tirt", model="TIRT", n_persons=2)
@@ -341,7 +341,7 @@ def test_teaching_covariates_have_reproducible_provenance_and_current_declaratio
     statements = example.data.statement_features.assign(
         log_likert_loading=lambda frame: np.log(frame.likert_loading)
     )
-    prepared = fc.PreparedInputs.from_inputs(example.data, theta_parameterization="noncentered")
+    prepared = fc.PreparedData.from_inputs(example.data, theta_parameterization="noncentered")
     baseline = fc.Model(prepared)
     explanatory = fc.Model(prepared)
     explanatory.add_regressions(
@@ -351,7 +351,7 @@ def test_teaching_covariates_have_reproducible_provenance_and_current_declaratio
     )
     assert "theta ~ practice_hours + course_format" in explanatory.summary(details=True)
     assert "Regression: loading ~ log_likert_loading" in explanatory.summary(details=True)
-    assert explanatory.prepared.regressions[0].design.term.values.tolist() == [
+    assert explanatory.prepared.parameters.regressions[0].design.term.values.tolist() == [
         "practice_hours",
         "course_format[online]",
     ]

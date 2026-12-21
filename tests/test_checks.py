@@ -116,7 +116,7 @@ def test_selected_checks_reuse_saved_probabilities_and_store_frozen_subsets(
         assert result[axis].values.tolist() == labels
     assert model._built is None
     discrepancy = model.idata["discrepancy"]
-    design = model.prepared.constant_data
+    design = model.prepared.design_dataset
     positions = np.isin(design.obs_unit.values, result.attrs["selected_units"])
     assert discrepancy.obs.values.tolist() == design.obs.values[positions].tolist()
     assert discrepancy.sizes["obs"] == int(result.n_obs.sum())
@@ -436,19 +436,27 @@ def test_missing_or_underflowed_saved_probabilities_reuse_native_log_outputs(sup
 
 
 def test_tirt_pair_grouping_uses_statement_coordinates():
+    import pandas as pd
+
     from pyfcirt.analysis.checks import _grouping
 
-    constant = xr.Dataset(
-        {
-            "obs_pair": ("obs", [0, 1, 0]),
-            "pair_unit": ("pair", [7, 8]),
-            "statement_label": ("statement", ["a", "b", "c"]),
-            "pair_statement_1": ("pair", [0, 1]),
-            "pair_statement_2": ("pair", [1, 2]),
-        },
-        coords={"pair": ["ab", "bc"]},
+    prepared = fc.PreparedData.from_inputs(
+        fc.FCInput(
+            {
+                "traits": {"A": ["a", "c"], "B": ["b"]},
+                "blocks": {"ab": ["a", "b"], "bc": ["b", "c"]},
+            },
+            fc.ResponseTable(
+                pd.DataFrame(
+                    {"person_id": [1, 2, 1], "block_id": ["ab", "ab", "bc"], "response": [1, 0, 1]}
+                ),
+                format="block_long",
+            ),
+            model=fc.TIRT(loading_anchors={"a": 1, "b": 1}),
+            response_format=None,
+        )
     )
-    groups, count, axis, coords = _grouping(constant, "pair", np.arange(3))
+    groups, count, axis, coords = _grouping(prepared, "pair", [0, 2, 1])
     assert count == 2 and axis == "pair" and groups.tolist() == [0, 1, 0]
     assert coords["statement_1"][1].tolist() == ["a", "b"]
     assert coords["statement_2"][1].tolist() == ["b", "c"]
@@ -467,7 +475,7 @@ def test_beta_response_prediction_residual_and_information_share_native_shape_la
         [("graded", 1, "a", "A", 1, 1), ("graded", 2, "b", "B", -1, 1)],
         columns=["block_id", "position", "statement_id", "trait", "location_side", "keying"],
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(replace(source, design=design)))
+    model = fc.Model(fc.PreparedData.from_inputs(replace(source, design=design)))
     prior = fc.prior_predictive(model, draws=1, random_seed=3, store=False)
     point = prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
     supplied_posterior(model, point, inference_method="mcmc")
@@ -533,7 +541,7 @@ def test_response_checks_reject_generation_schedules_and_empty_actual_forms(monk
         )
         for index, source in enumerate(sources)
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(schedules, purpose="generate"))
+    model = fc.Model(fc.PreparedData.from_inputs(schedules, purpose="generate"))
     with pytest.raises(ValueError, match="actual observed responses"):
         fc.chi_ppp(model, progressbar=False)
     with pytest.raises(ValueError, match="generation schedule"):
@@ -559,7 +567,7 @@ def test_response_checks_reject_generation_schedules_and_empty_actual_forms(monk
         )
         for source in sources
     )
-    empty = fc.Model(fc.PreparedInputs.from_inputs(missing))
+    empty = fc.Model(fc.PreparedData.from_inputs(missing))
     with pytest.raises(ValueError, match="actual observed events"):
         fc.chi_ppp(empty, progressbar=False)
     assert not empty.prepared.batches

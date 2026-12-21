@@ -1,13 +1,12 @@
-# PreparedInputs.from_inputs
+# PreparedData.from_inputs
 
 ```{eval-rst}
-.. automethod:: pyfcirt.PreparedInputs.from_inputs
+.. automethod:: pyfcirt.PreparedData.from_inputs
 ```
 
 Validate and encode design declarations before building a probability graph.
 
 ## Parameters
-
 
 `data` : FCInput, ItemInput or tuple of both
 : One declaration per channel. A two-element tuple combines forced-choice and item responses.
@@ -51,12 +50,11 @@ Validate and encode design declarations before building a probability graph.
 `fixed_parameters` : xarray.Dataset or None
 : Fixed final values with the prepared coordinates and no `chain` or `draw` axis.
 
-
 ## Returns
 
-PreparedInputs
-: Validated design and response arrays, coordinates, identifying constraints
-  and optional fitted predictor encoders. Pass the result to `fc.Model(prepared)`.
+PreparedData
+: A frozen design, cohort, parameter plan and observations, with optional
+  fixed calibration values. Pass the result to `fc.Model(prepared)`.
 
 ## Notes
 
@@ -67,8 +65,8 @@ regressions. Person data can also be used for grouping without a regression.
 
 ### Prepare joint responses
 
-
-The bundled example supplies both channels for the same people. The dimensions below count people and distinct units.
+The bundled example supplies both channels for the same people. The dimensions
+below count people and distinct units.
 
 ```python
 import pyfcirt as fc
@@ -78,8 +76,8 @@ example = fc.load_example(
     model={"fc": "MGPPM", "items": "GPCM"},
     n_persons=5,
 )
-prepared = fc.PreparedInputs.from_inputs(example.data)
-print({axis: prepared.constant_data.sizes[axis] for axis in ("person", "block", "item")})
+prepared = fc.PreparedData.from_inputs(example.data)
+print({axis: len(prepared.coords[axis]) for axis in ("person", "block", "item")})
 ```
 
 ```text
@@ -88,4 +86,4 @@ print({axis: prepared.constant_data.sizes[axis] for axis in ("person", "block", 
 
 ## See also
 
-[Model.prepare()](pyfcirt.Model.md#prepare-data) and [PreparedInputs](pyfcirt.PreparedInputs.md).
+[Model.prepare()](pyfcirt.Model.md#prepare-data) and [PreparedData](pyfcirt.PreparedData.md).

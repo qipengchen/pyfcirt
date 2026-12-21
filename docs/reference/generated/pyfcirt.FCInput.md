@@ -50,7 +50,7 @@ Declare a forced-choice design and its recorded answers.
 ## Returns
 
 FCInput
-: A declaration ready for `Model.prepare()` or `PreparedInputs.from_inputs()`.
+: A declaration ready for `Model.prepare()` or `PreparedData.from_inputs()`.
 
 ## Notes
 
@@ -127,4 +127,4 @@ TwoPLRank / rank              1     3          2           2          0
 ## See also
 
 [ItemInput](pyfcirt.ItemInput.md) for binary and ordinal items;
-[prepared inputs](pyfcirt.PreparedInputs.from_inputs.md) to combine channels.
+[prepared inputs](pyfcirt.PreparedData.from_inputs.md) to combine channels.

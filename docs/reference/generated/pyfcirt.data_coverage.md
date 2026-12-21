@@ -9,7 +9,7 @@ Count administrations, recorded answers and likelihood events before fitting.
 ## Parameters
 
 
-`data` : Model or PreparedInputs
+`data` : Model or PreparedData
 : Prepared design and responses. A posterior is optional.
 
 `by` : {"model", "block", "item"}

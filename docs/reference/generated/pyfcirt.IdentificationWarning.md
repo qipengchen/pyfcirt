@@ -29,7 +29,7 @@ declaration = fc.DichotomousIRT(priors={"loading_magnitude": pm.Normal.dist()})
 example = fc.load_example("simulated_mirt", model=declaration, n_persons=3)
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always", fc.IdentificationWarning)
-    prepared = fc.PreparedInputs.from_inputs(example.data)
+    prepared = fc.PreparedData.from_inputs(example.data)
 
 print(
     next(

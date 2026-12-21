@@ -45,11 +45,11 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
         model=spec,
         categories=(0, 1) if law.endswith("PL") else (0, 1, 2),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
-    constant = model.prepared.constant_data
+    model = fc.Model(fc.PreparedData.from_inputs(source))
+    constant = model.prepared.design_dataset
     before = constant.copy(deep=True)
     values = {"theta": np.array([[0.1, -0.3, 0.2, 0.7], [0.5, 0.2, -0.1, -0.2]])}
-    for layout in model.prepared.parameters:
+    for layout in model.prepared.parameters.layouts.values():
         default = 1.2 if layout.kind == "loading" else 0.2
         if layout.kind == "upper_asymptote":
             default = 0.9
@@ -62,7 +62,7 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
             )
         values[layout.kind] = value
     point = labelled_point(model, values)
-    xr.testing.assert_identical(model.prepared.data["constant_data"].to_dataset(), before)
+    xr.testing.assert_identical(model.prepared.design_dataset, before)
 
     def evaluate(theta, *, indices, kernel, parameters):
         return kernel(theta[..., indices], *parameters)
@@ -78,9 +78,9 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
         assert batch.trait.shape[-1] == len(active)
         assert_allclose(response.batch.trait, np.broadcast_to(active, response.batch.trait.shape))
         aligned = model_runtime(model).bindings.evaluate_at(response.parameters, point)
-        component = model.prepared.measurement_specs[unit].distribution
+        component = model.prepared.parameters.measurements[unit].specification.distribution
         full = {}
-        uses = model.prepared.parameter_uses
+        uses = model.prepared.parameters.uses
         uses = uses.isel(parameter_use=np.flatnonzero(uses.unit_index.values == unit))
         for slot in batch.slots:
             selected = uses.key.values == slot.key
@@ -199,17 +199,17 @@ def test_ordinary_parameter_extension_reuses_preparation_graph_summary_and_scori
 
     monkeypatch.setattr(MGPPMDistribution, "bind", classmethod(bind))
     source = pair_input()
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
-    layout = next(p for p in model.prepared.parameters if p.kind == "statement_shift")
+    model = fc.Model(fc.PreparedData.from_inputs(source))
+    layout = model.prepared.parameters.layouts["statement_shift"]
     assert layout.dims == ("statement_shift_id",) and layout.shape == (2,)
     np.testing.assert_array_equal(layout.free_flat, [0, 1])
     assert np.isnan(layout.fixed).all()
     model.add_regressions(
         "fc.statement_shift ~ 1", statement_data=pd.DataFrame({"statement_id": ["a", "b"]})
     )
-    assert model.prepared.regressions[0].targets[0].kind == layout.kind
+    assert model.prepared.parameters.regressions[0].targets[0].kind == layout.kind
     model.set_priors({"fc.statement_shift": pm.Normal.dist(sigma=0.4)})
-    assert not model.prepared.regressions
+    assert not model.prepared.parameters.regressions
     point = labelled_point(
         model,
         {
@@ -280,10 +280,10 @@ def test_heterogeneous_gaussian_rank_shares_theta_and_has_distinct_evaluation_ev
             "gaussian_rank": {"model": fc.TIRTRank(loading_anchors={"rank_a": 1.0})},
         },
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs((forced_choice, items)))
+    model = fc.Model(fc.PreparedData.from_inputs((forced_choice, items)))
     calibration = model.build()
     bindings = model_runtime(model).bindings
-    assert {type(spec).__name__ for spec in bindings.prepared.measurement_specs} >= {
+    assert {type(m.specification).__name__ for m in bindings.prepared.parameters.measurements} >= {
         "MGPPM",
         "TIRTRank",
         "DichotomousIRT",
@@ -361,7 +361,7 @@ def test_gaussian_rank_build_and_fit_keep_marginal_integration_out_of_calibratio
         guard.setattr(rank.TIRTRankDistribution, "_log_probs", forbidden)
         guard.setattr(pm, "sample", sample)
         source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
-        model = fc.Model(fc.PreparedInputs.from_inputs(source))
+        model = fc.Model(fc.PreparedData.from_inputs(source))
         calibration = model.build()
         nodes = dict(calibration.named_vars)
         observed_rvs = tuple(calibration.observed_RVs)

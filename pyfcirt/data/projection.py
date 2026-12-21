@@ -11,7 +11,6 @@ import numpy as np
 import xarray as xr
 
 from pyfcirt.data.design import MeasurementDesign, freeze_arrays, readonly
-from pyfcirt.data.encoding import ObservationPlan
 from pyfcirt.data.parameters import PARAMETER_INDEX_FIELDS
 
 
@@ -126,7 +125,7 @@ def graph_coords(prepared) -> Mapping[str, np.ndarray]:
     return {name: readonly(values) for name, values in axes.items()}
 
 
-def observed_data(observations: ObservationPlan) -> xr.Dataset:
+def observed_data(observations) -> xr.Dataset:
     """Label administration, source rows and native response values."""
     admin, rows = observations.administration, observations.responses
     parents = rows.administration_index
@@ -485,6 +484,31 @@ def design_dataset(prepared) -> xr.Dataset:
     return design
 
 
+def response_support(observations) -> tuple[xr.Dataset, ...]:
+    """Project the invariant support once per encoded batch."""
+    datasets = []
+    for batch in observations.batches:
+        events, dimension = batch.events, batch.category_dim
+        pairs = batch.projected_pairs
+        if events.orders is None:
+            support = _scalar_categories(events.labels, dimension)
+        else:
+            component = f"{batch.name}_pair" if pairs is not None else f"{batch.name}_component"
+            pattern = [[-1 if value is None else value for value in row] for row in events.labels]
+            support = xr.Dataset(
+                {"pattern": ((dimension, component), np.asarray(pattern, dtype=np.int64))},
+                coords={dimension: np.arange(len(events.labels), dtype=np.int64)},
+            )
+            if pairs is not None:
+                support["pairs"] = (component, f"{batch.name}_pair_member"), pairs
+            support.attrs["pattern_kind"] = (
+                "ranking_positions" if pairs is None else "comparison_signature"
+            )
+        freeze_arrays(support)
+        datasets.append(support)
+    return tuple(datasets)
+
+
 def result_metadata(prepared) -> dict[str, xr.Dataset]:
     """Publish the current parameter groups alongside the frozen response design."""
     result = {
@@ -501,35 +525,21 @@ def result_metadata(prepared) -> dict[str, xr.Dataset]:
         "categories": prepared._categories.copy(deep=False),
         **result,
     }
-    for batch_index, batch in enumerate(prepared.batches):
-        events, dimension = batch.events, batch.category_dim
-        pairs = batch.projected_pairs
-        if events.orders is None:
-            support = _scalar_categories(events.labels, dimension)
-        else:
-            component = f"{batch.name}_pair" if pairs is not None else f"{batch.name}_component"
-            pattern = [[-1 if value is None else value for value in row] for row in events.labels]
-            support = xr.Dataset(
-                {"pattern": ((dimension, component), np.asarray(pattern, dtype=np.int64))},
-                coords={dimension: prepared.coords[dimension]},
-            )
-            if pairs is not None:
-                support["pairs"] = (component, f"{batch.name}_pair_member"), pairs
-            support.attrs["pattern_kind"] = (
-                "ranking_positions" if pairs is None else "comparison_signature"
-            )
+    observations = prepared.observations
+    for batch_index, (batch, template) in enumerate(
+        zip(observations.batches, observations.response_support, strict=True)
+    ):
         unit = prepared.design.units[batch.unit_index]
-        support.attrs.update(
+        result[f"response_support/{batch.name}"] = template.assign_attrs(
             batch_index=batch_index,
             model=type(unit.model).__name__,
-            response_format=events.response_format or "",
+            response_format=batch.events.response_format or "",
             response_kind=unit.scale.kind,
             likelihood_kind=batch.likelihood_kind,
             response_name=batch.response_name,
             obs_dim=batch.obs_dim,
-            category_dim=dimension,
+            category_dim=batch.category_dim,
         )
-        result[f"response_support/{batch.name}"] = support
     for dataset in result.values():
         freeze_arrays(dataset)
     return result

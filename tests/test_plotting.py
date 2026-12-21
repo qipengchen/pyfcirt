@@ -357,7 +357,7 @@ def test_response_plot_preserves_distinct_typed_categories(statistic):
         response_format=None,
         scale=fc.CategoryScale((1, "1", "'1'")),
     )
-    long = fc.response_data(fc.PreparedInputs.from_inputs(source))
+    long = fc.response_data(fc.PreparedData.from_inputs(source))
     before = long.copy(deep=True)
     grid = fc.plot_response_distribution(long, statistic=statistic)
     assert isinstance(grid, sns.FacetGrid)

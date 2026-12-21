@@ -19,8 +19,9 @@ import pyfcirt as fc
 from pyfcirt.covariates.design import apply_design, fit_design
 from pyfcirt.covariates.model import RegressionBinding, build_regressions
 from pyfcirt.covariates.specification import DifDeclaration, DifPairwiseSettings
-from pyfcirt.data.coordinates import ParameterBlock
-from pyfcirt.data.regressions import _coefficient_law, prepare_regressions
+from pyfcirt.data.parameters import ParameterBlock
+from pyfcirt.data.prepare import prepare_regressions
+from pyfcirt.data.regressions import _coefficient_law
 from pyfcirt.model import model_runtime
 from pyfcirt.models.graph import ParameterFactory
 from pyfcirt.models.priors import same_prior
@@ -48,7 +49,7 @@ def test_model_declarations_keep_unavailable_regression_targets_rejected(model, 
         model=model,
         categories=(0, 1) if isinstance(model, fc.DichotomousIRT) else (0, 1, 2),
     )
-    analysis = fc.Model(fc.PreparedInputs.from_inputs(source))
+    analysis = fc.Model(fc.PreparedData.from_inputs(source))
     prepared = analysis.prepared
     with pytest.raises(ValueError):
         analysis.add_regressions(
@@ -61,9 +62,9 @@ def test_scaled_statement_effect_keeps_its_original_regression_exclusion():
     from tests.helpers import mixed_inputs
 
     source = replace(mixed_inputs()[0], model=fc.TIRT())
-    analysis = fc.Model(fc.PreparedInputs.from_inputs(source))
+    analysis = fc.Model(fc.PreparedData.from_inputs(source))
     prepared = analysis.prepared
-    features = pd.DataFrame({"statement_id": prepared.constant_data.statement_label.values})
+    features = pd.DataFrame({"statement_id": prepared.design.statement_labels})
     with pytest.raises(ValueError, match="Unsupported parameter target"):
         analysis.add_regressions("fc.statement_effect ~ 1", statement_data=features)
     assert analysis.prepared is prepared and analysis._built is None
@@ -428,9 +429,9 @@ def test_item_trait_pools_exclude_fixed_and_inactive_slots(formulae):
     )
     spec = fc.Regression("1", pd.DataFrame({"item": ["third", "7", "pair"]}), id="item")
     prepared = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("items", "loading_magnitude"): spec}
+        fc.PreparedData.from_inputs(source), {("items", "loading_magnitude"): spec}
     )
-    plan = prepared.regressions[0]
+    plan = prepared.parameters.regressions[0]
     target = plan.targets[0]
     assert plan.design.key_0.values.tolist() == ["pair", "7", "third"]
     assert_array_equal(target.local_position, [1, 2, 5])
@@ -439,9 +440,9 @@ def test_item_trait_pools_exclude_fixed_and_inactive_slots(formulae):
     assert plan.coefficient_positions.shape == (2, 1)
     assert target.noncentered is True
     assert not target.pool_index.flags.writeable
-    (layout,) = prepared.blocks_by_kind["loading"]
+    (layout,) = prepared.parameters.blocks_by_kind["loading"]
     assert_array_equal(np.flatnonzero(layout.entry_index.ravel() < 0), [3, 4])
-    canonical = next(value for value in prepared.parameters if value.kind == "loading")
+    canonical = prepared.parameters.layouts["loading"]
     assert canonical.shape == (4,)
     assert_array_equal(canonical.fixed_flat, [0])
     assert_array_equal(canonical.fixed_value, [1])
@@ -484,7 +485,7 @@ def test_loading_slope_defaults_follow_target_role_and_explicit_priors_take_prec
             model=fc.DichotomousIRT(priors={"loading_magnitude": base}),
         )
     with pytest.warns(fc.IdentificationWarning) if family == "Normal" else nullcontext():
-        state = fc.PreparedInputs.from_inputs(source)
+        state = fc.PreparedData.from_inputs(source)
     features = pd.DataFrame(
         {"id": labels, "x": np.arange(len(labels)), "z": np.arange(len(labels)) ** 2}
     )
@@ -500,7 +501,7 @@ def test_loading_slope_defaults_follow_target_role_and_explicit_priors_take_prec
     ):
         plan = prepare_regressions(
             state, {(channel, "loading_magnitude"): replace(spec, priors=overrides)}
-        ).regressions[0]
+        ).parameters.regressions[0]
         expected = {
             "Intercept": overrides.get("Intercept", pm.Normal.dist(mu=0.0, sigma=0.5)),
             "x": overrides.get(
@@ -526,10 +527,8 @@ def test_loading_slope_defaults_follow_target_role_and_explicit_priors_take_prec
 
 
 def _regression_pool_uses(state, plan):
-    coefficient = next(
-        layout for layout in state.parameters if layout.kind == "regression_coefficient"
-    )
-    uses = state.parameter_uses
+    coefficient = state.parameters.layouts["regression_coefficient"]
+    uses = state.parameters.uses
     mask = (uses.kind.values == coefficient.kind) & np.isin(
         uses.entry_index, plan.coefficient_entries
     )
@@ -552,9 +551,9 @@ def test_shared_statement_training_sd_uses_distinct_free_entities(formulae):
     features = pd.DataFrame({"id": list("abc"), "x": [10.0, 30.0, 50.0]})
     spec = fc.Regression("x", features, id="id")
     state = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("fc", "loading_magnitude"): spec}
+        fc.PreparedData.from_inputs(source), {("fc", "loading_magnitude"): spec}
     )
-    plan = state.regressions[0]
+    plan = state.parameters.regressions[0]
     assert plan.design.sizes["row"] == 3
     assert_allclose(plan.design.attrs["prior_scale_divisors"]["x"], np.std([10, 30, 50], ddof=0))
     target = plan.targets[0]
@@ -567,12 +566,12 @@ def test_shared_statement_training_sd_uses_distinct_free_entities(formulae):
 def test_mixed_location_sides_resolve_noncentering_per_role(formulae, noncentered):
     source, features = location_input()
     spec = fc.Regression("x", features, id="item_id", deviation_noncentered=noncentered)
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     if noncentered is True:
         with pytest.raises(NotImplementedError, match="centered"):
             prepare_regressions(state, {("items", "location"): spec})
         return
-    plan = prepare_regressions(state, {("items", "location"): spec}).regressions[0]
+    plan = prepare_regressions(state, {("items", "location"): spec}).parameters.regressions[0]
     assert {target.prior_role for target in plan.targets} == {
         "location_positive",
         "location_negative",
@@ -612,13 +611,13 @@ def test_residual_priors_and_fixed_values_apply_to_all_pools(formulae, residual_
         "1", pd.DataFrame({"id": list("abc")}), id="id", parameter_residual_sd=residual_sd
     )
     with pytest.warns(fc.IdentificationWarning) if key == "loading_magnitude" else nullcontext():
-        state = fc.PreparedInputs.from_inputs(source)
+        state = fc.PreparedData.from_inputs(source)
     prepared = prepare_regressions(state, {("items", key): spec})
-    plan = prepared.regressions[0]
+    plan = prepared.parameters.regressions[0]
     residual = plan.residual_sd_block
     assert residual is plan.blocks[1]
     assert residual.shape == (2,)
-    canonical = prepared.parameter_layouts["regression_sd"]
+    canonical = prepared.parameters.layouts["regression_sd"]
     assert_array_equal(canonical.entry_data.domain, ["positive", "positive"])
     if isinstance(residual_sd, float):
         assert residual.free_flat.size == 0
@@ -728,14 +727,14 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
         add_effect(effect)
         add_baseline()
     prepared = model.prepared
-    effect_plan = next(plan for plan in prepared.regressions if plan.person_effects)
+    effect_plan = next(plan for plan in prepared.parameters.regressions if plan.person_effects)
     native = model.build()
     model_graph = model_runtime(model).bindings
     for binding in model_graph.responses:
         batch = binding.batch
         thresholds = next(slot for slot in batch.slots if slot.key == "thresholds")
         (offset,) = thresholds.effects
-        ((_, lookup, _),) = prepared.person_effect_pools[thresholds.kind]
+        ((_, lookup, _),) = prepared.parameters.person_effect_pools[thresholds.kind]
         assert not any(
             array.flags.writeable for array in (lookup, offset.person, offset.pool, offset.position)
         )
@@ -744,7 +743,7 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
         baseline = model_graph.parameters[thresholds.kind]
         beta = model_graph.parameters["regression_coefficient"]
         baseline_values = np.arange(
-            prepared.parameter_layouts[thresholds.kind].fixed.size, dtype=baseline.dtype
+            prepared.parameters.layouts[thresholds.kind].fixed.size, dtype=baseline.dtype
         )
         for coefficient in (0, 2):
             fixed = {
@@ -766,7 +765,7 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
         add_effect(replace(effect, formula="1 + site"))
     assert model.prepared is prepared and model.build() is native
     add_effect(replace(effect, parameter_residual_sd=0.25))
-    assert len(model.prepared.regressions) == 2
+    assert len(model.prepared.parameters.regressions) == 2
 
     from pyfcirt.data.generation import prepare_generation
     from pyfcirt.data.prepare import prepare_scoring
@@ -788,11 +787,11 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
         == model.prepared.calibration_identity
     )
     assert_array_equal(
-        generated.person_effect_regressions[0].design.X,
-        scored.person_effect_regressions[0].design.X,
+        generated.parameters.person_effect_regressions[0].design.X,
+        scored.parameters.person_effect_regressions[0].design.X,
     )
-    assert_array_equal(scored.person_effect_regressions[0].design.X[:, 0], [1, 0])
-    assert {kind for kind in scored.point_layouts if kind.startswith("regression_")} == {
+    assert_array_equal(scored.parameters.person_effect_regressions[0].design.X[:, 0], [1, 0])
+    assert {kind for kind in scored.parameters.point_layouts if kind.startswith("regression_")} == {
         "regression_coefficient",
         "regression_sd",
     }
@@ -830,10 +829,10 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         person_effects=True,
         dif_options={(target, "site"): options},
     )
-    (plan,) = model.prepared.person_effect_regressions
+    (plan,) = model.prepared.parameters.person_effect_regressions
     (block,) = plan.blocks
     assert plan.residual_sd_block is None
-    assert block.prior_shapes["prior_0"] == [4, 2]
+    assert block.prior_shapes["prior_0"] == (4, 2)
     basis = helmert(3).T
     offsets = basis - basis[0]
     assert_allclose(plan.design.X.values, offsets[[1, 2, 0]])
@@ -843,21 +842,20 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     new_people = pd.DataFrame({"person_id": ["pX", "pY"], "site": ["east", "west"]})
     schedule = fc.generation_schedule(model, ["pY", "pX"], person_data=new_people)
     replay = prepare_generation(model.prepared, schedule)
-    assert_allclose(replay.person_effect_regressions[0].design.X.values, offsets[[2, 0]])
+    assert_allclose(replay.parameters.person_effect_regressions[0].design.X.values, offsets[[2, 0]])
     assert replay.calibration_identity == model.prepared.calibration_identity
 
     # A schedule produced when the offsets were centered on the group mean is incompatible.
-    tree = model.prepared.data.copy(deep=False)
-    path = f"covariates/{plan.name}"
     old_design = plan.design.assign(X=(("row", "term"), basis[[1, 2, 0]])).assign_attrs(
         group_basis=basis.tolist()
     )
-    tree[path] = old_design
-    runtime = model.prepared._parameter_source
-    old_compiled = replace(runtime.compiled, regressions=(replace(plan, design=old_design),))
-    tree.encoding["_pyfcirt_parameter_source"] = replace(runtime, compiled=old_compiled)
-    old = fc.PreparedInputs(tree)
-    old_schedule = fc.generation_schedule(fc.Model(old), ["pY", "pX"], person_data=new_people)
+    old_plan = replace(model.prepared.parameters, regressions=(replace(plan, design=old_design),))
+    old = replace(model.prepared, parameters=old_plan)
+    old_schedule = schedule.assign_attrs(calibration_identity=old.calibration_identity)
+    old_schedule[f"{plan.name}_person_predictors"] = (
+        ("person", f"{plan.name}_term"),
+        basis[[2, 0]],
+    )
     with pytest.raises(ValueError, match="different frozen design"):
         prepare_generation(model.prepared, old_schedule)
 
@@ -871,7 +869,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
         dif_options={(target, "site"): options},
     )
     assert_array_equal(
-        incompatible.prepared.person_effect_regressions[0].design.term,
+        incompatible.prepared.parameters.person_effect_regressions[0].design.term,
         plan.design.term,
     )
     with pytest.raises(ValueError, match="different frozen design"):
@@ -880,9 +878,9 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     # A more specific replacement keeps complete events in the original pools.
     tirt = ("fc", "TIRT", "thresholds")
     model._update_parameters(prepare_regressions, [(tirt, term)], person_effects=True)
-    retained, replaced = model.prepared.person_effect_regressions
+    retained, replaced = model.prepared.parameters.person_effect_regressions
     (retained_block,) = retained.blocks
-    assert retained_block.prior_shapes["prior_0"] == [3, 2]
+    assert retained_block.prior_shapes["prior_0"] == (3, 2)
     assert replaced.design.term.values.tolist() == ["site[north]", "site[west]"]
     assert_allclose(retained.design.X, plan.design.X)
 
@@ -906,10 +904,10 @@ def test_dif_summary_uses_common_baseline_and_held_predictor_on_parameter_scale(
         for name in ("site", "x")
     ]
     model._update_parameters(prepare_regressions, terms, person_effects=True)
-    assert "regression_sd" not in model.prepared.parameter_layouts
+    assert "regression_sd" not in model.prepared.parameters.layouts
     original = fc.prior_predictive(model, draws=1, random_seed=49, store=False)
     point = original.prior.dataset.isel(chain=0, draw=0, drop=True)
-    site, x = model.prepared.person_effect_regressions
+    site, x = model.prepared.parameters.person_effect_regressions
     coefficients = np.zeros_like(point.regression_coefficient.values)
     coefficients[site.coefficient_entries.ravel()] = [np.log(2), 0.0]
     coefficients[x.coefficient_entries.ravel()] = np.log(3)
@@ -971,7 +969,7 @@ def test_dif_terms_bind_independent_native_coefficients_from_one_template(
         prior_options=settings,
     )
     assert len(templates) == 1
-    assert [plan.formula for plan in model.prepared.person_effect_regressions] == [
+    assert [plan.formula for plan in model.prepared.parameters.person_effect_regressions] == [
         "site",
         "language",
     ]
@@ -1026,9 +1024,9 @@ def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
         formula="age",
         reference_levels={"site": "west", "language": "zh"},
     )
-    designs = [plan.design.X.copy() for plan in model.prepared.person_effect_regressions]
+    designs = [plan.design.X.copy() for plan in model.prepared.parameters.person_effect_regressions]
     model.set_priors({"items.intercept": pm.Normal.dist(sigma=0.3)})
-    plans = model.prepared.person_effect_regressions
+    plans = model.prepared.parameters.person_effect_regressions
     for plan, original in zip(plans, designs, strict=True):
         xr.testing.assert_identical(plan.design.X, original)
     assert len(plans) == 4
@@ -1072,7 +1070,9 @@ def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
         person_data=new_features,
     )
     assert {rv.name for rv in scoring.build().free_RVs} == {"theta"}
-    for training, replayed in zip(plans, scoring.prepared.person_effect_regressions, strict=True):
+    for training, replayed in zip(
+        plans, scoring.prepared.parameters.person_effect_regressions, strict=True
+    ):
         assert_allclose(replayed.design.X, training.design.X.values[[2, 4]])
 
 
@@ -1138,7 +1138,7 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
         .set_population(group="site", reference_group="A", person_data=people)
         .prepare()
     )
-    layouts = model.prepared.parameter_layouts
+    layouts = model.prepared.parameters.layouts
     groups = list(model.prepared.coords["population_group"])
     assert_array_equal(layouts["population_mean"].fixed[groups.index("A")], np.zeros(3))
     assert_array_equal(layouts["population_sd"].fixed[groups.index("A")], np.ones(3))
@@ -1157,15 +1157,17 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
         reference_levels={"language": "en"},
     )
     prepared = model.prepared
-    loading, threshold = prepared.person_effect_regressions
+    loading, threshold = prepared.parameters.person_effect_regressions
     expected = {"site": ["A", "B"], "language": ["en", "zh"]}
     assert loading.formula == "site * language"
     assert {record.name: list(record.levels) for record in loading.feature_records} == expected
-    assert prepared.dif_anchors["thresholds", "site * language"] == (("B1", "B1_1", "B1_2"),)
-    assert np.isnan(prepared.parameter_layouts["loading"].fixed).all()
-    assert np.isnan(prepared.parameter_layouts["threshold"].fixed).all()
-    assert np.count_nonzero(prepared.person_effect_pools["loading"][0][1] >= 0) == 10
-    assert np.count_nonzero(prepared.person_effect_pools["threshold"][0][1] >= 0) == 5
+    assert prepared.parameters.dif_anchors["thresholds", "site * language"] == (
+        ("B1", "B1_1", "B1_2"),
+    )
+    assert np.isnan(prepared.parameters.layouts["loading"].fixed).all()
+    assert np.isnan(prepared.parameters.layouts["threshold"].fixed).all()
+    assert np.count_nonzero(prepared.parameters.person_effect_pools["loading"][0][1] >= 0) == 10
+    assert np.count_nonzero(prepared.parameters.person_effect_pools["threshold"][0][1] >= 0) == 5
     for plan, scale in ((loading, 1.0), (threshold, 0.25)):
         block = plan.blocks[0]
         for prior in block.priors.values():
@@ -1212,7 +1214,7 @@ def test_dif_pairwise_formula_and_invalid_anchors_are_atomic(formulae):
         prior_options={"strength": 2.0},
     )
     prepared = model.prepared
-    assert "group_basis" in prepared.person_effect_regressions[0].design.attrs
+    assert "group_basis" in prepared.parameters.person_effect_regressions[0].design.attrs
     with pytest.raises(ValueError, match="DIF anchors do not match"):
         model.add_dif_terms(
             {"items.intercept": {"anchors": ["unknown"]}}, person_data=people, formula="site"
@@ -1232,7 +1234,7 @@ def test_dif_rank_check_respects_disjoint_anchors(formulae):
         model.add_dif_terms(
             {"items.intercept": {"anchors": [anchor]}}, person_data=people, formula=formula
         )
-    assert model.prepared.dif_anchors == {
+    assert model.prepared.parameters.dif_anchors == {
         ("intercept", "site"): ("a",),
         ("intercept", "1 + site"): ("b",),
     }
@@ -1260,7 +1262,8 @@ def test_dif_reference_and_prior_use_fitted_predictor_type(formulae, categorical
     formula = "1 + (site)"
     model.add_dif_terms("items.intercept", formula=formula, groups="language", prior="pairwise_l1")
     plans = {
-        plan.design.attrs["formula"]: plan for plan in model.prepared.person_effect_regressions
+        plan.design.attrs["formula"]: plan
+        for plan in model.prepared.parameters.person_effect_regressions
     }
     assert "group_basis" in plans["language"].design.attrs
     assert ("group_basis" in plans[formula].design.attrs) is categorical
@@ -1298,7 +1301,7 @@ def test_truncated_dif_loading_strength_uses_fitted_design(formulae, n_people, n
 
     def strengths():
         values = {}
-        for plan in model.prepared.person_effect_regressions:
+        for plan in model.prepared.parameters.person_effect_regressions:
             (prior,) = plan.priors.values()
             values[plan.targets[0].kind] = float(prior.owner.op.dist_params(prior.owner)[2].eval())
         return values
@@ -1340,8 +1343,8 @@ def test_dif_partial_replacement_removes_only_replaced_anchors(formulae, all_tir
     )
     before = model.prepared
     model.add_dif_terms("fc.GTUM.thresholds", person_data=people, formula="site")
-    assert set(before.dif_anchors["thresholds", "site"]) == {*tirt, gtum}
-    assert model.prepared.dif_anchors == {("thresholds", "site"): tirt}
+    assert set(before.parameters.dif_anchors["thresholds", "site"]) == {*tirt, gtum}
+    assert model.prepared.parameters.dif_anchors == {("thresholds", "site"): tirt}
     assert f"DIF anchors (thresholds ~ site): {tirt!r}" in model.summary()
 
 
@@ -1405,10 +1408,12 @@ def test_mixed_measurement_dif_can_share_covariates_with_theta(formulae):
         groups=["site", "language"],
     )
     prepared = model.prepared
-    assert prepared.theta_regression.design.attrs["formula"] == "site"
-    assert len(prepared.person_effect_regressions) == 4
+    assert prepared.parameters.theta_regression.design.attrs["formula"] == "site"
+    assert len(prepared.parameters.person_effect_regressions) == 4
     assert {
-        target.kind for plan in prepared.person_effect_regressions for target in plan.targets
+        target.kind
+        for plan in prepared.parameters.person_effect_regressions
+        for target in plan.targets
     } == {"statement_intercept", "item_intercept"}
     native = model.build()
     assert np.isfinite(native.compile_logp(mode="JAX")(native.initial_point()))
@@ -1485,9 +1490,9 @@ def test_available_covariate_targets_follow_mixed_design_and_fixed_roles(formula
     assert gtum.predictor_level == "statement"
     features = pd.DataFrame({"statement_id": list("abcdefgh"), "length": np.arange(8)})
     model.add_regressions({gtum.target: fc.Regression("length", features, id="statement_id")})
-    (plan,) = model.prepared.regressions
+    (plan,) = model.prepared.parameters.regressions
     assert {
-        model.prepared.constant_data.unit_model.values[unit]
+        model.prepared.design.unit_models[unit]
         for bound in plan.targets
         for unit in bound.unit_indices
     } == {"GTUM"}
@@ -1518,22 +1523,22 @@ def test_model_qualified_priors_share_one_formula_and_preserve_other_models(form
     }
     model.add_regressions(formula, statement_data=features, options=options)
     before = model.prepared
-    initial = fc.PreparedInputs.from_inputs(
+    initial = fc.PreparedData.from_inputs(
         source, regressions=formula, statement_data=features, regression_options=options
     )
-    (initial_plan,) = initial.regressions
-    (plan,) = before.regressions
+    (initial_plan,) = initial.parameters.regressions
+    (plan,) = before.parameters.regressions
     for role, prior in plan.priors.items():
         assert same_prior(initial_plan.priors[role], prior)
     assert plan.design.term.values.tolist() == ["Intercept", "length"]
     for target in plan.targets:
-        (family,) = set(before.constant_data.unit_model.values[list(target.unit_indices)])
+        (family,) = set(before.design.unit_models[list(target.unit_indices)])
         expected = tirt_slope if family == "TIRT" else gtum_slope
         for pool in np.unique(target.pool_index):
             roles = plan.blocks[0].prior_role_index[plan.coefficient_positions[pool]]
             assert same_prior(plan.priors[roles[0]], common)
             assert same_prior(plan.priors[roles[1]], expected)
-    loading = before.parameter_layouts["loading"]
+    loading = before.parameters.layouts["loading"]
     assert_allclose(loading.fixed_value, [0.9, 1.1])
     native = model.build()
     assert np.isfinite(native.compile_logp(mode="JAX")(native.initial_point(random_seed=45)))
@@ -1547,10 +1552,12 @@ def test_model_qualified_priors_share_one_formula_and_preserve_other_models(form
 
     ordinary = pm.LogNormal.dist(mu=0.4, sigma=0.25)
     model.set_priors({"fc.TIRT.loading_magnitude": ordinary})
-    (after,) = model.prepared.regressions
+    (after,) = model.prepared.parameters.regressions
     assert after.design.attrs["encoder"] is plan.design.attrs["encoder"]
     assert {unit for target in after.targets for unit in target.unit_indices} == {2, 3}
-    tirt_binding = next(block for block in model.prepared.blocks_by_kind["loading"] if block.priors)
+    tirt_binding = next(
+        block for block in model.prepared.parameters.blocks_by_kind["loading"] if block.priors
+    )
     assert same_prior(tirt_binding.priors["loading_magnitude"], ordinary)
     np.testing.assert_array_equal(model.prepared.coords["loading_id"], before.coords["loading_id"])
 
@@ -1579,13 +1586,13 @@ def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels
         },
     )
     original = model.prepared
-    (before,) = original.regressions
+    (before,) = original.parameters.regressions
     assert [target.pool_index.item() for target in before.targets] == [0, 1, 2, 0]
 
     replacement = pm.Normal.dist(mu=-0.3, sigma=0.8)
     model.set_priors({"fc.TIRT.thresholds": replacement})
     prepared = model.prepared
-    (after,) = prepared.regressions
+    (after,) = prepared.parameters.regressions
     assert after.name == before.name
     assert after.design.attrs["encoder"] is before.design.attrs["encoder"]
     xr.testing.assert_identical(after.design.X, before.design.X)
@@ -1614,7 +1621,7 @@ def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels
     (removed_target,) = (target for target in before.targets if target.unit_indices == (1,))
     restored = next(
         block
-        for block in prepared.blocks_by_kind["threshold"]
+        for block in prepared.parameters.blocks_by_kind["threshold"]
         if block.binding_id == removed_target.binding_id
     )
     assert same_prior(restored.priors["thresholds"], replacement)
@@ -1665,7 +1672,7 @@ def test_equal_model_qualified_array_priors_bind_their_own_pools(formulae):
     model.add_regressions(
         "fc.thresholds ~ 1", pair_data=features, id_columns=pairing, options=options
     )
-    (plan,) = model.prepared.regressions
+    (plan,) = model.prepared.parameters.regressions
     roles = plan.blocks[0].prior_role_index.reshape(plan.coefficient_positions.shape)
     assert roles.shape == (4, 1)
     assert roles[0, 0] == roles[1, 0] and roles[2, 0] == roles[3, 0]
@@ -1687,8 +1694,8 @@ def test_equal_model_qualified_array_priors_bind_their_own_pools(formulae):
 def test_thresholds_pool_across_blocks_but_keep_count_and_prior_distinct(formulae):
     source, features = threshold_input()
     spec = fc.Regression("1", features, id=("block", "first", "second"))
-    state = prepare_regressions(fc.PreparedInputs.from_inputs(source), {("fc", "thresholds"): spec})
-    plan = state.regressions[0]
+    state = prepare_regressions(fc.PreparedData.from_inputs(source), {("fc", "thresholds"): spec})
+    plan = state.parameters.regressions[0]
     assert [target.pool_index.item() for target in plan.targets] == [0, 0, 1, 2]
     assert [target.row_index.shape for target in plan.targets] == [(1,)] * 4
     assert [target.noncentered for target in plan.targets] == [True, True, False, False]
@@ -1707,9 +1714,9 @@ def test_thresholds_pool_across_blocks_but_keep_count_and_prior_distinct(formula
     assert same_prior(plan.priors[residual.prior_role], pm.HalfNormal.dist(sigma=1.0))
     assert residual.prior_role_index is None
     slopes = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source),
+        fc.PreparedData.from_inputs(source),
         {("fc", "thresholds"): replace(spec, formula="0 + x")},
-    ).regressions[0]
+    ).parameters.regressions[0]
     for role in slopes.blocks[0].prior_role_index:
         prior = slopes.priors[role]
         assert same_prior(prior, pm.Normal.dist(mu=0, sigma=1 / np.std(features.x, ddof=0)))
@@ -1721,14 +1728,14 @@ def test_reversed_pair_ids_preserve_features_and_duplicate_pairs_fail(formulae, 
     features.index = row_index
     spec = fc.Regression("0 + x", features, id=("block", "first", "second"))
     plan = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("fc", "thresholds"): spec}
-    ).regressions[0]
+        fc.PreparedData.from_inputs(source), {("fc", "thresholds"): spec}
+    ).parameters.regressions[0]
     assert plan.design.key_1.values.tolist() == list("aceg")
     assert_allclose(plan.design.X.values.ravel(), [-2.5, -0.5, 0.5, 2.5])
     duplicate = features.iloc[[0]].rename(columns={"first": "second", "second": "first"})
     with pytest.raises(ValueError, match="duplicate or reversed-pair"):
         prepare_regressions(
-            fc.PreparedInputs.from_inputs(source),
+            fc.PreparedData.from_inputs(source),
             {("fc", "thresholds"): replace(spec, data=pd.concat([features, duplicate]))},
         )
 
@@ -1736,7 +1743,7 @@ def test_reversed_pair_ids_preserve_features_and_duplicate_pairs_fail(formulae, 
 def test_rank_deficient_design_and_unknown_coefficient_prior_fail_before_graph(formulae):
     source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
     features = pd.DataFrame({"item": list("abc"), "x": [-1.0, 0.0, 1.0], "twice": [-2.0, 0.0, 2.0]})
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     with pytest.raises(ValueError, match="linearly dependent"):
         prepare_regressions(
             state, {("items", "intercept"): fc.Regression("x + twice", features, id="item")}
@@ -1780,8 +1787,8 @@ def test_native_conditional_density_gradients_and_fixed_slots(family):
     bounds = {"lower": -1.0, "upper": 2.0} if family == "TruncatedNormal" else {}
     prior = getattr(pm, family).dist(mu=19, sigma=5, **bounds)
     layout = replace(conditional_layout(), priors={"base": prior})
-    prepared = SimpleNamespace(
-        parameter_layouts={
+    parameters = SimpleNamespace(
+        layouts={
             layout.kind: SimpleNamespace(
                 kind=layout.kind,
                 dims=layout.dims,
@@ -1793,7 +1800,7 @@ def test_native_conditional_density_gradients_and_fixed_slots(family):
         regressions=(),
     )
     with pm.Model(coords={"entity": range(3)}) as graph:
-        bindings = ParameterFactory(prepared).build(
+        bindings = ParameterFactory(SimpleNamespace(parameters=parameters)).build(
             [layout.kind],
             regressions={
                 (0, "base"): RegressionBinding(
@@ -1881,8 +1888,8 @@ def test_beta_and_B_use_centered_priors_unless_explicitly_noncentered(formulae, 
     )
     target = "theta" if theta else ("items", "intercept")
     defaults = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {target: replace(spec, priors=None)}
-    ).regressions[0]
+        fc.PreparedData.from_inputs(source), {target: replace(spec, priors=None)}
+    ).parameters.regressions[0]
     for column, term in enumerate(defaults.design.term.values):
         expected_mu = 0.0 if term == "Intercept" else 0
         expected_sd = 1.0 if term == "Intercept" else float(1 / np.std(features.x, ddof=0))
@@ -1891,14 +1898,14 @@ def test_beta_and_B_use_centered_priors_unless_explicitly_noncentered(formulae, 
             same_prior(defaults.priors[role], pm.Normal.dist(mu=expected_mu, sigma=expected_sd))
             for role in roles
         )
-    prepared = prepare_regressions(fc.PreparedInputs.from_inputs(source), {target: spec})
-    plan = prepared.regressions[0]
+    prepared = prepare_regressions(fc.PreparedData.from_inputs(source), {target: spec})
+    plan = prepared.parameters.regressions[0]
     with pm.Model(coords=prepared.coords) as graph:
         factory = ParameterFactory(prepared)
         globals_ = factory.build(
             kind for kind in ("regression_coefficient", "regression_sd") if kind in factory.layouts
         )
-        targets, _ = build_regressions(prepared.regressions, globals_)
+        targets, _ = build_regressions(prepared.parameters.regressions, globals_)
     key = "regression_coefficient"
     assert globals_[key].name == "regression_coefficient"
     assert any("noncentered" in rv.name for rv in graph.free_RVs) is noncentered
@@ -2048,7 +2055,7 @@ def test_target_specific_regression_contracts_fail_before_build(formulae, target
     features = pd.DataFrame({"item": list("abc"), "other": list("abc"), "x": [-1.0, 0.0, 1.0]})
     spec = fc.Regression("x", features, **({"id": "item"} | options))
     with pytest.raises(error):
-        prepare_regressions(fc.PreparedInputs.from_inputs(source), {target: spec})
+        prepare_regressions(fc.PreparedData.from_inputs(source), {target: spec})
 
 
 def test_parameter_updates_share_frozen_response_and_batch_arrays(formulae, monkeypatch):
@@ -2064,29 +2071,32 @@ def test_parameter_updates_share_frozen_response_and_batch_arrays(formulae, monk
     def unexpected_encoding(*args, **kwargs):
         pytest.fail("Parameter updates must reuse encoded responses")
 
-    monkeypatch.setattr("pyfcirt.data.prepare.encode_batches", unexpected_encoding)
+    monkeypatch.setattr("pyfcirt.data.prepare.encode_observations", unexpected_encoding)
     model.add_regressions("items.intercept ~ 1", item_data=pd.DataFrame({"item_id": ["a", "b"]}))
     model.add_dif_terms("items.intercept", person_data=people, groups="site")
     model.set_priors({"items.intercept": pm.Normal.dist()})
 
     current = model.prepared
-    assert len(current.regressions) == len(current.person_effect_regressions) == 1
-    for name in original.observed_data.data_vars:
-        initial = original.observed_data[name].values
-        if initial.size:
-            assert np.shares_memory(initial, current.observed_data[name].values)
-    for name in original.constant_data.attrs["observation_variables"]:
-        before, after = original.constant_data, current.constant_data
-        # IndexVariable.values may cast string labels on access.
-        initial = before.indexes[name].values if name in before.indexes else before[name].values
-        updated = after.indexes[name].values if name in after.indexes else after[name].values
-        if initial.size:
-            assert np.shares_memory(initial, updated), name
+    assert (
+        len(current.parameters.regressions)
+        == len(current.parameters.person_effect_regressions)
+        == 1
+    )
+    assert current.observations is original.observations
+    for name, variable in original.observed_data.data_vars.items():
+        updated = current.observed_data[name].values
+        assert not variable.values.flags.writeable and not updated.flags.writeable
+        if variable.size:
+            assert np.shares_memory(variable.values, updated), name
+    for before, after in zip(original.batches, current.batches, strict=True):
+        for name in ("person", "y", "administration_index", "pair_index"):
+            initial, updated = getattr(before, name), getattr(after, name)
+            assert np.shares_memory(initial, updated) and not updated.flags.writeable, name
 
 
 def test_regression_preparation_appends_without_refitting_existing_records(formulae, monkeypatch):
     source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     features = pd.DataFrame({"item": list("abc"), "x": [-1.0, 0.0, 1.0]})
     spec = fc.Regression("x", features, id="item")
     for options in (
@@ -2097,7 +2107,7 @@ def test_regression_preparation_appends_without_refitting_existing_records(formu
             prepare_regressions(state, **options)
     frozen = prepare_regressions(state, {("items", "intercept"): spec})
     snapshot = runtime_snapshot(frozen)
-    before = frozen.regressions[0]
+    before = frozen.parameters.regressions[0]
     assert prepare_regressions(frozen) is frozen
     calls = []
 
@@ -2109,12 +2119,12 @@ def test_regression_preparation_appends_without_refitting_existing_records(formu
     features.loc[:, "x"] = [-100.0, 0.0, 100.0]
     appended = prepare_regressions(frozen, {("items", "loading_magnitude"): spec})
     assert calls == [spec]
-    assert frozen.data.identical(snapshot)
+    xr.testing.assert_identical(runtime_snapshot(frozen), snapshot)
     for original, updated in zip(frozen.batches, appended.batches, strict=True):
         for first, second in zip(original.slots, updated.slots, strict=True):
             assert (first.key, first.kind) == (second.key, second.kind)
             assert np.shares_memory(first.entry_index, second.entry_index)
-    after = appended.regressions
+    after = appended.parameters.regressions
     assert [plan.name for plan in after] == ["r0", "r1"]
     assert after[0].design.identical(before.design)
     assert after[0].design.attrs["resolved_priors"] == before.design.attrs["resolved_priors"]
@@ -2123,47 +2133,67 @@ def test_regression_preparation_appends_without_refitting_existing_records(formu
         assert old.binding_id == new.binding_id
         assert_array_equal(old.row_index, new.row_index)
         assert_array_equal(old.pool_index, new.pool_index)
-    assert appended.regressions[0].name == frozen.regressions[0].name
+    assert appended.parameters.regressions[0].name == frozen.parameters.regressions[0].name
     changed = prepare_regressions(appended, marginal_correlation=True)
-    assert changed.marginal_correlation is True
-    assert changed.data["covariates/r0"].identical(snapshot["covariates/r0"])
+    assert changed.parameters.marginal_correlation is True
+    assert calls == [spec]
+    xr.testing.assert_identical(changed.parameters.regressions[0].design, before.design)
     replaced = prepare_regressions(frozen, {("items", "intercept"): spec})
-    assert [plan.name for plan in replaced.regressions] == ["r1"]
-    assert "covariates/r0" not in replaced.data
-    unobserved_data = state.data.copy(deep=False)
-    unobserved_data.attrs["purpose"] = "generate"
-    unobserved = fc.PreparedInputs(unobserved_data)
+    assert [plan.name for plan in replaced.parameters.regressions] == ["r1"]
+    assert "covariates/r0" not in runtime_snapshot(replaced)
+    schedule = fc.ResponseTable(
+        source.responses.frame.drop(columns="response"), format="item_schedule"
+    )
+    unobserved = fc.PreparedData.from_inputs(
+        replace(source, responses=schedule), purpose="generate"
+    )
     updated = prepare_regressions(unobserved, {("items", "intercept"): spec})
-    assert updated.data.attrs["purpose"] == "generate"
-    assert len(updated.regressions) == 1
+    assert updated.observations.purpose == "generate"
+    assert len(updated.parameters.regressions) == 1
 
 
 @pytest.mark.parametrize("result_group", ["posterior", "estimates", "fixed_parameters"])
 def test_regression_binder_rejects_fitted_or_fixed_states(formulae, result_group):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
-    state = fc.PreparedInputs.from_inputs(source)
-    state.data[result_group] = state.data["constant_data"].copy(deep=True)
-    snapshot = state.data.copy(deep=True)
-    spec = fc.Regression("1", pd.DataFrame({"id": list("abc")}), id="id")
-    with pytest.raises(ValueError, match="before estimation or fixing"):
-        prepare_regressions(state, {("items", "intercept"): spec})
-    with pytest.raises(ValueError, match="fixed after estimation"):
-        prepare_regressions(state, marginal_correlation=True)
-    assert state.data.identical(snapshot)
+    from tests.helpers import mixed_inputs, mixed_model, workflow_point
+
+    model = mixed_model()
+    point = workflow_point(model)
+    if result_group == "fixed_parameters":
+        state = fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point)
+        model = fc.Model(state)
+        with pytest.raises(ValueError, match="fixed after estimation"):
+            prepare_regressions(state, marginal_correlation=True)
+        spec = fc.Regression("1", pd.DataFrame({"item_id": ["pair", "ordinal"]}), id="item_id")
+        with pytest.raises(ValueError, match="before estimation or fixing"):
+            prepare_regressions(state, {("items", "intercept"): spec})
+    elif result_group == "posterior":
+        supplied_posterior(model, point, inference_method="supplied")
+    else:
+        model.idata["estimates"] = point
+    state = model.prepared
+    graph = model.build()
+    snapshot = model.idata.copy(deep=True)
+    with pytest.raises(ValueError, match="before fitting or attaching"):
+        model.add_regressions(
+            "theta ~ x", person_data=pd.DataFrame({"person_id": [1, 2], "x": [1.0, 3.0]})
+        )
+    assert model.prepared is state and model.build() is graph
+    xr.testing.assert_identical(model.idata, snapshot)
 
 
 def test_regression_binder_failed_batch_leaves_all_prior_records_unchanged(formulae):
     source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
     spec = fc.Regression("1", pd.DataFrame({"id": list("abc")}), id="id")
     frozen = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("items", "intercept"): spec}
+        fc.PreparedData.from_inputs(source), {("items", "intercept"): spec}
     )
     snapshot = runtime_snapshot(frozen)
     invalid = fc.Regression("x", pd.DataFrame({"id": ["p"], "x": [None]}), id="id")
     with pytest.raises(ValueError, match="missing"):
         prepare_regressions(frozen, {("items", "loading_magnitude"): spec, "theta": invalid})
-    assert frozen.data.identical(snapshot)
-    assert "covariates/r1" not in frozen.data
+    after = runtime_snapshot(frozen)
+    xr.testing.assert_identical(after, snapshot)
+    assert "covariates/r1" not in after
 
 
 @pytest.mark.parametrize("prior", [pm.StudentT.dist(nu=5), pm.Normal.dist(tau=1)])
@@ -2174,8 +2204,8 @@ def test_item_regression_replaces_arbitrary_ordinary_native_law(formulae, prior)
     )
     spec = fc.Regression("1", pd.DataFrame({"item": list("abc")}), id="item")
     plan = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("items", "intercept"): spec}
-    ).regressions[0]
+        fc.PreparedData.from_inputs(source), {("items", "intercept"): spec}
+    ).parameters.regressions[0]
     assert plan.targets[0].conditional["family"] == "Normal"
     assert same_prior(plan.priors[plan.blocks[0].prior_role], pm.Normal.dist(mu=0.0, sigma=1.0))
 
@@ -2201,7 +2231,7 @@ def test_threshold_regressions_require_pair_ids_and_normal_ordered_priors(formul
     source, features = threshold_input()
     with pytest.raises(ValueError, match="id=.*block"):
         prepare_regressions(
-            fc.PreparedInputs.from_inputs(source),
+            fc.PreparedData.from_inputs(source),
             {("fc", "thresholds"): fc.Regression("1", features, id=("block", "first"))},
         )
     source = replace(
@@ -2209,11 +2239,12 @@ def test_threshold_regressions_require_pair_ids_and_normal_ordered_priors(formul
         model=fc.GTUM(priors={"thresholds": pm.LogNormal.dist(mu=0, sigma=1)}),
     )
     prepared = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source),
+        fc.PreparedData.from_inputs(source),
         {("fc", "thresholds"): fc.Regression("1", features, id=("block", "first", "second"))},
     )
     assert all(
-        target.conditional["family"] == "Normal" for target in prepared.regressions[0].targets
+        target.conditional["family"] == "Normal"
+        for target in prepared.parameters.regressions[0].targets
     )
 
 
@@ -2226,9 +2257,9 @@ def test_native_residual_prior_and_shared_item_entities_are_retained(formulae):
         id="id",
         parameter_residual_sd=prior,
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     model.add_regressions({("items", "loading_magnitude"): spec})
-    plan = model.prepared.regressions[0]
+    plan = model.prepared.parameters.regressions[0]
     assert plan.design.sizes["row"] == 2 and plan.coefficient_positions.shape == (2, 1)
     assert plan.design.attrs["prior_scale_divisors"] == {"x": 10.0}
     assert plan.design.attrs["residual_sd"] is None
@@ -2252,13 +2283,11 @@ def test_intercept_pools_keep_rank_and_graded_prior_roles_separate(formulae):
         },
     )
     spec = fc.Regression("1", pd.DataFrame({"id": list("abcdefghi")}), id="id")
-    prepared = prepare_regressions(
-        fc.PreparedInputs.from_inputs(source), {("fc", "intercept"): spec}
-    )
-    assert prepared.regressions[0].coefficient_positions.shape == (2, 1)
-    (intercept,) = prepared.blocks_by_kind["statement_intercept"]
+    prepared = prepare_regressions(fc.PreparedData.from_inputs(source), {("fc", "intercept"): spec})
+    assert prepared.parameters.regressions[0].coefficient_positions.shape == (2, 1)
+    (intercept,) = prepared.parameters.blocks_by_kind["statement_intercept"]
     assert intercept.prior_role_index is not None
-    plan = prepared.regressions[0]
+    plan = prepared.parameters.regressions[0]
     roles = plan.blocks[0].prior_role_index[plan.coefficient_positions[:, 0]]
     assert all(same_prior(plan.priors[role], pm.Normal.dist(mu=0.0, sigma=1.0)) for role in roles)
 
@@ -2282,7 +2311,7 @@ def test_public_regression_strings_and_mapping_share_frozen_designs(formulae, cu
     settings = dict(
         standardize_predictors=True, parameter_residual_sd=0.4, coefficient_noncentered=True
     )
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     string_model = fc.Model(state)
     assert (
         string_model.add_regressions(
@@ -2302,7 +2331,7 @@ def test_public_regression_strings_and_mapping_share_frozen_designs(formulae, cu
         }
     )
     assert string_model.idata.identical(mapping_model.idata)
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         source,
         regressions="theta ~ age\nitems.loading_magnitude ~ x",
         person_data=people,
@@ -2314,7 +2343,7 @@ def test_public_regression_strings_and_mapping_share_frozen_designs(formulae, cu
 
     assert_same_preparation(prepared, string_model.prepared)
     for actual, expected in zip(
-        prepared.regressions, string_model.prepared.regressions, strict=True
+        prepared.parameters.regressions, string_model.prepared.parameters.regressions, strict=True
     ):
         xr.testing.assert_equal(actual.design, expected.design)
         assert actual.design.attrs["noncentered"] == expected.design.attrs["noncentered"]
@@ -2334,7 +2363,7 @@ def test_public_threshold_regression_uses_default_ordered_pair_columns(formulae)
     features = features.rename(
         columns={"block": "block_id", "first": "statement_1", "second": "statement_2"}
     )
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     string_model = fc.Model(state)
     string_model.add_regressions("fc.thresholds ~ 1", pair_data=features)
     mapping_model = fc.Model(state)
@@ -2365,7 +2394,7 @@ def test_public_threshold_regression_uses_default_ordered_pair_columns(formulae)
 def test_public_regression_declaration_rejects_mixed_or_invalid_inputs(formulae, problem, error):
     source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
     items = pd.DataFrame({"item_id": list("abc"), "x": [-1.0, 0.0, 1.0]})
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     formula = "items.intercept ~ x"
     kwargs = {"item_data": items}
     if problem.startswith("mapping_"):
@@ -2417,7 +2446,7 @@ def test_native_prior_and_regression_latest_call_wins_for_one_location_side(
     formulae, ordinary_last, fixed_scale
 ):
     source, features = location_input()
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     native = pm.StudentT.dist(nu=5, mu=3, sigma=0.7)
     if not ordinary_last:
         with pytest.warns(fc.IdentificationWarning):
@@ -2430,12 +2459,12 @@ def test_native_prior_and_regression_latest_call_wins_for_one_location_side(
         "items.location ~ x * group", item_data=features, options={"items.location": settings}
     )
     original = model.prepared
-    frozen = original.regressions[0]
+    frozen = original.parameters.regressions[0]
     encoder = frozen.design.copy(deep=False)
     if ordinary_last:
         with pytest.warns(fc.IdentificationWarning):
             model.set_priors({"items.location_positive": native})
-    plans = model.prepared.regressions
+    plans = model.prepared.parameters.regressions
     roles = {target.prior_role for plan in plans for target in plan.targets}
     assert roles == (
         {"location_negative", "location_free"}
@@ -2443,8 +2472,8 @@ def test_native_prior_and_regression_latest_call_wins_for_one_location_side(
         else {"location_positive", "location_negative", "location_free"}
     )
     active = plans[0]
-    canonical = model.prepared.parameter_layouts["regression_sd"]
-    earlier = original.parameter_layouts["regression_sd"]
+    canonical = model.prepared.parameters.layouts["regression_sd"]
+    earlier = original.parameters.layouts["regression_sd"]
     assert_array_equal(canonical.entry_data.domain, ["positive"] * len(active.targets))
     assert_array_equal(earlier.entry_data.domain, ["positive"] * 3)
     assert canonical.fixed_source.tolist() == (
@@ -2455,13 +2484,13 @@ def test_native_prior_and_regression_latest_call_wins_for_one_location_side(
         assert earlier.fixed_source.tolist() == ["fixed"] * 3
     xr.testing.assert_identical(model.prepared.observed_data, original.observed_data)
     xr.testing.assert_identical(
-        model.prepared.parameter_uses.isel(
-            parameter_use=~model.prepared.parameter_uses.kind.isin(
+        model.prepared.parameters.uses.isel(
+            parameter_use=~model.prepared.parameters.uses.kind.isin(
                 ["regression_coefficient", "regression_sd"]
             )
         ),
-        original.parameter_uses.isel(
-            parameter_use=~original.parameter_uses.kind.isin(
+        original.parameters.uses.isel(
+            parameter_use=~original.parameters.uses.kind.isin(
                 ["regression_coefficient", "regression_sd"]
             )
         ),
@@ -2496,7 +2525,7 @@ def test_native_prior_and_regression_latest_call_wins_for_one_location_side(
     # A successful partial update does not remap any older immutable prepared view.
     assert_array_equal(_regression_pool_uses(original, frozen)[-6:, 0], np.full(6, 2))
     if ordinary_last:
-        (location,) = model.prepared.blocks_by_kind["location"]
+        (location,) = model.prepared.parameters.blocks_by_kind["location"]
         assert same_prior(location.priors["location_positive"], native)
         assert set(active.design.attrs["resolved_priors"]) == set(active.priors)
     graph = model.build()
@@ -2519,12 +2548,16 @@ def test_partial_prior_replacement_keeps_equal_coefficient_and_scale_templates_d
             "items.location": {"priors": {"residual_sd": prior}, "parameter_residual_sd": prior}
         },
     )
-    previous = model.prepared.regressions[0]
+    previous = model.prepared.parameters.regressions[0]
     model.set_priors({f"items.location_{side}": pm.HalfNormal.dist(sigma=0.9)})
-    active = model.prepared.regressions[0]
+    active = model.prepared.parameters.regressions[0]
     assert previous.coefficient_positions.shape[0] == 3
     assert active.coefficient_positions.shape[0] == 2
-    assert not any(name.endswith("_entry_ids") for name in model.prepared.constant_data)
+    assert not any(
+        name.endswith("_entry_ids")
+        for dataset in model.prepared.result_metadata.values()
+        for name in dataset.variables
+    )
     coefficient, scale = active.blocks
     term = list(active.design.term.values).index("residual_sd")
     coefficient_role = coefficient.prior_role_index[term]
@@ -2542,12 +2575,12 @@ def test_location_multiline_order_and_partial_replacement_keep_sparse_monotonic_
     formulae, generic_last
 ):
     source, features = location_input()
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     lines = ["items.location ~ x * group", "items.location_positive ~ 1"]
     if generic_last:
         lines.reverse()
     model.add_regressions("\n".join(lines), item_data=features)
-    plans = model.prepared.regressions
+    plans = model.prepared.parameters.regressions
     assert [plan.name for plan in plans] == (["r0"] if generic_last else ["r0", "r1"])
     if not generic_last:
         assert {t.prior_role for t in plans[0].targets} == {"location_negative", "location_free"}
@@ -2556,23 +2589,23 @@ def test_location_multiline_order_and_partial_replacement_keep_sparse_monotonic_
     positive = pm.HalfNormal.dist(sigma=1)
     updates = [("items.location", general), ("items.location_positive", positive)]
     model.set_priors(dict(reversed(updates) if generic_last else updates))
-    (location,) = model.prepared.blocks_by_kind["location"]
+    (location,) = model.prepared.parameters.blocks_by_kind["location"]
     priors = location.priors
     assert same_prior(priors["location_positive"], general if generic_last else positive)
     assert same_prior(priors["location_negative"], general)
-    assert not model.prepared.regressions
+    assert not model.prepared.parameters.regressions
     assert "covariates" not in model.idata
-    constant = model.prepared.data["constant_data"]
-    assert not any(name.startswith("r") and name[1:2].isdigit() for name in constant.variables)
+    assert not any(kind.startswith("regression_") for kind in model.prepared.parameters.layouts)
+    assert not model.prepared.parameters.spec_state.regressions
     expected_id = 1 if generic_last else 2
     model.add_regressions("items.location_free ~ x", item_data=features)
-    assert [p.name for p in model.prepared.regressions] == [f"r{expected_id}"]
+    assert [p.name for p in model.prepared.parameters.regressions] == [f"r{expected_id}"]
     fc.Model(model.prepared)  # Sparse IDs are valid external records.
 
 
 def test_model_update_transaction_preserves_cache_and_outputs_on_failure(formulae):
     source, features = location_input()
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     model.add_regressions("items.location ~ x * group", item_data=features)
     graph = model.build()
     before = model.idata.copy(deep=True)
@@ -2622,7 +2655,7 @@ def test_replacing_regressions_keeps_other_owned_axes_in_a_mixed_grouped_model(f
         }
     )
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             inputs,
             population=fc.PopulationSpec(group="group", reference_group="A"),
             person_data=people,
@@ -2644,45 +2677,45 @@ def test_replacing_regressions_keeps_other_owned_axes_in_a_mixed_grouped_model(f
         return prepared.output_coords[names].sel({axis: entries})
 
     earlier = model.prepared
-    first_theta, item = earlier.regressions
+    first_theta, item = earlier.parameters.regressions
     model.add_regressions("theta ~ z", person_data=people)
     replacement = model.prepared
-    current_item, current_theta = replacement.regressions
+    current_item, current_theta = replacement.parameters.regressions
     assert current_item.design.attrs["encoder"] is item.design.attrs["encoder"]
     xr.testing.assert_identical(
         coefficient_identity(replacement, current_item), coefficient_identity(earlier, item)
     )
     assert replacement.coords["theta_predictor"].tolist() == ["z"]
     xr.testing.assert_identical(earlier.observed_data, replacement.observed_data)
-    for kind, layout in earlier.parameter_layouts.items():
+    for kind, layout in earlier.parameters.layouts.items():
         if kind in ("regression_coefficient", "regression_sd"):
             continue
-        retained = replacement.parameter_layouts[kind]
+        retained = replacement.parameters.layouts[kind]
         xr.testing.assert_identical(layout.entry_data, retained.entry_data)
         if layout.fixed.size:
             assert np.shares_memory(layout.fixed, retained.fixed)
-    assert "theta_predictor" in earlier.constant_data.dims
-    assert not any(name.startswith(f"{first_theta.name}_") for name in replacement.constant_data)
+    assert "theta_predictor" in earlier.coords
+    assert first_theta.name not in {plan.name for plan in replacement.parameters.regressions}
 
     model.set_priors({"items.loading_magnitude": pm.LogNormal.dist(mu=0.1, sigma=0.4)})
     after = model.prepared
-    (retained,) = after.regressions
+    (retained,) = after.parameters.regressions
     assert retained.design.attrs["encoder"] is current_theta.design.attrs["encoder"]
     xr.testing.assert_identical(
         coefficient_identity(after, retained), coefficient_identity(replacement, current_theta)
     )
     assert after.coords["theta_predictor"].tolist() == ["z"]
-    assert not any(name.startswith(f"{item.name}_") for name in after.constant_data)
-    uses = earlier.parameter_uses
+    assert item.name not in {plan.name for plan in after.parameters.regressions}
+    uses = earlier.parameters.uses
     measurement = ~uses.kind.isin(["regression_coefficient", "regression_sd"])
-    xr.testing.assert_identical(uses.isel(parameter_use=measurement), after.parameter_uses)
+    xr.testing.assert_identical(uses.isel(parameter_use=measurement), after.parameters.uses)
     graph = model.build()
     assert np.isfinite(graph.compile_logp(mode="JAX")(graph.initial_point(random_seed=4)))
 
 
 def test_exact_repeated_target_uses_last_line_and_only_validates_active_design(formulae):
     source, features = location_input()
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     with pytest.raises(ValueError, match="Invalid regression formula syntax"):
         model.add_regressions(
             "items.location_free ~ x +\nitems.location_free ~ x", item_data=features
@@ -2690,7 +2723,7 @@ def test_exact_repeated_target_uses_last_line_and_only_validates_active_design(f
     model.add_regressions(
         "items.location_free ~ absent\nitems.location_free ~ x", item_data=features
     )
-    plans = model.prepared.regressions
+    plans = model.prepared.parameters.regressions
     assert len(plans) == 1 and plans[0].name == "r0"
     assert plans[0].design.attrs["formula"] == "x"
 
@@ -2726,13 +2759,13 @@ def test_pair_keys_keep_typed_ids_and_reversed_interaction_features(formulae):
             "group": pd.Categorical(["a"] * 3 + ["b"] * 3),
         }
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     model.add_regressions(
         "fc.thresholds ~ x * group",
         pair_data=features,
         id_columns={"pair": ("block", "left", "right")},
     )
-    plan = model.prepared.regressions[0]
+    plan = model.prepared.parameters.regressions[0]
     assert plan.design.key_0.values.tolist() == blocks
     assert [type(v) for v in plan.design.key_0.values] == [int, int] * 3
     assert plan.design.key_1.values.tolist() == left
@@ -2749,7 +2782,7 @@ def test_pair_keys_keep_typed_ids_and_reversed_interaction_features(formulae):
 )
 def test_factory_rejects_unused_regression_settings(option):
     with pytest.raises(ValueError, match="require regressions"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             item_input(pd.DataFrame({"item_id": ["a"], "trait": ["A"]})), **{option: {}}
         )
 
@@ -2761,33 +2794,33 @@ def test_removed_ambiguous_regression_names_are_rejected(old_name):
 
 
 def test_first_regression_preparation_compiles_and_publishes_once(formulae, monkeypatch):
-    from pyfcirt.data import regressions
+    from pyfcirt.data import prepare
     from tests.helpers import mixed_inputs
 
     constructed, compiled = [], []
-    post_init = fc.PreparedInputs.__post_init__
-    finalize = regressions.finalize_parameters
+    post_init = fc.PreparedData.__post_init__
+    compile_parameters = prepare.compile_parameters
 
     def observe(prepared):
         constructed.append(prepared)
         post_init(prepared)
 
-    def observe_compile(*args):
-        constant = finalize(*args)
-        compiled.append(constant)
-        return constant
+    def observe_compile(*args, **kwargs):
+        plan = compile_parameters(*args, **kwargs)
+        compiled.append(plan)
+        return plan
 
-    monkeypatch.setattr(fc.PreparedInputs, "__post_init__", observe)
-    monkeypatch.setattr(regressions, "finalize_parameters", observe_compile)
+    monkeypatch.setattr(fc.PreparedData, "__post_init__", observe)
+    monkeypatch.setattr(prepare, "compile_parameters", observe_compile)
     person_data = pd.DataFrame({"person_id": [2, 1], "age": [30.0, 10.0]})
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         mixed_inputs(), regressions="theta ~ age", person_data=person_data
     )
 
-    assert len(compiled) == 1
-    assert constructed == [prepared]
-    assert prepared.theta_regression.name == "r0"
-    assert_array_equal(prepared.theta_regression.design.X.values[:, 0], [-10.0, 10.0])
+    assert len(compiled) == 1 and compiled[0] is prepared.parameters
+    assert len(constructed) == 1 and constructed[0] is prepared
+    assert prepared.parameters.theta_regression.name == "r0"
+    assert_array_equal(prepared.parameters.theta_regression.design.X.values[:, 0], [-10.0, 10.0])
 
 
 def test_factory_mapping_retains_population_groups_and_final_fixed_coefficients(formulae):
@@ -2796,22 +2829,16 @@ def test_factory_mapping_retains_population_groups_and_final_fixed_coefficients(
     people = pd.DataFrame({"person_id": [1, 2], "age": [10.0, 30.0]})
     regressions = {"theta": fc.Regression("age", people, id="person_id")}
     inputs = mixed_inputs()
-    reference = fc.Model(fc.PreparedInputs.from_inputs(inputs, regressions=regressions))
+    reference = fc.Model(fc.PreparedData.from_inputs(inputs, regressions=regressions))
     point = workflow_point(reference)
-    coefficient = next(
-        layout
-        for layout in reference.prepared.parameters
-        if layout.kind == "regression_coefficient"
-    )
+    coefficient = reference.prepared.parameters.layouts["regression_coefficient"]
     point["regression_coefficient"] = xr.DataArray(
         [0.1, -0.2],
         dims=coefficient.dims,
         coords={dim: reference.prepared.coords[dim] for dim in coefficient.dims},
     )
-    prepared = fc.PreparedInputs.from_inputs(
-        inputs, regressions=regressions, fixed_parameters=point
-    )
-    assert "regression_coefficient" in prepared.data["fixed_parameters"]
+    prepared = fc.PreparedData.from_inputs(inputs, regressions=regressions, fixed_parameters=point)
+    assert "regression_coefficient" in prepared.fixed_parameters
     assert {rv.name for rv in fc.Model(prepared).build().free_RVs} == {"theta"}
     grouped_inputs = tuple(
         replace(
@@ -2838,14 +2865,16 @@ def test_factory_mapping_retains_population_groups_and_final_fixed_coefficients(
             "group": ["reference", "reference", "other", "other"],
         }
     )
-    grouped = fc.PreparedInputs.from_inputs(
+    grouped = fc.PreparedData.from_inputs(
         grouped_inputs,
         population=fc.PopulationSpec(group="group", reference_group="reference"),
         person_data=groups,
         regressions={"theta": fc.Regression("age", groups, id="person_id")},
     )
-    assert grouped.population.recipe["groups"] == ["reference", "other"]
-    assert_array_equal(grouped.regressions[0].design.X.values[:, 0], [-10.0, 10.0, 0.0, 20.0])
+    assert grouped.design.population.labels.tolist() == ["reference", "other"]
+    assert_array_equal(
+        grouped.parameters.regressions[0].design.X.values[:, 0], [-10.0, 10.0, 0.0, 20.0]
+    )
 
 
 @pytest.mark.parametrize("by_group", [False, True])
@@ -2870,7 +2899,7 @@ def test_theta_pool_order_replays_distinct_terms_traits_and_an_omitted_training_
             "z": [1.0, 0.0, 1.0, 4.0, 0.0, 4.0],
         }
     )
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         source,
         person_data=people,
         population=fc.PopulationSpec(group="group", regression_by_group=by_group),
@@ -2906,13 +2935,13 @@ def test_theta_pool_order_replays_distinct_terms_traits_and_an_omitted_training_
             new_people.iloc[::-1],
         ),
     ):
-        plan = current.regressions[0]
+        plan = current.parameters.regressions[0]
         target = plan.targets[0]
         assert_array_equal(target.row_index, expected_rows)
         assert_array_equal(target.pool_index, expected_pools)
         assert plan.coefficient_positions.shape == ((4, 2) if by_group else (2, 2))
-        assert current.population.recipe["groups"] == ["reference", "other"]
-        layout = next(p for p in current.parameters if p.kind == "regression_coefficient")
+        assert current.design.population.labels.tolist() == ["reference", "other"]
+        layout = current.parameters.layouts["regression_coefficient"]
         entry_count = coefficients.size
         assert_array_equal(layout.entry_data.target_kind, ["theta"] * entry_count)
         assert_array_equal(layout.entry_data.scale, ["trait"] * entry_count)
@@ -2927,7 +2956,7 @@ def test_theta_pool_order_replays_distinct_terms_traits_and_an_omitted_training_
             prepared.coords["regression_coefficient_id"],
         )
         bindings, _ = build_regressions(
-            current.regressions,
+            current.parameters.regressions,
             {layout.kind: pt.as_tensor_variable(coefficients.ravel())},
         )
         actual = pytensor.function([], bindings[(-1, "theta")].mean, mode="JAX")()
@@ -2939,8 +2968,20 @@ def test_theta_pool_order_replays_distinct_terms_traits_and_an_omitted_training_
 
 
 def test_removed_preparation_aliases_are_not_exported():
-    assert not hasattr(fc, "prepare_data")
-    assert not hasattr(fc, "PreparedData")
+    from pyfcirt import data
+
+    removed = {
+        "prepare_data",
+        "PreparedInputs",
+        "FCDesignMapping",
+        "ItemDesignMapping",
+        "BlockSpec",
+        "ItemOverride",
+    }
+    for module in (fc, data):
+        assert "PreparedData" in module.__all__ and module.PreparedData is fc.PreparedData
+        assert removed.isdisjoint(module.__all__)
+        assert all(not hasattr(module, name) for name in removed)
 
 
 @pytest.mark.parametrize("person_id", ["pid", ("pid",)])
@@ -2950,11 +2991,10 @@ def test_factory_person_id_forms_retain_group_and_formula_alignment(
     formulae, person_id, grouped, mapping, monkeypatch
 ):
     from pyfcirt.covariates import design as covariate_design
-    from pyfcirt.data import design as grouping
-    from pyfcirt.data import regressions
+    from pyfcirt.data import design, regressions
 
     calls = []
-    align = grouping.align_rows
+    align = design.align_rows
     match = regressions.match_rows
 
     def count_alignment(data, keys, columns, context):
@@ -2965,7 +3005,7 @@ def test_factory_person_id_forms_retain_group_and_formula_alignment(
         calls.append(columns)
         return match(source, wanted, columns, context)
 
-    monkeypatch.setattr(grouping, "align_rows", count_alignment)
+    monkeypatch.setattr(design, "align_rows", count_alignment)
     monkeypatch.setattr(covariate_design, "align_rows", count_alignment)
     monkeypatch.setattr(regressions, "match_rows", count_match)
     source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
@@ -2993,18 +3033,19 @@ def test_factory_person_id_forms_retain_group_and_formula_alignment(
         arguments = dict(
             regressions="theta ~ age", person_data=people, id_columns={"person": person_id}
         )
-    state = fc.PreparedInputs.from_inputs(source, population=population, **arguments)
+    state = fc.PreparedData.from_inputs(source, population=population, **arguments)
     expected = [("person_id",), ("pid",)] if mapping else [("person_id",)]
     assert calls == expected
-    assert_array_equal(state.regressions[0].design.key_0, [1, 2, 3, 4])
+    assert_array_equal(state.parameters.regressions[0].design.key_0, [1, 2, 3, 4])
     center = 15.0 if grouped else 25.0
     assert_allclose(
-        state.regressions[0].design.X[:, 0], [10 - center, 20 - center, 30 - center, 40 - center]
+        state.parameters.regressions[0].design.X[:, 0],
+        [10 - center, 20 - center, 30 - center, 40 - center],
     )
-    assert_array_equal(state.population.person_group, [0, 0, 1, 1] if grouped else [0] * 4)
+    assert_array_equal(state.cohort.person_group, [0, 0, 1, 1] if grouped else [0] * 4)
     if not mapping:
         with pytest.raises(ValueError, match="one column"):
-            fc.PreparedInputs.from_inputs(
+            fc.PreparedData.from_inputs(
                 source,
                 population=population,
                 regressions="theta ~ age",
@@ -3031,15 +3072,15 @@ def test_generation_factory_binds_regressions_simulates_and_validates_final_poin
         item_data=pd.DataFrame({"item_id": list("abc"), "length": [2.0, 3.0, 4.0]}),
         purpose="generate",
     )
-    prepared = fc.PreparedInputs.from_inputs(source, **options)
+    prepared = fc.PreparedData.from_inputs(source, **options)
     model = fc.Model(prepared)
     generated = fc.simulate(model, random_seed=21)
-    assert generated.prepared.data.attrs["purpose"] == "observed"
-    assert len(generated.prepared.regressions) == 2
+    assert generated.prepared.observations.purpose == "observed"
+    assert len(generated.prepared.parameters.regressions) == 2
     assert len(fc.response_data(generated)) == 12
     point = generated.idata["parameters/generation"].to_dataset()
     assert "regression_coefficient" in point
-    fixed = fc.Model(fc.PreparedInputs.from_inputs(source, fixed_parameters=point, **options))
+    fixed = fc.Model(fc.PreparedData.from_inputs(source, fixed_parameters=point, **options))
     assert {rv.name for rv in fixed.build().free_RVs} == {"theta"}
     with pytest.raises(ValueError, match="before fitting or attaching"):
         fixed.add_regressions("theta ~ age", person_data=options["person_data"])

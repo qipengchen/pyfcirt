@@ -174,7 +174,7 @@ def test_native_four_pl_builds_ordered_asymptotes_and_fixed_scoring_target(fixed
         format="item_long",
     )
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             fc.ItemInput(
                 {"traits": {"A": ["a"]}},
                 answers,
@@ -197,7 +197,7 @@ def test_native_four_pl_builds_ordered_asymptotes_and_fixed_scoring_target(fixed
         model = fc.score_model(model, answers, parameters=point)
     graph = model.build()
     assert np.isfinite(graph.compile_logp(mode="JAX")(graph.initial_point(random_seed=91)))
-    blocks = {block.kind: block for block in model.prepared.blocks}
+    blocks = {block.kind: block for block in model.prepared.parameters.blocks}
     upper_rv = graph.named_vars.get(f"_parameter_{blocks['upper_asymptote'].binding_id}_raw")
     assert (upper_rv in graph.free_RVs) is not fixed
     if not fixed:
@@ -653,7 +653,7 @@ def test_high_level_declaration_native_target_and_real_prior_generation(
 
         monkeypatch.setattr(qmc, "Sobol", unexpected_nodes)
     data = declaration_input(declaration, kind)
-    model = fc.Model(fc.PreparedInputs.from_inputs(data))
+    model = fc.Model(fc.PreparedData.from_inputs(data))
     graph = model.build()
     assert np.isfinite(graph.compile_logp(mode="JAX")(graph.initial_point(random_seed=29)))
     initializations = dict(graph.rvs_to_initial_values)
@@ -662,7 +662,7 @@ def test_high_level_declaration_native_target_and_real_prior_generation(
     point = generated["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
     assert "theta" in point and not any(name.endswith("_raw") for name in point)
     assert all(np.isfinite(value.values).all() for value in point.data_vars.values())
-    for block in model.prepared.blocks:
+    for block in model.prepared.parameters.blocks:
         values = point[block.kind].values.ravel()[block.entry_index]
         if block.ordered:
             assert (np.diff(values, axis=-1) > 0).all()
@@ -676,7 +676,7 @@ def test_high_level_declaration_native_target_and_real_prior_generation(
             assert np.isfinite(values).all() and ((values >= 0) & (values <= 1)).all()
         else:
             assert np.issubdtype(values.dtype, np.integer)
-            category_count = model.prepared.data["constant_data"].sizes[response.batch.category_dim]
+            category_count = len(model.prepared.coords[response.batch.category_dim])
             assert ((values >= 0) & (values < category_count)).all()
     if declaration in {"TwoPLRank", "TIRT-beta_logit", "GGUM"}:
         fixed = fc.score_model(model, data.responses, parameters=point)
@@ -686,7 +686,7 @@ def test_high_level_declaration_native_target_and_real_prior_generation(
             is not model_runtime(model).bindings.parameters["theta"]
         )
         assert "posterior" not in fixed.idata
-        for layout in fixed.prepared.parameters:
+        for layout in fixed.prepared.parameters.layouts.values():
             if layout.fixed_for_scoring:
                 assert fixed.build()[layout.kind] is not graph[layout.kind]
         assert np.isfinite(
@@ -730,7 +730,7 @@ def test_dif_targets_feed_each_native_measurement_law(declaration, kind, targets
     prepared = model.prepared
     for slot in (slot for batch in prepared.batches for slot in batch.slots if slot.key in targets):
         assert slot.effects
-        layout = prepared.parameter_layouts[slot.kind]
+        layout = prepared.parameters.layouts[slot.kind]
         affected = slot.entry_index.ravel()[slot.effects[0].position]
         assert np.isnan(layout.fixed.ravel()[affected]).all()
         if slot.kind in {"location", "residual_variance", "response_precision", "loading"}:
@@ -775,10 +775,10 @@ def test_canonical_parameter_scatter_preserves_precision_and_fixed_entries(preci
             ),
             items={"a": {"model": common}, "b": {"model": common}},
         )
-        model = fc.Model(fc.PreparedInputs.from_inputs(source))
+        model = fc.Model(fc.PreparedData.from_inputs(source))
         graph = model.build()
         binding = model_runtime(model).bindings.parameters["loading"]
-        blocks = [block for block in model.prepared.blocks if block.kind == "loading"]
+        blocks = [block for block in model.prepared.parameters.blocks if block.kind == "loading"]
         assert len(blocks) == 2 and [block.shared for block in blocks] == [True, False]
         assert binding.type.shape == (2,)
         assert all(
@@ -793,7 +793,7 @@ def test_canonical_parameter_scatter_preserves_precision_and_fixed_entries(preci
         actual = evaluate(*[np.full(rv.type.shape, 2.25, dtype=precision) for rv in inputs])
         assert actual.dtype == np.dtype(precision)
         assert_allclose(actual, np.asarray([1.25, 0.75 if all_fixed else 2.25], dtype=precision))
-        layout = next(layout for layout in model.prepared.parameters if layout.kind == "loading")
+        layout = model.prepared.parameters.layouts["loading"]
         assert_allclose(actual[layout.fixed_flat], layout.fixed_value.astype(precision))
 
 

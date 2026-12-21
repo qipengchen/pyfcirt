@@ -447,17 +447,9 @@ def test_fixed_new_person_gtum_simulation_preserves_person_prior_shape():
     assert np.isfinite(truth["person_block_effect"]).all()
     (effect,) = generated.prepared.parameters.blocks_by_kind["person_block_effect"]
     assert tuple(effect.prior_shapes["person_block_effect"]) == (2,)
-    layout = next(
-        layout
-        for layout in generated.prepared.parameters.layouts.values()
-        if layout.kind == "person_block_effect"
-    )
+    layout = generated.prepared.parameters.layouts["person_block_effect"]
     assert layout.entry_data.component.values.tolist() == ["observation", "observation"]
-    reference = next(
-        layout
-        for layout in model.prepared.parameters.layouts.values()
-        if layout.kind == "person_block_effect"
-    )
+    reference = model.prepared.parameters.layouts["person_block_effect"]
     assert np.all(
         layout.entry_data.summary_default.values == reference.entry_data.summary_default.values[0]
     )

@@ -25,15 +25,30 @@ from tests.helpers import (
 )
 
 
-def test_first_preparation_publishes_parameters_from_the_original_builder(monkeypatch):
-    from pyfcirt.data.arrays import LayoutBuilder
+def test_first_preparation_compiles_once_and_publishes_the_encoded_plan(monkeypatch):
+    from pyfcirt.data import prepare
 
-    def reject_reimport(self, dataset):
-        pytest.fail("First preparation should reuse its existing LayoutBuilder")
+    compiled, encoded = [], []
+    compile_parameters = prepare.compile_parameters
+    encode_observations = prepare.encode_observations
 
-    monkeypatch.setattr(LayoutBuilder, "update", reject_reimport)
-    prepared = fc.PreparedInputs.from_inputs(mixed_inputs())
-    assert prepared.parameter_layouts["loading"].entry_data.sizes["loading_id"] > 0
+    def compile_once(*args, **kwargs):
+        plan = compile_parameters(*args, **kwargs)
+        compiled.append(plan)
+        return plan
+
+    def encode_once(design, cohort, plan, rows, **kwargs):
+        assert len(compiled) == 1 and plan is compiled[0]
+        observations = encode_observations(design, cohort, plan, rows, **kwargs)
+        encoded.append(observations)
+        return observations
+
+    monkeypatch.setattr(prepare, "compile_parameters", compile_once)
+    monkeypatch.setattr(prepare, "encode_observations", encode_once)
+    prepared = fc.PreparedData.from_inputs(mixed_inputs())
+    assert len(compiled) == len(encoded) == 1
+    assert prepared.parameters is compiled[0] and prepared.observations is encoded[0]
+    assert prepared.parameters.layouts["loading"].entry_data.sizes["loading_id"] == 11
 
 
 def test_fitted_regressions_release_caller_tables_and_replay_training_transform():
@@ -60,19 +75,19 @@ def test_canonical_one_pl_has_one_loading_and_many_item_uses_without_inactive_q_
         ),
         model=fc.DichotomousIRT(kind="1PL"),
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
-    loading = next(layout for layout in prepared.parameters if layout.kind == "loading")
+    prepared = fc.PreparedData.from_inputs(source)
+    loading = prepared.parameters.layouts["loading"]
     assert loading.dims == ("loading_id",) and loading.shape == (1,)
     assert loading.free_flat.tolist() == [0] and not loading.fixed_flat.size
-    uses = prepared.parameter_uses
+    uses = prepared.parameters.uses
     rows = uses.isel(parameter_use=uses.kind == "loading")
     assert rows.entry_index.values.tolist() == [0, 0, 0]
-    assert prepared.constant_data.unit_id.values[rows.unit_index.values].tolist() == ["a", "b", "c"]
+    assert prepared.design.unit_ids[rows.unit_index.values].tolist() == ["a", "b", "c"]
     assert rows.trait_index.values.tolist() == [0, 0, 1]
     assert "loading_id" in prepared.output_coords["loading_parameter_set_index"].dims
     assert "loading_item_index" not in prepared.output_coords
     assert "loading_trait_index" not in prepared.output_coords
-    xr.testing.assert_equal(prepared.result_metadata["parameter_uses"], prepared.parameter_uses)
+    xr.testing.assert_equal(prepared.result_metadata["parameter_uses"], prepared.parameters.uses)
 
 
 @pytest.mark.parametrize("family", ["MGPPM", "TwoPLRank", "GGUMRank", "TIRTRank"])
@@ -112,7 +127,7 @@ def test_canonical_ranking_catalogue_retains_supported_sizes_tasks_and_typed_ori
         if family == "TIRTRank"
         else {}
     )
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         fc.FCInput(
             design,
             fc.ResponseTable(answers, format="comparison_long"),
@@ -120,13 +135,13 @@ def test_canonical_ranking_catalogue_retains_supported_sizes_tasks_and_typed_ori
             response_format=task,
         )
     )
-    assert len({layout.kind for layout in prepared.parameters}) == len(prepared.parameters)
-    assert all("::" not in layout.kind for layout in prepared.parameters)
-    loading = next(layout for layout in prepared.parameters if layout.kind == "loading")
+    layouts = prepared.parameters.layouts
+    assert all(kind == layout.kind and "::" not in kind for kind, layout in layouts.items())
+    loading = prepared.parameters.layouts["loading"]
     assert loading.shape == (size,)
     assert loading.entry_data.statement_index.values.tolist() == list(range(size))
-    assert prepared.constant_data.statement_label.values.tolist() == statements
-    assert prepared.constant_data.sizes["obs"] == 1
+    assert prepared.design.statement_labels.tolist() == statements
+    assert prepared.design_dataset.sizes["obs"] == 1
     coords = prepared.output_coords
     assert coords["obs_person_id"].values.tolist() == [101]
     assert coords["obs_unit_index"].values.tolist() == [0]
@@ -153,17 +168,16 @@ def test_canonical_loading_catalogue_partitions_heterogeneous_native_priors_once
             "quad": source.blocks["quad"],
         },
     )
-    prepared = fc.PreparedInputs.from_inputs((source, items))
-    loading = [layout for layout in prepared.parameters if layout.kind == "loading"]
-    assert len(loading) == 1 and loading[0].shape == (11,)
-    assert prepared.parameter_layouts["loading"] is loading[0]
-    assert tuple(prepared.parameter_layouts) == tuple(layout.kind for layout in prepared.parameters)
-    blocks = [block for block in prepared.blocks if block.kind == "loading"]
+    prepared = fc.PreparedData.from_inputs((source, items))
+    layouts = prepared.parameters.layouts
+    assert layouts["loading"].shape == (11,)
+    assert tuple(layouts) == tuple(layout.kind for layout in layouts.values())
+    blocks = prepared.parameters.blocks_by_kind["loading"]
     assert len(blocks) >= 3
     assert len({type(block.priors["loading_magnitude"].owner.op) for block in blocks}) >= 2
     active = np.concatenate([block.entry_index.ravel() for block in blocks])
     assert set(active[active >= 0]) == set(range(11))
-    assert set(prepared.parameter_uses.kind.values) >= {"loading", "statement_intercept"}
+    assert set(prepared.parameters.uses.kind.values) >= {"loading", "statement_intercept"}
 
 
 @pytest.mark.parametrize(
@@ -192,7 +206,7 @@ def test_canonical_beta_block_has_pair_offsets_and_one_shared_precision(family, 
     options = {"link": link, "priors": {"response_precision": pm.Gamma.dist(alpha=8, beta=0.2)}}
     if family == "TIRT":
         options["loading_anchors"] = {statements[0]: 0.25, statements[1]: 0.3}
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         fc.FCInput(
             design,
             fc.ResponseTable(answers, format="comparison_long"),
@@ -201,15 +215,15 @@ def test_canonical_beta_block_has_pair_offsets_and_one_shared_precision(family, 
             scale=fc.UnitIntervalScale(),
         )
     )
-    layouts = {layout.kind: layout for layout in prepared.parameters}
+    layouts = prepared.parameters.layouts
     assert layouts["comparison_offset"].shape == (len(pairs),)
     assert layouts["response_precision"].shape == (1,)
     assert "threshold" not in layouts
-    assert prepared.constant_data.sizes["obs"] == len(pairs)
+    assert prepared.design_dataset.sizes["obs"] == len(pairs)
     np.testing.assert_array_equal(prepared.output_coords["obs_pair_index"], np.arange(len(pairs)))
     assert prepared.output_coords["obs_block_index"].values.tolist() == [0] * len(pairs)
-    uses = prepared.parameter_uses.where(
-        prepared.parameter_uses.kind == "response_precision", drop=True
+    uses = prepared.parameters.uses.where(
+        prepared.parameters.uses.kind == "response_precision", drop=True
     )
     assert np.unique(uses.entry_index.values).tolist() == [0]
 
@@ -253,7 +267,7 @@ def test_canonical_graded_block_keeps_pair_and_threshold_positions(
     options = (
         {"loading_anchors": {statements[0]: 1.0, statements[1]: 1.1}} if family == "TIRT" else {}
     )
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         fc.FCInput(
             design,
             fc.ResponseTable(answers, format="comparison_long"),
@@ -262,7 +276,7 @@ def test_canonical_graded_block_keeps_pair_and_threshold_positions(
             scale=fc.CategoryScale(tuple(range(category_count))),
         )
     )
-    thresholds = next(layout for layout in prepared.parameters if layout.kind == "threshold")
+    thresholds = prepared.parameters.layouts["threshold"]
     assert thresholds.shape == (len(pairs) * (category_count - 1),)
     np.testing.assert_array_equal(
         thresholds.entry_data.pair_index, np.repeat(np.arange(len(pairs)), category_count - 1)
@@ -270,7 +284,7 @@ def test_canonical_graded_block_keeps_pair_and_threshold_positions(
     np.testing.assert_array_equal(
         thresholds.entry_data.threshold_position, np.tile(np.arange(category_count - 1), len(pairs))
     )
-    assert prepared.constant_data.sizes["obs"] == len(pairs)
+    assert prepared.design_dataset.sizes["obs"] == len(pairs)
     (batch,) = prepared.batches
     assert batch.events.labels == tuple(range(category_count))
     expected_response = category_count - 2 if reverse_catalog else 1
@@ -279,7 +293,7 @@ def test_canonical_graded_block_keeps_pair_and_threshold_positions(
     pair_index = thresholds.entry_data.pair_index.values[slot.entry_index]
     for member in (0, 1):
         np.testing.assert_array_equal(
-            prepared.constant_data[f"pair_statement_{member + 1}"].values[pair_index],
+            prepared.design_dataset[f"pair_statement_{member + 1}"].values[pair_index],
             np.broadcast_to(batch.statement[:, member, None], pair_index.shape),
         )
     np.testing.assert_array_equal(
@@ -312,7 +326,7 @@ def test_public_identities_leave_construction_policies_in_metadata(reference):
     assert annotated.covariance.dims == ("chain", "draw", "trait", "trait_aux")
     entries = prepared.result_metadata["parameter_data/loading"]
     assert {"binding_id", "local_position", "domain", "fixed_value", "ordered"} <= set(entries)
-    for kind in (layout.kind for layout in prepared.parameters):
+    for kind in prepared.parameters.layouts:
         assert not any(
             f"{kind}_{field}" in annotated.coords
             for field in ("binding_id", "local_position", "fixed_for_scoring", "upper_limit")
@@ -320,8 +334,8 @@ def test_public_identities_leave_construction_policies_in_metadata(reference):
 
 
 def test_presentation_fields_are_independent_of_frozen_measurement_identity():
-    prepared = fc.PreparedInputs.from_inputs(mixed_inputs())
-    original = fc.PreparedInputs(prepared.data)
+    prepared = fc.PreparedData.from_inputs(mixed_inputs())
+    original = replace(prepared)
     published = prepared.result_metadata
     published["design"]["display_label"] = "Example analysis"
     published["categories"]["display_label"] = "Category legend"
@@ -334,8 +348,7 @@ def test_runtime_publishes_typed_parameters_and_batches_without_projection_recor
     features = pd.DataFrame({"person_id": [1, 2], "age": [20, 30]})
     model.add_regressions("theta ~ age", person_data=features)
     prepared = model.prepared
-    tree = prepared.data.copy(deep=False)
-    assert not tree["constant_data"].attrs.keys() & {
+    assert not prepared.design_dataset.attrs.keys() & {
         "parameters",
         "owners",
         "measurements",
@@ -345,11 +358,11 @@ def test_runtime_publishes_typed_parameters_and_batches_without_projection_recor
         "next_binding_id",
         "next_regression_id",
     }
-    runtime = fc.PreparedInputs(tree)
-    assert runtime.parameter_layouts is prepared.parameter_layouts
-    assert runtime.population is prepared.population
-    assert runtime.theta_regression is prepared.theta_regression
-    assert runtime.parameter_uses is prepared.parameter_uses
+    runtime = replace(prepared)
+    assert runtime.parameters.layouts is prepared.parameters.layouts
+    assert runtime.parameters.population is prepared.parameters.population
+    assert runtime.parameters.theta_regression is prepared.parameters.theta_regression
+    assert runtime.parameters.uses is prepared.parameters.uses
     assert runtime.calibration_identity == prepared.calibration_identity
     assert runtime.scoring_batch_identity == prepared.scoring_batch_identity
     assert all(not batch.person.flags.writeable for batch in runtime.batches)
@@ -359,9 +372,9 @@ def test_annotation_selects_parameter_and_observation_identities_on_their_output
     model, point = reference
     prepared = model.prepared
     full = point[["loading"]].assign(
-        response=("obs", np.arange(prepared.constant_data.sizes["obs"]))
+        response=("obs", np.arange(prepared.design_dataset.sizes["obs"]))
     )
-    full = full.assign_coords(obs=prepared.constant_data.obs)
+    full = full.assign_coords(obs=prepared.design_dataset.obs)
     expected = prepared.annotate_coordinates(full).isel(loading_id=[4, 1], obs=[3, 0])
     subset = full.isel(loading_id=[4, 1], obs=[3, 0])
     xr.testing.assert_identical(prepared.annotate_coordinates(subset), expected)
@@ -434,7 +447,7 @@ def test_unobserved_statement_warning_preserves_the_design_and_references(model,
     )
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
-        state = fc.PreparedInputs.from_inputs(
+        state = fc.PreparedData.from_inputs(
             fc.FCInput(design, fc.ResponseTable(answers, format="comparison_long"), model=model)
         )
     notices = [w for w in recorded if "Statements without observed comparisons" in str(w.message)]
@@ -442,7 +455,7 @@ def test_unobserved_statement_warning_preserves_the_design_and_references(model,
     if notices:
         assert "['S1']" in str(notices[0].message)
         assert "Remove unused entries" in str(notices[0].message)
-    layout = next(layout for layout in state.parameters if layout.kind == "residual_variance")
+    layout = state.parameters.layouts["residual_variance"]
     np.testing.assert_array_equal(layout.fixed_flat, [0])
     np.testing.assert_array_equal(layout.fixed, [0.5, np.nan, np.nan])
 
@@ -465,7 +478,7 @@ def test_explicit_references_do_not_hide_an_unobserved_statement():
     )
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             fc.FCInput(
                 design,
                 fc.ResponseTable(answers, format="comparison_long"),
@@ -495,7 +508,7 @@ def test_a_statement_observed_in_another_block_is_not_reported_for_deletion():
     )
     with warnings.catch_warnings(record=True) as recorded:
         warnings.simplefilter("always")
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             fc.FCInput(
                 design,
                 fc.ResponseTable(answers, format="comparison_long"),
@@ -519,22 +532,22 @@ def test_complete_mixed_schedule_roundtrip_preserves_frozen_design(reference):
     schedule = fc.generation_schedule(model, [7, 8]).isel(schedule=slice(None, None, -1))
     parameters = validate_parameters(model.prepared, point.drop_dims("person"), scoring=True)
     state = prepare_generation(model.prepared, schedule, fixed_parameters=parameters)
-    xr.testing.assert_identical(state.data["fixed_parameters"].to_dataset(), parameters)
-    assert state.data.attrs["purpose"] == "generate"
-    assert state.data["constant_data"].person.values.tolist() == [7, 8]
-    assert state.data["constant_data"].sizes["obs"] == 10
-    assert state.data["observed_data"].data_vars.keys() >= {"response_status"}
+    xr.testing.assert_identical(state.fixed_parameters, parameters)
+    assert state.observations.purpose == "generate"
+    assert state.cohort.people.tolist() == [7, 8]
+    assert state.design_dataset.sizes["obs"] == 10
+    assert state.observed_data.data_vars.keys() >= {"response_status"}
     values = xr.Dataset(
         {
             b.response_name: (
                 b.obs_dim,
-                np.zeros(state.data["constant_data"].sizes[b.obs_dim], dtype=int),
+                np.zeros(len(state.coords[b.obs_dim]), dtype=int),
             )
             for b in state.batches
         }
     )
     result = prepare_generated(state, values)
-    assert result.data["constant_data"].sizes["obs"] == 10
+    assert result.design_dataset.sizes["obs"] == 10
     for prepared in (state, result):
         observed = prepared.observed_data
         parents = observed.response_administration_index.values
@@ -544,15 +557,17 @@ def test_complete_mixed_schedule_roundtrip_preserves_frozen_design(reference):
         np.testing.assert_array_equal(
             observed.administration_unit.values[parents], observed.response_unit
         )
-        constant = prepared.constant_data
+        constant = prepared.design_dataset
         np.testing.assert_array_equal(
             parents[constant.observation_source_response_row_index.values],
             constant.obs_input_event_index.values[constant.observation_source_obs_index.values],
         )
-    assert "parameters" not in result.data
+    assert "parameters" not in result.result_metadata
     xr.testing.assert_identical(model.idata, before)
     item = next(
-        b for b in state.batches if state.constant_data.unit_channel.values[b.unit_index] == "items"
+        b
+        for b in state.batches
+        if state.design_dataset.unit_channel.values[b.unit_index] == "items"
     )
     with pytest.raises(ValueError, match="Generated values are missing"):
         prepare_generated(state, values.drop_vars(item.response_name))
@@ -566,8 +581,8 @@ def test_generation_schedule_detaches_borrowed_state(regression, same_people):
         model.add_regressions(
             "theta ~ x", person_data=pd.DataFrame({"person_id": [1, 2], "x": [1.0, 3.0]})
         )
-    constant = model.prepared.constant_data
-    before = runtime_snapshot(model.prepared)
+    prepared = model.prepared
+    before = runtime_snapshot(prepared)
     people = [1, 2] if same_people else [7, 8]
     person_data = (
         pd.DataFrame({"person_id": people, "x": [5.0, 9.0]})
@@ -575,27 +590,32 @@ def test_generation_schedule_detaches_borrowed_state(regression, same_people):
         else None
     )
     schedule = fc.generation_schedule(model, people, person_data=person_data)
-    recipe = model.prepared.population.recipe
-    assert schedule.attrs["population_recipe"] is not recipe
-    assert schedule.attrs["population_recipe"]["groups"] is not recipe["groups"]
-    for name in ("unit", "unit_id", "unit_channel", "theta_predictor", "person_group"):
-        assert not np.shares_memory(schedule[name].values, constant[name].values)
+    recipe = prepared.design.population.recipe(prepared.parameters.population.regression_name)
+    assert schedule.attrs["population_recipe"] == recipe
+    for name, values in {
+        "unit": prepared.coords["unit"],
+        "unit_id": prepared.design.unit_ids,
+        "unit_channel": prepared.design.unit_channels,
+        "theta_predictor": prepared.coords["theta_predictor"],
+        "person_group": prepared.cohort.person_group,
+    }.items():
+        assert not np.shares_memory(schedule[name].values, values)
     if regression:
         assert not np.shares_memory(
-            schedule.predictors.values, model.prepared.data["covariates/r0"].X.values
+            schedule.predictors.values, prepared.parameters.theta_regression.design.X.values
         )
         schedule.predictors.values[:] = 99.0
     schedule.person_group.values[:] = -1
     schedule.unit_id.values[0] = "changed"
     schedule.unit_channel.values[0] = "changed"
     schedule.attrs["population_recipe"]["groups"].append("changed")
-    xr.testing.assert_identical(model.prepared.data, before)
+    xr.testing.assert_identical(runtime_snapshot(prepared), before)
 
     drifted = fc.generation_schedule(model, people, person_data=person_data)
     drifted.attrs["population_recipe"]["groups"].append("changed")
     with pytest.raises(ValueError, match="frozen population recipe"):
         prepare_generation(model.prepared, drifted)
-    xr.testing.assert_identical(model.prepared.data, before)
+    xr.testing.assert_identical(runtime_snapshot(prepared), before)
 
 
 def test_mixed_native_and_comparison_schedules_preserve_full_event_support():
@@ -629,13 +649,12 @@ def test_mixed_native_and_comparison_schedules_preserve_full_event_support():
             },
         },
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     state = prepare_generation(model.prepared, fc.generation_schedule(model, ["new", "new2"]))
-    constant = state.data["constant_data"]
     expected_support = {"rank": 6, "pick": 3, "mole": 12, "pair": 2}
     values = {}
     for batch in state.batches:
-        unit = constant.unit_id.values[batch.unit_index]
+        unit = state.design.unit_ids[batch.unit_index]
         assert len(batch.events.labels) == expected_support[unit]
         if unit != "pair":
             assert batch.projected_pairs is None
@@ -757,7 +776,7 @@ def test_scoring_one_channel_marks_the_other_not_administered(reference):
         frame=answers.frame.assign(person_id=answers.frame.person_id.map({1: "203", 2: "101"})),
     )
     admin = answers.frame[["person_id", "item_id"]].assign(status="answered", channel="items")
-    design = model.prepared.constant_data
+    design = model.prepared.design_dataset
     item_units = np.flatnonzero(design.unit_channel.values == "items")
     units = item_units[design.get_index("item").get_indexer(admin.item_id)]
     people = pd.Index(["203", "101"], dtype=object)
@@ -778,9 +797,9 @@ def test_scoring_one_channel_marks_the_other_not_administered(reference):
     observed = scored.prepared.observed_data
     xr.testing.assert_identical(indexed_scored.prepared.observed_data, observed)
     assert indexed_scored.prepared.scoring_batch_identity == scored.prepared.scoring_batch_identity
-    assert indexed_scored.prepared.constant_data.person.values.tolist() == ["203", "101"]
+    assert indexed_scored.prepared.cohort.people.tolist() == ["203", "101"]
     assert (observed.administration_status.values == "not_administered").sum() == 6
-    assert indexed_scored.prepared.constant_data.sizes["obs"] == 3
+    assert indexed_scored.prepared.design_dataset.sizes["obs"] == 3
     block = design.block.values[0]
     missing = pd.DataFrame({"person_id": ["203"], "block_id": [block], "status": ["missing"]})
     labelled = {"items": admin.drop(columns="channel"), "fc": missing}
@@ -848,7 +867,7 @@ def test_final_parameter_axes_can_be_reordered_and_transposed(reference):
     checked = validate_parameters(model.prepared, value)
     xr.testing.assert_identical(checked[["covariance"]], point[["covariance"]])
     with pytest.raises(TypeError):
-        fc.PreparedInputs.from_inputs(mixed_inputs(), population={})
+        fc.PreparedData.from_inputs(mixed_inputs(), population={})
 
 
 @pytest.mark.parametrize(
@@ -863,32 +882,34 @@ def test_final_parameter_axes_can_be_reordered_and_transposed(reference):
 )
 def test_identification_declarations_must_refer_to_valid_statements(model):
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(pair_input(model=model))
+        fc.PreparedData.from_inputs(pair_input(model=model))
 
 
 def test_same_trait_tirt_anchor_and_theta_residual_scale_rules_are_explicit():
     source = pair_input(model=fc.TIRT())
     source = replace(source, design={"traits": {"A": ["a", "b"]}, "blocks": {"pair": ["a", "b"]}})
-    prepared = fc.PreparedInputs.from_inputs(source)
-    layouts = {layout.kind: layout for layout in prepared.parameters}
+    prepared = fc.PreparedData.from_inputs(source)
+    layouts = prepared.parameters.layouts
     np.testing.assert_array_equal(layouts["loading"].fixed, [1.0, np.nan])
     np.testing.assert_array_equal(layouts["residual_variance"].fixed, [0.5, 0.5])
     for model in (fc.MGPPM(), fc.TIRTRank()):
         with pytest.raises(ValueError, match="loading anchor"):
-            fc.PreparedInputs.from_inputs(replace(source, model=model))
-    fixed = fc.PreparedInputs.from_inputs(replace(source, model=fc.TIRT(residuals="fixed")))
-    assert next(
-        layout for layout in fixed.parameters if layout.kind == "residual_variance"
-    ).fixed.tolist() == [0.5, 0.5]
+            fc.PreparedData.from_inputs(replace(source, model=model))
+    fixed = fc.PreparedData.from_inputs(replace(source, model=fc.TIRT(residuals="fixed")))
+    assert fixed.parameters.layouts["residual_variance"].fixed.tolist() == [0.5, 0.5]
 
 
 def test_fixed_templates_keep_final_coordinates_and_readonly_index_views():
-    prepared = fc.PreparedInputs.from_inputs(mixed_inputs())
-    constant = prepared.constant_data
-    for layout in prepared.parameters:
-        template = constant[f"{layout.kind}_fixed_value"]
-        assert template.dims == layout.dims
-        assert template.shape == layout.shape
+    prepared = fc.PreparedData.from_inputs(mixed_inputs())
+    for layout in prepared.parameters.layouts.values():
+        entry = layout.entry_data
+        template = entry.fixed_value
+        if template.dims == (f"{layout.kind}_entry",):
+            assert tuple(entry.attrs["parameter_dims"]) == layout.dims
+            assert tuple(entry.attrs["parameter_shape"]) == layout.shape
+        else:
+            assert template.dims == layout.dims
+        assert layout.fixed.shape == tuple(len(prepared.coords[dim]) for dim in layout.dims)
         np.testing.assert_array_equal(layout.free_flat, np.flatnonzero(np.isnan(template)))
         np.testing.assert_array_equal(layout.fixed_flat, np.flatnonzero(~np.isnan(template)))
         np.testing.assert_array_equal(
@@ -919,14 +940,15 @@ def test_mixed_binary_graph_uses_canonical_bounds_without_reading_local_constrai
         pytest.fail("Native construction read a preparation-only constraint")
 
     with monkeypatch.context() as patch:
-        patch.setattr("pyfcirt.data.coordinates.block_constraint", unexpected_constraint)
+        patch.setattr("pyfcirt.data.prepare.resolve_structure", unexpected_constraint)
+        patch.setattr("pyfcirt.data.prepare.compile_parameters", unexpected_constraint)
         model.build()
 
     lower, upper = (
-        model.prepared.parameter_layouts[name].entry_data
+        model.prepared.parameters.layouts[name].entry_data
         for name in ("lower_asymptote", "upper_asymptote")
     )
-    blocks = model.prepared.blocks_by_kind["upper_asymptote"]
+    blocks = model.prepared.parameters.blocks_by_kind["upper_asymptote"]
     (block,) = (block for block in blocks if len(block.free_flat))
     lower_kind, indices, limit = block.bounds
     assert (lower_kind, limit) == ("lower_asymptote", 1.0)
@@ -954,7 +976,7 @@ def test_item_fixed_provenance_distinguishes_design_structure_and_model(spec):
             "fix_loading": [0.7, np.nan],
         }
     )
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         fc.ItemInput(
             design,
             fc.ResponseTable(
@@ -965,7 +987,7 @@ def test_item_fixed_provenance_distinguishes_design_structure_and_model(spec):
             categories=(0, 1) if isinstance(spec, fc.DichotomousIRT) else (0, 1, 2),
         )
     )
-    for layout in prepared.parameters:
+    for layout in prepared.parameters.layouts.values():
         assert layout.fixed_source.shape == layout.fixed_flat.shape
         assert np.all(layout.fixed_source != "")
         assert "inactive" not in layout.fixed_source
@@ -1004,7 +1026,7 @@ def test_item_fixed_provenance_distinguishes_design_structure_and_model(spec):
 )
 def test_model_support_is_checked_even_without_graph_construction(source):
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(source)
+        fc.PreparedData.from_inputs(source)
 
 
 @pytest.mark.parametrize(
@@ -1067,15 +1089,14 @@ def test_model_support_is_checked_even_without_graph_construction(source):
     ],
 )
 def test_fixed_parameter_mathematical_domains_are_enforced(source, key, values):
-    prepared = fc.PreparedInputs.from_inputs(source)
-    constant = prepared.constant_data
+    prepared = fc.PreparedData.from_inputs(source)
     kind = "threshold" if key == "thresholds" else key
-    layout = next(layout for layout in prepared.parameters if layout.kind == kind)
+    layout = prepared.parameters.layouts[kind]
     dims = layout.dims
     value = xr.DataArray(
         np.asarray(values).reshape(layout.shape),
         dims=dims,
-        coords={dim: constant[dim] for dim in dims},
+        coords={dim: prepared.coords[dim] for dim in dims},
     )
     with pytest.raises(ValueError):
         validate_parameters(prepared, value.to_dataset(name=layout.kind))
@@ -1088,8 +1109,8 @@ def test_final_loading_values_retain_a_user_prior_that_relaxes_orientation():
         n_persons=1,
     ).data
     with pytest.warns(UserWarning, match="relaxes the default orientation"):
-        prepared = fc.PreparedInputs.from_inputs(source)
-    layout = next(p for p in prepared.parameters if p.kind == "loading")
+        prepared = fc.PreparedData.from_inputs(source)
+    layout = prepared.parameters.layouts["loading"]
     values = np.where(np.isnan(layout.fixed), -0.7, layout.fixed)
     point = xr.DataArray(
         values, dims=layout.dims, coords={dim: prepared.coords[dim] for dim in layout.dims}
@@ -1099,12 +1120,9 @@ def test_final_loading_values_retain_a_user_prior_that_relaxes_orientation():
 
 def test_unfolding_orientation_and_zero_baseline_are_enforced_with_free_steps():
     source = fc.load_example("single_unfolding", model="GGUM").data
-    prepared = fc.PreparedInputs.from_inputs(source)
-    constant = prepared.constant_data
-    location = next(layout for layout in prepared.parameters if layout.kind == "location")
-    threshold = next(
-        layout for layout in prepared.parameters if layout.kind == "category_threshold"
-    )
+    prepared = fc.PreparedData.from_inputs(source)
+    location = prepared.parameters.layouts["location"]
+    threshold = prepared.parameters.layouts["category_threshold"]
     first_category_entries = np.flatnonzero(threshold.entry_data.item_index.values == 0)
     valid_thresholds = np.where(np.isnan(threshold.fixed), 0.2, threshold.fixed)
     for layout, values in (
@@ -1121,7 +1139,7 @@ def test_unfolding_orientation_and_zero_baseline_are_enforced_with_free_steps():
         value = xr.DataArray(
             actual.reshape(layout.shape),
             dims=dims,
-            coords={dim: constant[dim] for dim in dims},
+            coords={dim: prepared.coords[dim] for dim in dims},
         )
         with pytest.raises(ValueError):
             validate_parameters(prepared, value.to_dataset(name=layout.kind))
@@ -1129,7 +1147,9 @@ def test_unfolding_orientation_and_zero_baseline_are_enforced_with_free_steps():
         actual = valid_thresholds.copy()
         actual[first_category_entries] = values
         point = xr.DataArray(
-            actual, dims=threshold.dims, coords={dim: constant[dim] for dim in threshold.dims}
+            actual,
+            dims=threshold.dims,
+            coords={dim: prepared.coords[dim] for dim in threshold.dims},
         ).to_dataset(name=threshold.kind)
         xr.testing.assert_identical(validate_parameters(prepared, point)[[threshold.kind]], point)
 
@@ -1151,14 +1171,14 @@ def test_mixed_rank_and_graded_shared_statements_require_compatible_priors():
             "graded": {"response_format": None, "scale": fc.CategoryScale(("low", "equal", "high"))}
         },
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
-    (intercept,) = prepared.blocks_by_kind["statement_intercept"]
+    prepared = fc.PreparedData.from_inputs(source)
+    (intercept,) = prepared.parameters.blocks_by_kind["statement_intercept"]
     assert intercept.prior_role_index.tolist() == [
         "ranking_intercept",
         "graded_intercept",
     ]
     with pytest.raises(ValueError, match="matching intercept priors"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(
                 source,
                 model=fc.MGPPM(priors={"ranking_intercept": pm.Normal.dist(mu=0, sigma=1)}),
@@ -1176,12 +1196,12 @@ def test_group_mean_directions_are_observed_by_item_measurements(model):
         ),
         model=model,
     )
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         source,
         population=fc.PopulationSpec(group="cohort", reference_group="first"),
         person_data=pd.DataFrame({"person_id": ["p", "q"], "cohort": ["first", "second"]}),
     )
-    assert state.data["constant_data"].population_group.values.tolist() == ["first", "second"]
+    assert state.design_dataset.population_group.values.tolist() == ["first", "second"]
 
 
 @pytest.mark.parametrize("traits", [1, 2])
@@ -1197,7 +1217,7 @@ def test_population_templates_keep_reference_labels_and_scoring_conditions(trait
             format="item_long",
         ),
     )
-    prepared = fc.PreparedInputs.from_inputs(
+    prepared = fc.PreparedData.from_inputs(
         source,
         population=fc.PopulationSpec(
             group="site" if grouped else None,
@@ -1206,7 +1226,7 @@ def test_population_templates_keep_reference_labels_and_scoring_conditions(trait
         ),
         person_data=pd.DataFrame({"person_id": ["p", "q"], "site": ["other", "reference"]}),
     )
-    layouts = {layout.kind: layout for layout in prepared.parameters}
+    layouts = prepared.parameters.layouts
     matrix_shape = (2, traits, traits) if grouped else (traits, traits)
     correlation = np.full(matrix_shape, np.nan)
     covariance = np.full(matrix_shape, np.nan)
@@ -1232,10 +1252,12 @@ def test_population_templates_keep_reference_labels_and_scoring_conditions(trait
         np.testing.assert_array_equal(layouts[key].fixed_source, "identification")
         assert layouts[key].fixed_for_scoring == (key in {"population_mean", "covariance"})
     assert (
-        next(block for block in prepared.population.blocks if block.kind == "covariance").prior_role
+        next(
+            block for block in prepared.parameters.population.blocks if block.kind == "covariance"
+        ).prior_role
         is None
     )
-    assert set(prepared.population.specification.priors) == (
+    assert set(prepared.parameters.population.specification.priors) == (
         ({"trait_correlation"} if traits > 1 else set())
         | ({"population_mean"} if grouped else set())
         | ({"population_sd"} if grouped and scale == "group" else set())
@@ -1252,7 +1274,7 @@ def test_binary_category_count_is_checked_for_an_unobserved_item():
         categories=(0, 1, 2),
     )
     with pytest.raises(ValueError, match="complete item categories"):
-        fc.PreparedInputs.from_inputs(source)
+        fc.PreparedData.from_inputs(source)
 
 
 def test_one_pl_estimates_one_shared_loading_and_preserves_inactive_zeros():
@@ -1267,7 +1289,7 @@ def test_one_pl_estimates_one_shared_loading_and_preserves_inactive_zeros():
         fc.ResponseTable(answers, format="item_long"),
         model=fc.DichotomousIRT(kind="1PL"),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs))
     model.set_priors({"items.loading_magnitude": pm.LogNormal.dist(mu=0.1, sigma=0.2)})
     native = model.build()
     raw = [rv for rv in native.free_RVs if rv in ancestors([native["loading"]])]
@@ -1278,7 +1300,7 @@ def test_one_pl_estimates_one_shared_loading_and_preserves_inactive_zeros():
     for batch in model.prepared.batches:
         slot = next(slot for slot in batch.slots if slot.kind == "loading")
         assert slot.entry_index.ravel().tolist() == [0]
-    (block,) = model.prepared.blocks_by_kind["loading"]
+    (block,) = model.prepared.parameters.blocks_by_kind["loading"]
     assert block.entry_index.ravel().tolist().count(-1) == 3
     assert block.entry_index.ravel().tolist().count(0) == 3
     invalid = xr.Dataset(
@@ -1296,18 +1318,18 @@ def test_one_pl_estimates_one_shared_loading_and_preserves_inactive_zeros():
             "items.loading_magnitude ~ feature", item_data=design.assign(feature=[0, 1, 2])
         )
     fixed = design.assign(fix_loading=[np.nan, np.nan, 0.7])
-    prepared = fc.PreparedInputs.from_inputs(replace(inputs, design=fixed))
-    loading = next(layout for layout in prepared.parameters if layout.kind == "loading")
+    prepared = fc.PreparedData.from_inputs(replace(inputs, design=fixed))
+    loading = prepared.parameters.layouts["loading"]
     np.testing.assert_array_equal(loading.entry_data.local_position, [5])
     common = fc.Model(prepared).build()
     assert not any(rv in ancestors([common["loading"]]) for rv in common.free_RVs)
     np.testing.assert_allclose(pm.draw(common["loading"]), [0.7])
     with pytest.raises(ValueError, match="common fix_loading"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             replace(inputs, design=design.assign(fix_loading=[0.7, 0.8, np.nan]))
         )
     with pytest.raises(ValueError, match="positive"):
-        fc.PreparedInputs.from_inputs(replace(inputs, design=design.assign(fix_loading=0.0)))
+        fc.PreparedData.from_inputs(replace(inputs, design=design.assign(fix_loading=0.0)))
 
 
 def test_fixed_one_pl_owner_does_not_block_other_item_loading_regressions():
@@ -1324,12 +1346,12 @@ def test_fixed_one_pl_owner_does_not_block_other_item_loading_regressions():
         model="DichotomousIRT",
         items={"a": {"model": fc.DichotomousIRT(kind="1PL")}},
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs))
     model.add_regressions(
         "items.loading_magnitude ~ feature",
         item_data=pd.DataFrame({"item_id": ["a", "b", "c"], "feature": [0, 1, 2]}),
     )
-    assert model.prepared.regressions
+    assert model.prepared.parameters.regressions
     assert "regression_coefficient" in model.build().named_vars
 
 
@@ -1345,7 +1367,7 @@ def test_shared_one_pl_items_expose_an_unobserved_trait_contrast():
         model=fc.DichotomousIRT(kind="1PL"),
     )
     with pytest.raises(ValueError, match="likelihood-blind"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             source,
             population=fc.PopulationSpec(group="cohort"),
             person_data=pd.DataFrame({"person_id": ["p", "q"], "cohort": ["first", "second"]}),
@@ -1376,11 +1398,11 @@ def test_tirt_group_means_depend_on_fixed_pair_loading_directions(anchors, ident
     )
     options["person_data"] = pd.DataFrame({"person_id": ["p", "q"], "cohort": ["first", "second"]})
     if identified:
-        prepared = fc.PreparedInputs.from_inputs(source, **options)
-        assert prepared.parameter_layouts["population_mean"].free_flat.tolist() == [1]
+        prepared = fc.PreparedData.from_inputs(source, **options)
+        assert prepared.parameters.layouts["population_mean"].free_flat.tolist() == [1]
     else:
         with pytest.raises(ValueError, match="likelihood-blind"):
-            fc.PreparedInputs.from_inputs(source, **options)
+            fc.PreparedData.from_inputs(source, **options)
 
 
 @pytest.mark.parametrize("model", [fc.TIRT(), fc.GTUM(block_effect=True)])
@@ -1404,42 +1426,42 @@ def test_comparison_generation_schedules_keep_all_pairs_and_fresh_person_layouts
         response_format=None,
         scale=fc.CategoryScale((0, 1, 2)),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     schedule = fc.generation_schedule(model, [7, 8])
     assert schedule.sizes["schedule"] == 6
     np.testing.assert_array_equal(schedule.schedule_person, [0, 0, 0, 1, 1, 1])
     np.testing.assert_array_equal(schedule.schedule_statement_1, [0, 0, 1, 0, 0, 1])
     np.testing.assert_array_equal(schedule.schedule_statement_2, [1, 2, 2, 1, 2, 2])
     state = prepare_generation(model.prepared, schedule)
-    assert state.data["constant_data"].sizes["obs"] == 6
+    assert state.design_dataset.sizes["obs"] == 6
     assert len(state.batches) == 1
     if isinstance(source.model, fc.GTUM):
-        (effect,) = state.blocks_by_kind["person_block_effect"]
+        (effect,) = state.parameters.blocks_by_kind["person_block_effect"]
         assert effect.free_flat.size == 2
         assert tuple(effect.prior_shapes["person_block_effect"]) == (2,)
         assert np.shares_memory(
-            state.parameter_layouts["loading"].fixed,
-            model.prepared.parameter_layouts["loading"].fixed,
+            state.parameters.layouts["loading"].fixed,
+            model.prepared.parameters.layouts["loading"].fixed,
         )
         xr.testing.assert_identical(
-            state.parameter_uses.where(
-                state.parameter_uses.kind != "person_block_effect", drop=True
+            state.parameters.uses.where(
+                state.parameters.uses.kind != "person_block_effect", drop=True
             ),
-            model.prepared.parameter_uses.where(
-                model.prepared.parameter_uses.kind != "person_block_effect", drop=True
+            model.prepared.parameters.uses.where(
+                model.prepared.parameters.uses.kind != "person_block_effect", drop=True
             ),
         )
         relabelled = prepare_generation(model.prepared, fc.generation_schedule(model, [7]))
-        (original,) = model.prepared.blocks_by_kind["person_block_effect"]
-        (reused,) = relabelled.blocks_by_kind["person_block_effect"]
-        assert relabelled.constant_data.person.values.tolist() == [7]
-        assert model.prepared.constant_data.person.values.tolist() == ["p"]
+        (original,) = model.prepared.parameters.blocks_by_kind["person_block_effect"]
+        (reused,) = relabelled.parameters.blocks_by_kind["person_block_effect"]
+        assert relabelled.cohort.people.tolist() == [7]
+        assert model.prepared.cohort.people.tolist() == ["p"]
         assert np.shares_memory(reused.entry_index, original.entry_index)
     reversed_schedule = schedule.copy(deep=True)
     reversed_schedule.schedule_statement_1.values[0] = 1
     reversed_schedule.schedule_statement_2.values[0] = 0
     reversed_state = prepare_generation(model.prepared, reversed_schedule)
-    rows = reversed_state.data["observed_data"]
+    rows = reversed_state.observed_data
     assert rows.response_statement_1.values[0] == 0
     assert rows.response_statement_2.values[0] == 1
     assert rows.response_source_statement_1.values[0] == 1
@@ -1460,7 +1482,7 @@ def test_generated_response_values_must_match_frozen_event_arrays(reference, pro
         {
             batch.response_name: (
                 batch.obs_dim,
-                np.zeros(state.data["constant_data"].sizes[batch.obs_dim], dtype=int),
+                np.zeros(len(state.coords[batch.obs_dim]), dtype=int),
             )
             for batch in state.batches
         }
@@ -1501,12 +1523,12 @@ def test_decoded_pick_does_not_answer_an_explicitly_refused_comparison():
         model=fc.MGPPM(),
         response_format="pick",
     )
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     (batch,) = state.batches
     code = batch.events.labels.index((2, None, None))
     result = prepare_generated(state, xr.Dataset({batch.response_name: (batch.obs_dim, [code])}))
     observed = result.observed_data
-    design = result.constant_data
+    design = result.design_dataset
     assert sorted(observed.response_status.values) == ["answered", "refused"]
     assert design.sizes["obs"] == 1 and design.sizes["observation_source"] == 2
     (encoded,) = result.batches
@@ -1534,7 +1556,7 @@ def test_generated_rows_keep_canonical_values_and_original_pair_direction(contin
             "response": [0.25 if continuous else "high"],
         }
     )
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         replace(source, responses=fc.ResponseTable(table, format="comparison_long"))
     )
     batch = state.batches[0]
@@ -1545,7 +1567,7 @@ def test_generated_rows_keep_canonical_values_and_original_pair_direction(contin
     assert rows.response.tolist() == (raw if direct else ["low"])
     generated = prepare_generated(state, values)
     assert generated.batches[0].y.tolist() == raw
-    assert generated.constant_data.observation_source_response_row_index.values.tolist() == [0]
+    assert generated.design_dataset.observation_source_response_row_index.values.tolist() == [0]
     decoded = generated_pair_frame(state, values)
     assert decoded.statement_1.tolist() == ["a"]
     assert decoded.statement_2.tolist() == ["b"]
@@ -1571,7 +1593,7 @@ def test_generated_item_keeps_native_code_and_recorded_nonresponse():
         model=fc.GPCM(),
         categories=(1, 2, 3),
     )
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     (batch,) = state.batches
     values = xr.Dataset({batch.response_name: (batch.obs_dim, [2])})
     _, rows = generated_rows(state, values)
@@ -1581,21 +1603,22 @@ def test_generated_item_keeps_native_code_and_recorded_nonresponse():
     assert generated.batches[0].events.labels == (1, 2, 3)
     assert generated.batches[0].y.tolist() == [2]
     assert generated.observed_data.response_status.values.tolist() == ["answered", "missing"]
-    assert generated.constant_data.observation_source_response_row_index.values.tolist() == [0]
+    assert generated.design_dataset.observation_source_response_row_index.values.tolist() == [0]
 
 
 @pytest.mark.parametrize("lower,upper", [(0.5, 0.5), (0.7, 0.2), (0.1, 0.9), (0.0, 1.0)])
 def test_fixed_asymptotes_must_form_an_ordered_probability_interval(lower, upper):
     source = fc.load_example("single_binary", model=fc.DichotomousIRT(kind="4PL")).data
-    prepared = fc.PreparedInputs.from_inputs(source)
-    constant = prepared.constant_data
-    layouts = prepared.parameters
+    prepared = fc.PreparedData.from_inputs(source)
+    layouts = prepared.parameters.layouts
     values = {}
     for key, value in (("lower_asymptote", lower), ("upper_asymptote", upper)):
-        layout = next(layout for layout in layouts if layout.kind == key)
+        layout = layouts[key]
         dims = layout.dims
         values[layout.kind] = xr.DataArray(
-            np.full(layout.shape, value), dims=dims, coords={dim: constant[dim] for dim in dims}
+            np.full(layout.shape, value),
+            dims=dims,
+            coords={dim: prepared.coords[dim] for dim in dims},
         )
     point = xr.Dataset(values)
     if lower >= upper:
@@ -1636,7 +1659,7 @@ def test_shared_statements_keep_each_blocks_presentation_order():
     )
     model.prepare()
     state = model.prepared
-    assert state.constant_data.fc_statement.values.tolist() == [[0, 1], [1, 0]]
+    assert state.design_dataset.fc_statement.values.tolist() == [[0, 1], [1, 0]]
     observed = state.observed_data
     assert observed.response_statement_1.values.tolist() == [0, 1]
     assert observed.response_source_statement_1.values.tolist() == [0, 0]
@@ -1671,7 +1694,7 @@ def test_partial_comparison_schedule_retains_only_its_actual_edge():
             format="comparison_long",
         ),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     existing = model.prepared
     batch = model.prepared.batches[0]
     decoded = generated_pair_frame(
@@ -1711,9 +1734,9 @@ def test_disjoint_graded_statements_keep_their_own_intercept_prior():
         model=fc.MGPPM(priors={"ranking_intercept": pm.Normal.dist(mu=0, sigma=1)}),
         blocks={"graded": {"response_format": None, "scale": fc.CategoryScale((0, 1, 2))}},
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
-    intercept = prepared.blocks_by_kind["statement_intercept"][0]
-    assert prepared.parameter_layouts["statement_intercept"].fixed_flat.tolist() == [0]
+    prepared = fc.PreparedData.from_inputs(source)
+    intercept = prepared.parameters.blocks_by_kind["statement_intercept"][0]
+    assert prepared.parameters.layouts["statement_intercept"].fixed_flat.tolist() == [0]
     assert intercept.prior_role_index.tolist() == [
         "ranking_intercept",
         "graded_intercept",
@@ -1746,14 +1769,14 @@ def test_tirt_rank_supports_heterogeneous_fc_with_component_identification():
         model=fc.TIRTRank(loading_anchors={"a": 1}),
         blocks={"other": {"model": fc.MGPPM()}},
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
-    assert [type(spec).__name__ for spec in prepared.measurement_specs] == [
+    prepared = fc.PreparedData.from_inputs(source)
+    assert [type(m.specification).__name__ for m in prepared.parameters.measurements] == [
         "TIRTRank",
         "MGPPM",
     ]
-    assert len(prepared.blocks_by_kind["loading"]) == 2
+    assert len(prepared.parameters.blocks_by_kind["loading"]) == 2
     with pytest.raises(ValueError, match="loading anchor"):
-        fc.PreparedInputs.from_inputs(replace(source, model=fc.TIRTRank()))
+        fc.PreparedData.from_inputs(replace(source, model=fc.TIRTRank()))
 
 
 @pytest.mark.parametrize("channel", ["fc", "items"])
@@ -1771,7 +1794,7 @@ def test_unfolding_designs_require_explicit_location_sides(channel):
         )
     )
     with pytest.raises(ValueError, match="requires location_side"):
-        fc.PreparedInputs.from_inputs(source)
+        fc.PreparedData.from_inputs(source)
 
 
 @pytest.mark.parametrize(
@@ -1793,10 +1816,10 @@ def test_unfolding_location_support_preserves_active_and_inactive_sides(side, re
         else nullcontext()
     )
     with expected_warning:
-        prepared = fc.PreparedInputs.from_inputs(source)
-    (location,) = prepared.blocks_by_kind["location"]
+        prepared = fc.PreparedData.from_inputs(source)
+    (location,) = prepared.parameters.blocks_by_kind["location"]
     assert role in location.priors
-    entries = prepared.parameter_layouts["location"].entry_data
+    entries = prepared.parameters.layouts["location"].entry_data
     assert bool(entries.orientation.any()) is (side != 0)
     assert bool(entries.strict_positive.all()) is (side > 0 and not relaxed)
     assert bool(entries.strict_negative.all()) is (side < 0 and not relaxed)
@@ -1820,11 +1843,11 @@ def test_person_block_prior_override_follows_resized_bindings():
     state = model.prepared
     for people in ([1, 2, 3], [4]):
         state = prepare_scoring(state, answers(people))
-        (effect,) = state.blocks_by_kind["person_block_effect"]
+        (effect,) = state.parameters.blocks_by_kind["person_block_effect"]
         assert effect.priors["person_block_effect"] is prior
         assert tuple(effect.prior_shapes["person_block_effect"]) == (len(people),)
     np.testing.assert_array_equal(model.prepared.coords["person"], ["p", "q"])
-    (original,) = model.prepared.blocks_by_kind["person_block_effect"]
+    (original,) = model.prepared.parameters.blocks_by_kind["person_block_effect"]
     assert tuple(original.prior_shapes["person_block_effect"]) == (2,)
 
 
@@ -1851,7 +1874,7 @@ def test_new_people_reject_incompatible_native_person_block_effect_array():
         response_format=None,
         scale=fc.CategoryScale((0, 1, 2)),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     before = model.idata.copy(deep=True)
     schedule = fc.generation_schedule(model, [1, 2, 3])
     with pytest.raises(ValueError, match="shape|broadcast"):

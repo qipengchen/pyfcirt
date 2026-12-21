@@ -12,18 +12,18 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.model import model_runtime
-from tests.helpers import mixed_inputs, mixed_model, workflow_point
+from tests.helpers import mixed_inputs, mixed_model, runtime_snapshot, workflow_point
 
 
 @pytest.mark.parametrize("channels", ["fc", "items", "mixed"])
 def test_model_accepts_raw_declarations_and_reuses_prepared_inputs(channels):
     forced_choice, items = mixed_inputs()
     data = {"fc": forced_choice, "items": items, "mixed": (forced_choice, items)}[channels]
-    prepared = fc.PreparedInputs.from_inputs(data)
+    prepared = fc.PreparedData.from_inputs(data)
     actual = fc.Model(data)
     assert actual._built is None
     assert fc.Model(prepared=prepared).prepared is prepared
-    xr.testing.assert_equal(actual.prepared.constant_data, prepared.constant_data)
+    xr.testing.assert_equal(actual.prepared.design_dataset, prepared.design_dataset)
     xr.testing.assert_identical(actual.prepared.observed_data, prepared.observed_data)
 
 
@@ -32,13 +32,15 @@ def test_models_share_read_only_metadata_and_isolate_edits():
     first, second = fc.Model(prepared), fc.Model(prepared)
     graph = first.build()
     identity = prepared.scoring_batch_identity
-    loading = prepared.parameter_layouts["loading"].entry_data
+    loading = prepared.parameters.layouts["loading"].entry_data
     with pytest.raises((AttributeError, TypeError)):
-        prepared.constant_data["obs_person"] = 100
+        prepared.observations.index.person = np.array([100])
+    with pytest.raises(ValueError, match="read-only"):
+        prepared.observations.index.person[0] = 100
     with pytest.raises(TypeError):
         prepared.coords["person"] = np.array([100])
     for group, column, authority in (
-        ("design", "obs_person", prepared.constant_data["obs_person"]),
+        ("design", "obs_person", prepared.design_dataset["obs_person"]),
         ("parameter_data/loading", "trait_index", loading["trait_index"]),
         ("categories", "position", prepared.result_metadata["categories"]["position"]),
     ):
@@ -59,7 +61,7 @@ def test_models_share_read_only_metadata_and_isolate_edits():
     prediction = first.prior_predictive(draws=2, random_seed=42, store=False)
     xr.testing.assert_identical(
         prediction["design"]["obs_batch"].variable,
-        prepared.response_metadata["design"].obs_batch.variable,
+        prepared.result_metadata["design"].obs_batch.variable,
     )
     first.set_priors({"items.intercept": pm.Normal.dist(mu=0.2, sigma=1)})
     xr.testing.assert_identical(
@@ -82,7 +84,7 @@ def test_prepare_updates_the_same_model_only_after_success():
     assert model.idata is empty and not empty.children
     assert model.prepare(inputs, theta_parameterization="noncentered") is model
     assert model._built is None
-    assert model.prepared.population.theta_parameterization == "noncentered"
+    assert model.prepared.parameters.population.theta_parameterization == "noncentered"
     assert model.data_coverage().equals(fc.data_coverage(model.prepared))
     assert isinstance(model.build(), pm.Model)
     prepared, results, graph = model.prepared, model.idata, model.build()
@@ -138,7 +140,7 @@ def test_add_fc_uses_declared_table_layout_and_response_format():
     )
     expected = fc.Model(fc.FCInput(design, table, model=tirt, response_format=None))
     assert actual._built is None
-    assert actual.prepared.constant_data.attrs["units"][0]["response_format"] is None
+    assert actual.prepared.design.units[0].response_format is None
     xr.testing.assert_identical(actual.prepared.observed_data, expected.prepared.observed_data)
 
 
@@ -172,11 +174,11 @@ def test_registered_channels_prepare_together_and_can_be_corrected():
         items=items.items,
     )
     assert model.prepare(theta_parameterization="noncentered") is model
-    expected = fc.PreparedInputs.from_inputs(
+    expected = fc.PreparedData.from_inputs(
         (forced_choice, items),
         theta_parameterization="noncentered",
     )
-    xr.testing.assert_equal(model.prepared.constant_data, expected.constant_data)
+    xr.testing.assert_equal(model.prepared.design_dataset, expected.design_dataset)
     assert model.prepared.calibration_identity == expected.calibration_identity
     assert model.prepared.scoring_batch_identity == expected.scoring_batch_identity
     xr.testing.assert_identical(model.prepared.observed_data, expected.observed_data)
@@ -220,14 +222,14 @@ def test_model_coef_binds_current_results(supplied_model, monkeypatch):
 def test_incremental_updates_scope_existing_prior_cache_and_restore_it_after_failure(monkeypatch):
     import pandas as pd
 
-    from pyfcirt.data import regressions
+    from pyfcirt import model as model_module
     from pyfcirt.models.priors import PriorPreparation
 
     model = mixed_model()
     templates = []
     prepare_regressions, prepare_priors = (
-        regressions.prepare_regressions,
-        regressions.prepare_priors,
+        model_module.prepare_regressions,
+        model_module.prepare_priors,
     )
 
     def template():
@@ -246,8 +248,8 @@ def test_incremental_updates_scope_existing_prior_cache_and_restore_it_after_fai
         remember_template()
         return prepare_priors(*args, **kwargs)
 
-    monkeypatch.setattr(regressions, "prepare_regressions", regression)
-    monkeypatch.setattr(regressions, "prepare_priors", prior)
+    monkeypatch.setattr(model_module, "prepare_regressions", regression)
+    monkeypatch.setattr(model_module, "prepare_priors", prior)
     assert template() is not template()
     with PriorPreparation():
         outer = template()
@@ -310,7 +312,7 @@ def test_attachment_accepts_native_precision_roundoff_without_repair(
             node = model.build()["item_intercept"]
             message = "item_intercept: sample values conflict with fixed calibration values"
         else:
-            model = fc.Model(fc.PreparedInputs.from_inputs(source))
+            model = fc.Model(fc.PreparedData.from_inputs(source))
             node = model.build()["loading"]
             message = "loading: sample values conflict with fixed entries"
         assert node.dtype == precision
@@ -354,7 +356,7 @@ def test_attached_one_pl_samples_preserve_shared_identity_without_changing_prior
         model=fc.DichotomousIRT(kind="1PL", priors={"loading_magnitude": pm.Normal.dist()}),
     )
     with pytest.warns(fc.IdentificationWarning, match="orientation"):
-        prepared = fc.PreparedInputs.from_inputs(source)
+        prepared = fc.PreparedData.from_inputs(source)
     model = fc.Model(prepared)
     values = {
         "loading": [common],
@@ -371,7 +373,7 @@ def test_attached_one_pl_samples_preserve_shared_identity_without_changing_prior
                 dims=layout.dims,
                 coords={dim: prepared.coords[dim] for dim in layout.dims},
             )
-            for layout in prepared.parameters
+            for layout in prepared.parameters.layouts.values()
             if layout.kind in values
         }
     )
@@ -737,7 +739,7 @@ def test_native_response_axes_and_plates_preserve_observed_forward_lifecycles(ra
             ),
             model=fc.TIRTRank(),
         )
-        model = fc.Model(fc.PreparedInputs.from_inputs(inputs))
+        model = fc.Model(fc.PreparedData.from_inputs(inputs))
     if generation:
         schedule = fc.generation_schedule(model, person_ids=["new", "new2"])
         model = fc.Model(prepare_generation(model.prepared, schedule))
@@ -810,10 +812,12 @@ def test_successful_specification_change_invalidates_prior_results_atomically(up
     for group in ("design", "categories", "response_support"):
         xr.testing.assert_identical(model.idata[group], previous[group])
     for name, support in previous["response_support"].children.items():
+        current = model.idata[f"response_support/{name}"]
         for variable in support.data_vars:
-            assert np.shares_memory(
-                model.idata[f"response_support/{name}"][variable].data, support[variable].data
-            )
+            assert np.shares_memory(current[variable].data, support[variable].data)
+            assert not current[variable].values.flags.writeable
+        current.attrs["display_label"] = "Current"
+        assert "display_label" not in support.attrs
 
 
 @pytest.mark.parametrize("log_likelihood", ["response", ""])
@@ -842,7 +846,7 @@ def test_fit_forwards_native_options_and_invalidates_only_after_success(
     calls = []
     posterior = workflow_point(model).expand_dims(chain=["mock"], draw=[0, 1])
     prepared = model.prepared
-    prepared_before = prepared.data.copy(deep=True)
+    prepared_before = runtime_snapshot(prepared)
     bindings = dict(model_runtime(model).bindings.parameters)
 
     def capture(**kwargs):
@@ -903,7 +907,7 @@ def test_fit_forwards_native_options_and_invalidates_only_after_success(
         model.idata["posterior"].to_dataset(), prepared.annotate_coordinates(posterior)
     )
     assert model.prepared is prepared and model.build() is graph
-    xr.testing.assert_identical(prepared.data, prepared_before)
+    xr.testing.assert_identical(runtime_snapshot(prepared), prepared_before)
     assert model_runtime(model).bindings.parameters.keys() == bindings.keys()
     for key, binding in bindings.items():
         assert model_runtime(model).bindings.parameters[key] is binding
@@ -1079,7 +1083,7 @@ def test_summary_explains_actual_regression_transforms_and_parameterizations(mon
 
     from tests.helpers import mixed_inputs
 
-    model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()))
     model.add_regressions(
         {
             "theta": fc.Regression(
@@ -1113,9 +1117,7 @@ def test_summary_explains_actual_regression_transforms_and_parameterizations(mon
 def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_success():
     import pandas as pd
 
-    from tests.helpers import runtime_snapshot
-
-    prepared = fc.PreparedInputs.from_inputs(mixed_inputs())
+    prepared = fc.PreparedData.from_inputs(mixed_inputs())
     original = runtime_snapshot(prepared)
     model = fc.Model(prepared)
     graph = model.build()
@@ -1126,7 +1128,7 @@ def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_succ
             person_data=pd.DataFrame({"person_id": [1], "age": [20.0]}),
         )
     assert model._built is bindings and model.build() is graph and model.prepared is prepared
-    xr.testing.assert_identical(prepared.data, original)
+    xr.testing.assert_identical(runtime_snapshot(prepared), original)
 
     assert (
         model.add_regressions(
@@ -1138,6 +1140,6 @@ def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_succ
     assert model._built is None
     assert "regression_coefficient" not in graph
     assert "regression_coefficient" in model.build()
-    xr.testing.assert_identical(prepared.data, original)
+    xr.testing.assert_identical(runtime_snapshot(prepared), original)
     with pytest.raises(TypeError, match="regressions"):
         fc.Model(prepared, regressions={})

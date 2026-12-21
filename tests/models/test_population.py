@@ -265,7 +265,7 @@ def test_group_scale_defaults_and_only_nonreference_sd_is_free(
             population=fc.PopulationSpec(group="school", reference_group="A", **options),
         )
     )
-    layouts = {layout.kind: layout for layout in model.prepared.parameters.layouts.values()}
+    layouts = model.prepared.parameters.layouts
     sd = layouts["population_sd"]
     expected_free = [] if theta_residual_scale == "unit" else [2, 3]
     assert sd.free_flat.tolist() == expected_free

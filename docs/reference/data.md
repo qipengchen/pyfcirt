@@ -39,8 +39,11 @@ Bracketed declarations such as `[TwoPLRank, pick]` belong inside design strings.
 ## Explicit inputs and prepared data
 
 `FCInput` and `ItemInput` let you assemble input declarations separately and
-pass them to `model.prepare()`. Use `PreparedInputs.from_inputs()` if you need
-the prepared data independently of the model.
+pass them to `model.prepare()`. Use `PreparedData.from_inputs()` if you need
+the prepared data independently of the model. The result contains
+`design`, `cohort`, `parameters` and `observations`. Pass it to `fc.Model(prepared)`
+to reuse those bindings. See the [parameter and coordinate contract](parameter_contract.md)
+for the labelled views and the relationships between entries and units.
 
 ```{eval-rst}
 .. autosummary::
@@ -50,7 +53,7 @@ the prepared data independently of the model.
    ~pyfcirt.FCInput
    ~pyfcirt.ItemInput
    ~pyfcirt.ResponseTable
-   ~pyfcirt.PreparedInputs
-   ~pyfcirt.PreparedInputs.from_inputs
+   ~pyfcirt.PreparedData
+   ~pyfcirt.PreparedData.from_inputs
    ~pyfcirt.generation_schedule
 ```

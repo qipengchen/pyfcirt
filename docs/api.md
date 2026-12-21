@@ -13,7 +13,8 @@ For R, see the [R API reference](reference/r_api.md).
 | [`model.add_fc()`](reference/generated/pyfcirt.Model.md#add-a-forced-choice-response-table) | Register a forced-choice design and its responses. |
 | [`model.add_items()`](reference/generated/pyfcirt.Model.md#add-an-individual-item-response-table) | Register a design and responses for binary or rating items. |
 | [`model.prepare()`](reference/generated/pyfcirt.Model.md#prepare-data) | Validate the design and responses and prepare the model for fitting. |
-| [`model.prepared`](reference/generated/pyfcirt.PreparedInputs.md) | Access the read-only prepared inputs, including parameter layouts and observation coordinates. |
+| [`fc.PreparedData.from_inputs()`](reference/generated/pyfcirt.PreparedData.from_inputs.md) | Prepare one or both channels independently of a model. |
+| [`model.prepared`](reference/generated/pyfcirt.PreparedData.md) | Inspect the frozen design, cohort, parameter plan and observations. |
 | [`model.data_coverage()`](reference/generated/pyfcirt.data_coverage.md) | Check respondents, administrations, and missing responses, with link before category counts when shown. |
 | [`model.response_data()`](reference/generated/pyfcirt.response_data.md) | Inspect observed response records. |
 

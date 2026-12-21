@@ -12,12 +12,18 @@ any explicitly stored outputs. Keep the original input data and
 model-building code, including priors and covariates, to recreate the
 matching prepared model.
 
+The live [`PreparedData`](generated/pyfcirt.PreparedData.md) object owns the
+measurement bindings and fitted predictor encoders. The saved `design`,
+`categories`, `parameter_data`, `parameter_uses` and `response_support` groups
+preserve the [identities and relationships](parameter_contract.md) used to
+interpret the draws. To restore a model in a new session, prepare the original
+declarations again before attaching samples.
+
 ## Save and restore samples
 
 This example uses the fitted [HEXACO TIRT model](generated/pyfcirt.Model.fit.md)
 with 120 respondents and six traits. Use a fresh model with the same
-prepared inputs when restoring the samples. In a new session, recreate
-the design, responses and model settings first.
+`PreparedData` object when restoring samples in the same session.
 
 ```python
 import xarray as xr

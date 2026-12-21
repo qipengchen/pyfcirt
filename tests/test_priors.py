@@ -89,7 +89,7 @@ def test_native_domain_validation_never_samples(prior, domain, monkeypatch):
 @pytest.mark.parametrize("sigma", [-1.0, np.nan])
 def test_ordinary_prior_arguments_are_validated_by_native_logp(sigma):
     source = fc.load_example("single_binary", model="DichotomousIRT", n_persons=1).data
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     model.set_priors({"items.intercept": pm.Normal.dist(sigma=sigma)})
     native = model.build()
     assert np.isneginf(native.compile_logp()(native.initial_point()))
@@ -98,7 +98,7 @@ def test_ordinary_prior_arguments_are_validated_by_native_logp(sigma):
 def test_native_prior_folds_a_constant_graph_input_and_binds_its_original_law(monkeypatch):
     from pytensor.compile.builders import OpFromGraph
 
-    from pyfcirt.data import regressions
+    from pyfcirt.data import prepare
 
     input_value = pt.dscalar()
     double = OpFromGraph([input_value], [2 * input_value])
@@ -108,17 +108,23 @@ def test_native_prior_folds_a_constant_graph_input_and_binds_its_original_law(mo
     previous = model.prepared
 
     compiled = []
-    finalize = regressions.finalize_parameters
+    compile_parameters = prepare.compile_parameters
 
-    def record_finalization(*args):
-        constant = finalize(*args)
-        compiled.append(constant)
-        return constant
+    def record_compilation(*args, **kwargs):
+        assert kwargs["prev_plan"] is previous.parameters
+        plan = compile_parameters(*args, **kwargs)
+        compiled.append(plan)
+        return plan
 
-    monkeypatch.setattr(regressions, "finalize_parameters", record_finalization)
+    def reject_encoding(*args, **kwargs):
+        pytest.fail("A prior edit must reuse the observation plan")
+
+    monkeypatch.setattr(prepare, "compile_parameters", record_compilation)
+    monkeypatch.setattr(prepare, "encode_observations", reject_encoding)
     model.set_priors({"items.intercept": prior})
-    assert len(compiled) == 1
-    assert model.prepared.parameter_uses.identical(previous.parameter_uses)
+    assert len(compiled) == 1 and model.prepared.parameters is compiled[0]
+    assert model.prepared.observations is previous.observations
+    assert model.prepared.parameters.uses.identical(previous.parameters.uses)
     assert model.prepared.observed_data.identical(previous.observed_data)
     assert "mu=0.6" in model.summary()
     native = model.build()
@@ -132,7 +138,7 @@ def test_direct_precision_prior_is_used_without_support_preflight():
         graded_input(0.25, beta=True),
         design="[traits]\nA~ a\nB~ b\n[blocks]\ngraded ~ a b\nside +~ a\nside -~ b",
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     model.set_priors({"fc.response_precision": pm.Normal.dist(mu=3, sigma=1)})
     native = model.build()
     (precision,) = set(native.free_RVs).intersection(ancestors([native["response_precision"]]))
@@ -213,7 +219,7 @@ def test_symbolic_law_restriction_comes_from_the_native_graph():
         graded_input("equal"),
         model=fc.TIRT(loading_anchors={"a": 1.0, "b": 1.0}),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     model.set_priors({"fc.thresholds": prior})
     with pytest.raises(AttributeError, match="object has no attribute 'data'"):
         model.build().logp()
@@ -232,14 +238,14 @@ def test_signed_loading_warns_and_preserves_the_declared_density():
     template = pm.Normal.dist(sigma=0.7)
     spec = fc.MGPPM(priors={"loading_magnitude": template})
     with pytest.warns(fc.IdentificationWarning):
-        state = fc.PreparedInputs.from_inputs(replace(source, model=spec))
-    (loading,) = state.blocks_by_kind["loading"]
+        state = fc.PreparedData.from_inputs(replace(source, model=spec))
+    (loading,) = state.parameters.blocks_by_kind["loading"]
     record = loading.priors["loading_magnitude"]
     assert same_prior(record, template)
 
 
 def test_model_summary_exposes_native_prior_and_reference_without_refreezing():
-    model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()[0]))
+    model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()[0]))
     text = model.summary()
     assert isinstance(text, str)
     assert "Normal" in text and "MGPPM" in text
@@ -314,8 +320,8 @@ def test_four_pl_priors_require_unit_support_and_nonempty_conditional_domain(low
         ),
     )
     if valid:
-        model = fc.Model(fc.PreparedInputs.from_inputs(source))
-        layouts = {layout.kind: layout for layout in model.prepared.parameters}
+        model = fc.Model(fc.PreparedData.from_inputs(source))
+        layouts = model.prepared.parameters.layouts
         graph = model.build()
         lower_name, upper_name = (
             layouts[key].kind for key in ("lower_asymptote", "upper_asymptote")
@@ -326,7 +332,7 @@ def test_four_pl_priors_require_unit_support_and_nonempty_conditional_domain(low
         assert "lower=lower_asymptote, upper=1.0" in text
     else:
         with pytest.raises(ValueError, match="support|4PL"):
-            fc.PreparedInputs.from_inputs(source)
+            fc.PreparedData.from_inputs(source)
 
 
 @pytest.mark.parametrize("family", ["beta", "uniform"])
@@ -335,7 +341,7 @@ def test_four_pl_native_truncation_preserves_itemwise_density_and_gradient(famil
 
     source = fc.load_example("single_binary", model=fc.DichotomousIRT(kind="4PL")).data
     model = fc.Model(source)
-    count = model.prepared.constant_data.sizes["item"]
+    count = model.prepared.design_dataset.sizes["item"]
     lower = np.linspace(0.12, 0.32, count)
     if family == "beta":
         alpha = np.linspace(2.0, 4.0, count)
@@ -401,13 +407,13 @@ def test_four_pl_prior_replacement_checks_the_complete_candidate_pair(updates, v
         ),
         n_persons=1,
     ).data
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     previous = model.prepared
     priors = {f"items.{key}": pm.Uniform.dist(lower=a, upper=b) for key, (a, b) in updates.items()}
     if valid:
         model.set_priors(priors)
         for key in updates:
-            (layout,) = model.prepared.blocks_by_kind[key]
+            (layout,) = model.prepared.parameters.blocks_by_kind[key]
             assert same_prior(layout.priors[key], priors[f"items.{key}"])
         floor, ceiling = updates.get("upper_asymptote", (0.4, 0.9))
         graph = model.build()
@@ -423,10 +429,8 @@ def test_four_pl_prior_replacement_checks_the_complete_candidate_pair(updates, v
 
 def test_four_pl_unsupported_joint_prior_does_not_publish_a_candidate():
     source = fc.load_example("single_binary", model=fc.DichotomousIRT(kind="4PL")).data
-    prepared = fc.PreparedInputs.from_inputs(source)
-    count = next(
-        len(layout.free_flat) for layout in prepared.parameters if layout.kind == "upper_asymptote"
-    )
+    prepared = fc.PreparedData.from_inputs(source)
+    count = len(prepared.parameters.layouts["upper_asymptote"].free_flat)
     model = fc.Model(prepared)
     with pytest.raises(ValueError, match=r"support inside \[0, 1\]"):
         model.set_priors({"items.upper_asymptote": pm.Dirichlet.dist(a=np.ones(count))})
@@ -517,15 +521,15 @@ def test_numpy_anchor_metadata_and_repeated_preparation_keep_independent_records
         ),
         model=fc.TIRT(loading_anchors={np.int64(10): np.float64(1.0)}),
     )
-    first = fc.PreparedInputs.from_inputs(source)
-    (first_loading,) = first.blocks_by_kind["loading"]
+    first = fc.PreparedData.from_inputs(source)
+    (first_loading,) = first.parameters.blocks_by_kind["loading"]
     prior = first_loading.priors["loading_magnitude"]
     same_configuration = _callback_dist(prior)
     assert same_prior(prior, same_configuration)
-    second = fc.PreparedInputs.from_inputs(source)
-    (second_loading,) = second.blocks_by_kind["loading"]
+    second = fc.PreparedData.from_inputs(source)
+    (second_loading,) = second.parameters.blocks_by_kind["loading"]
     assert same_prior(second_loading.priors["loading_magnitude"], prior)
     np.testing.assert_array_equal(
-        second.constant_data.statement_label, first.constant_data.statement_label
+        second.design_dataset.statement_label, first.design_dataset.statement_label
     )
     assert source.model.loading_anchors[np.int64(10)] == 1.0

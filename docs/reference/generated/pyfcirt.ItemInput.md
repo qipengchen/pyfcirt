@@ -37,7 +37,7 @@ Declare an individual-item design and its recorded answers.
 ## Returns
 
 ItemInput
-: A declaration ready for `Model.prepare()` or `PreparedInputs.from_inputs()`.
+: A declaration ready for `Model.prepare()` or `PreparedData.from_inputs()`.
 
 ## Notes
 

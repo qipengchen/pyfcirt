@@ -69,7 +69,7 @@ has 50 respondents.
 
 ```python
 scoring = calibration.score_model(batches[0])
-print(scoring.prepared.constant_data.sizes["person"])
+print(len(scoring.prepared.cohort.people))
 ```
 
 ```text

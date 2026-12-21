@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -101,20 +102,43 @@ Path("kernel-observed.json").write_text(json.dumps({
     sorted((Path(__file__).resolve().parents[2] / "docs/tutorials").glob("*.ipynb")),
     ids=lambda path: path.stem,
 )
-def test_public_notebook_has_parseable_source_and_consistent_outputs(path):
+def test_public_notebook_has_parseable_source_and_consistent_outputs(path, tmp_path):
     """Validate current notebooks and retained outputs without rerunning their analyses."""
-    transform = pytest.importorskip("IPython.core.inputtransformer2").TransformerManager()
     notebook = json.loads(path.read_text(encoding="utf-8"))
     assert notebook["nbformat"] == 4
-    assert notebook["metadata"]["kernelspec"]["language"] == "python"
+    language = notebook["metadata"]["kernelspec"]["language"]
+    assert language in {"python", "R"}
     assert "execution" not in notebook["metadata"].get("pyfcirt_example", {})
     cells = [cell for cell in notebook["cells"] if cell["cell_type"] == "code"]
     assert cells
-    for index, cell in enumerate(cells):
-        source = "".join(cell["source"])
-        compile(transform.transform_cell(source), f"{path.stem}:cell-{index}", "exec")
+    for cell in cells:
         if cell["execution_count"] is None:
             assert cell["outputs"] == []
         else:
             assert isinstance(cell["execution_count"], int) and cell["execution_count"] > 0
             assert all(output["output_type"] != "error" for output in cell["outputs"])
+
+    sources = ["".join(cell["source"]) for cell in cells]
+    if language == "python":
+        transform = pytest.importorskip("IPython.core.inputtransformer2").TransformerManager()
+        for index, source in enumerate(sources):
+            compile(transform.transform_cell(source), f"{path.stem}:cell-{index}", "exec")
+    else:
+        rscript = shutil.which("Rscript")
+        if rscript is None:
+            pytest.skip("Parsing R tutorial cells requires Rscript")
+        files = []
+        for index, source in enumerate(sources):
+            filename = tmp_path / f"{path.stem}-cell-{index}.R"
+            filename.write_text(source, encoding="utf-8")
+            files.append(filename)
+        subprocess.run(
+            [
+                rscript,
+                "--vanilla",
+                "-e",
+                "for (f in commandArgs(TRUE)) invisible(parse(file=f, encoding='UTF-8'))",
+                *files,
+            ],
+            check=True,
+        )

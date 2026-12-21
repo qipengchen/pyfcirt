@@ -12,7 +12,6 @@ import pandas as pd
 import xarray as xr
 
 from pyfcirt.common.validation import identifier, identifiers
-from pyfcirt.data.design import _RESPONSE_FORMATS as _RESPONSE_FORMATS
 from pyfcirt.data.design import (
     UNIT_COLUMNS,
     DesignChannel,

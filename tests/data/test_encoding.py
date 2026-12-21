@@ -4,8 +4,7 @@ import numpy as np
 import pytest
 
 from pyfcirt.common.validation import identifier
-from pyfcirt.data import encoding
-from pyfcirt.data import responses as normalization
+from pyfcirt.data import design, encoding, responses
 
 
 def test_integer_categories_with_missing_cells_keep_declared_support():
@@ -20,16 +19,16 @@ def test_integer_categories_with_missing_cells_keep_declared_support():
             format="item_long",
         ),
     )
-    state = fc.PreparedInputs.from_inputs(source)
-    assert state.data["constant_data"].person.values.tolist() == [1, 2]
-    assert state.data["constant_data"].sizes["obs"] == 1
-    assert state.data["observed_data"].response_status.values.tolist() == ["answered", "missing"]
+    state = fc.PreparedData.from_inputs(source)
+    assert state.cohort.people.tolist() == [1, 2]
+    assert state.design_dataset.sizes["obs"] == 1
+    assert state.observed_data.response_status.values.tolist() == ["answered", "missing"]
 
 
 def test_supported_formats_and_tasks_have_no_compatibility_aliases():
-    assert normalization._RESPONSE_FORMATS == {"rank", "pick", "mole", None}
-    assert "comparison" not in normalization._RESPONSE_FORMATS
-    assert {"block_long", "comparison_long", "item_long"} <= normalization._FORMATS
+    assert design._RESPONSE_FORMATS == {"rank", "pick", "mole", None}
+    assert "comparison" not in design._RESPONSE_FORMATS
+    assert {"block_long", "comparison_long", "item_long"} <= responses._FORMATS
 
 
 def test_calibration_identity_covers_structural_fixed_values_and_typed_people():
@@ -63,7 +62,7 @@ def test_calibration_identity_covers_structural_fixed_values_and_typed_people():
     new_person = prepared(0.7, "1")
     assert first.calibration_identity != changed_fixed.calibration_identity
     assert first.calibration_identity == new_person.calibration_identity
-    assert first.person_keys != new_person.person_keys
+    assert first.cohort.person_keys != new_person.cohort.person_keys
     assert first.scoring_batch_identity != new_person.scoring_batch_identity
 
 
@@ -88,7 +87,7 @@ def test_scoring_evidence_distinguishes_changed_partial_ranking_constraints():
             ),
             format="comparison_long",
         )
-        return fc.PreparedInputs.from_inputs(
+        return fc.PreparedData.from_inputs(
             fc.FCInput(design, responses, model=fc.TIRTRank(loading_anchors={"a": 1.0}))
         )
 
@@ -207,7 +206,7 @@ def test_ranking_prepares_basis_only_for_augmented_observations(size, response_f
         model=spec,
         response_format=response_format,
     )
-    prepared = fc.PreparedInputs.from_inputs(inputs)
+    prepared = fc.PreparedData.from_inputs(inputs)
     (batch,) = prepared.batches
     category = batch.events.labels.index(response)
     np.testing.assert_array_equal(batch.y, [batch.events.labels.index(row) for row in responses])
@@ -250,22 +249,25 @@ def test_complete_six_statement_rank_does_not_materialize_identity_partition():
 def test_unit_events_reject_partially_specified_or_mixed_comparisons(pairs):
     import pandas as pd
 
+    from pyfcirt.data.parameters import MeasurementLayout
     from pyfcirt.models.specification import TIRTRank
 
     rows = pd.DataFrame(pairs, columns=["position_1", "position_2"])
     rows["parent_index"] = np.arange(len(rows))
     rows["response"] = None
-    unit = dict(
-        response_format="rank",
-        scale={"categories": (0, 1)},
+    unit = design.UnitRecord(
         channel="fc",
+        unit_id="B",
+        model=TIRTRank(),
+        response_format="rank",
         size=3,
+        scale=design.ScaleSpec("none"),
+        likelihood_kind="rank",
     )
     with pytest.raises(ValueError, match="cannot mix block events and comparison rows"):
         encoding._unit_events(
-            unit,
+            MeasurementLayout(unit, unit.model, (), None),
             rows,
-            specification=TIRTRank(),
             generate=True,
             encoding=encoding.ResponseEncoding(),
         )

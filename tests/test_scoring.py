@@ -267,11 +267,7 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
             "theta": fc.Regression("age", people, id="participant"),
         }
     )
-    coefficient = next(
-        layout
-        for layout in reference.prepared.parameters.layouts.values()
-        if layout.kind == "regression_coefficient"
-    )
+    coefficient = reference.prepared.parameters.layouts["regression_coefficient"]
     coefficient_values = np.zeros(coefficient.shape)
     coefficient_values[coefficient.entry_data.target_kind.values == "theta"] = 0.2
     point = labelled_point(
@@ -296,6 +292,12 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
     )
     before = reference.idata.copy(deep=True)
     original = reference.prepared.parameters.theta_regression.targets[0]
+
+    def reject_rebuild(*args, **kwargs):
+        pytest.fail("Scoring must reuse the measurement plan and fitted formulas")
+
+    monkeypatch.setattr(prepare, "compile_parameters", reject_rebuild)
+    monkeypatch.setattr(regressions, "fit_design", reject_rebuild)
     same_people = reference.score_model(data.responses, parameters=point).prepared
     reused = same_people.parameters.theta_regression.targets[0]
     assert np.shares_memory(original.row_index, reused.row_index)
@@ -313,22 +315,15 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
     new_people = pd.DataFrame(
         {"participant": ["unused", "new"], "school": ["unknown", "B"], "age": [np.nan, 50.0]}
     )
-    finalize, align = prepare.compile_parameters, regressions.align_rows
-    finalizations, matches = [], []
+    align = regressions.align_rows
+    matches = []
 
     def record_match(data, keys, columns, context):
         matches.append(columns)
         return align(data, keys, columns, context)
 
     monkeypatch.setattr(regressions, "align_rows", record_match)
-
-    def record_finalization(constant, *args):
-        finalizations.append(constant)
-        return finalize(constant, *args)
-
-    monkeypatch.setattr(prepare, "compile_parameters", record_finalization)
     scored = fc.score_model(reference, new_answers, parameters=point, person_data=new_people)
-    assert not finalizations
     assert matches == [("participant",)]
     graph = scored.build()
     assert {rv.name for rv in graph.free_RVs} == {"theta"}
@@ -484,11 +479,7 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
         }
     )
     point = workflow_point(reference)
-    coefficient = next(
-        layout
-        for layout in reference.prepared.parameters.layouts.values()
-        if layout.kind == "regression_coefficient"
-    )
+    coefficient = reference.prepared.parameters.layouts["regression_coefficient"]
     theta_coefficients = coefficient.entry_data.target_kind.values == "theta"
     point["regression_coefficient"].values[theta_coefficients] = [0.15, -0.25]
     covariance = np.array([[1.0, 0.45], [0.45, 1.0]])
@@ -567,17 +558,9 @@ def test_new_person_gtum_scoring_preserves_native_person_effect_shape(tmp_path):
     effect_ancestors = set(ancestors([graph["person_block_effect"]]))
     assert len(effect_ancestors.intersection(graph.free_RVs)) == 1
     assert graph["person_block_effect"].type.shape == (2,)
-    effect = next(
-        layout
-        for layout in scored.prepared.parameters.layouts.values()
-        if layout.kind == "person_block_effect"
-    )
+    effect = scored.prepared.parameters.layouts["person_block_effect"]
     assert effect.entry_data.component.values.tolist() == ["observation", "observation"]
-    reference = next(
-        layout
-        for layout in model.prepared.parameters.layouts.values()
-        if layout.kind == "person_block_effect"
-    )
+    reference = model.prepared.parameters.layouts["person_block_effect"]
     assert np.all(
         effect.entry_data.summary_default.values == reference.entry_data.summary_default.values[0]
     )
@@ -627,10 +610,10 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
         format="block_long",
     )
 
-    def unexpected_refinalization(*args):
+    def unexpected_recompilation(*args, **kwargs):
         pytest.fail("Scoring rebuilt unchanged measurement bindings")
 
-    monkeypatch.setattr(prepare, "compile_parameters", unexpected_refinalization)
+    monkeypatch.setattr(prepare, "compile_parameters", unexpected_recompilation)
     scored = fc.score_model(reference, responses, parameters=parameters)
     graph = scored.build()
     response = model_runtime(scored).bindings.responses[0]

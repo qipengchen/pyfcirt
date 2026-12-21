@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
+from functools import cached_property
 from itertools import combinations, permutations, repeat
 from math import factorial
 from warnings import warn
@@ -12,6 +13,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from pyfcirt.data import projection
 from pyfcirt.data.design import Cohort, MeasurementDesign, UnitRecord, _integer, _records, readonly
 from pyfcirt.data.parameters import ParameterPlan
 from pyfcirt.data.responses import (
@@ -152,13 +154,18 @@ class ObservationIndex:
     source_response_row_index: np.ndarray
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class ObservationPlan:
+    """Own event data and its lazy projections for the lifetime of these observations."""
+
     purpose: str
     administration: AdministrationTable
     responses: ResponseRowTable
     index: ObservationIndex
     batches: tuple[PreparedBatch, ...]
+
+    observed_data = cached_property(projection.observed_data)
+    response_support = cached_property(projection.response_support)
 
 
 def _pair_row(first, second, size):
@@ -323,13 +330,14 @@ class _EncodedEvents:
     edges: tuple | None = None
 
 
-def _unit_events(unit, rows, *, specification, generate, encoding):
+def _unit_events(measurement, rows, *, generate, encoding):
     """Encode aligned factor columns from validated unit-local rows."""
     pairs = rows.loc[:, list(_PAIR_POSITIONS)].to_numpy(dtype=np.int64)
     comparison_input = bool((pairs >= 0).any())
     if comparison_input and (pairs < 0).any():
         raise ValueError("One unit cannot mix block events and comparison rows")
 
+    unit, specification = measurement.unit, measurement.specification
     response_format, scale = unit.response_format, unit.scale
     parents, sources = (
         rows[key].to_numpy(dtype=np.int64) for key in ("parent_index", "source_row")
@@ -367,7 +375,7 @@ def _unit_events(unit, rows, *, specification, generate, encoding):
         catalog, pairs = _graded_catalog(categories), None
     elif comparison_input:
         return _joint_comparison_events(
-            unit, parents, pairs, values, specification, generate, encoding
+            measurement, parents, pairs, None if generate else values, encoding
         )
     else:
         catalog, pairs = encoding.catalog(unit.size, response_format), None
@@ -399,10 +407,12 @@ def _unit_events(unit, rows, *, specification, generate, encoding):
     return [(catalog, _EncodedEvents(parents, sources, y, pairs, edges))]
 
 
-def _joint_comparison_events(unit, row_parents, pairs, values, specification, generate, encoding):
+def _joint_comparison_events(measurement, row_parents, pairs, values, encoding):
     # Missing comparisons stay -1. Compatible rankings supply support without
     # filling in unobserved comparisons.
+    unit, specification = measurement.unit, measurement.specification
     response_format, size = unit.response_format, unit.size
+    generate = values is None
     codes, parents = pd.factorize(row_parents, sort=False)
     all_pairs = tuple(combinations(range(size), 2))
     matrix = np.full((len(parents), len(all_pairs)), -1, dtype=np.int8)
@@ -701,13 +711,8 @@ def encode_observations(
     offset = 0
     for index, selected in events.groupby("unit", sort=True):
         measurement = measurements[index]
-        unit = measurement.unit
         for catalog, encoded in _unit_events(
-            unit,
-            selected,
-            specification=measurement.specification,
-            generate=generate,
-            encoding=encoding,
+            measurement, selected, generate=generate, encoding=encoding
         ):
             labels, batch = _encode_batch(
                 design,
