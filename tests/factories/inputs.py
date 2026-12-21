@@ -2,10 +2,13 @@
 
 from dataclasses import replace
 
+import numpy as np
 import pandas as pd
 import pymc as pm
+from pymc.distributions.shape_utils import rv_size_is_none
 
 import pyfcirt as fc
+from pyfcirt.models.priors import prior_with_parameters
 
 
 def mixed_inputs():
@@ -147,3 +150,107 @@ def expand_responses(source, people):
         ignore_index=True,
     )
     return replace(source, responses=replace(source.responses, frame=frame))
+
+
+def item_input(design, *, model=None, categories=(0, 1)):
+    labels = design.item_id.drop_duplicates().tolist()
+    return fc.ItemInput(
+        design,
+        fc.ResponseTable(
+            pd.DataFrame(
+                {"person_id": ["p"] * len(labels), "item_id": labels, "response": [0] * len(labels)}
+            ),
+            format="item_long",
+        ),
+        model=fc.DichotomousIRT() if model is None else model,
+        categories=categories,
+    )
+
+
+def threshold_input():
+    rows = [
+        (block, position, statement, trait, 1, 0)
+        for block, statements in zip(
+            ("one", "two", "three", "other"), ("ab", "cd", "ef", "gh"), strict=True
+        )
+        for position, (statement, trait) in enumerate(zip(statements, ("A", "B"), strict=True), 1)
+    ]
+    source = fc.FCInput(
+        pd.DataFrame(
+            rows,
+            columns=["block_id", "position", "statement_id", "trait", "keying", "location_side"],
+        ),
+        fc.ResponseTable(
+            pd.DataFrame(
+                {
+                    "person_id": ["p"] * 4,
+                    "block_id": ["one", "two", "three", "other"],
+                    "response": [0] * 4,
+                }
+            ),
+            format="block_long",
+        ),
+        model=fc.GTUM(),
+        response_format=None,
+        scale=fc.CategoryScale((0, 1)),
+        blocks={
+            "three": {"scale": fc.CategoryScale((0, 1, 2))},
+            "other": {
+                "scale": fc.CategoryScale((0, 1, 2)),
+                "model": fc.GTUM(priors={"thresholds": pm.Normal.dist(mu=0.7, sigma=0.8)}),
+            },
+        },
+    )
+    features = pd.DataFrame(
+        {
+            "block": ["one", "two", "three", "other"],
+            "first": list("bceg"),
+            "second": list("adfh"),
+            "x": [1.0, 3.0, 4.0, 6.0],
+        }
+    )
+    return source, features
+
+
+def location_input():
+    labels = list("abcdefghijklmnopqr")
+    sides = np.repeat([1, -1, 0], 6)
+    source = item_input(
+        pd.DataFrame({"item_id": labels, "trait": ["A"] * len(labels), "location_side": sides}),
+        model=fc.GGUM(),
+        categories=(0, 1, 2),
+    )
+    features = pd.DataFrame(
+        {
+            "item_id": labels,
+            "x": [-2.0, 0.0, 2.0, -1.0, 1.0, 3.0] * 3,
+            "group": pd.Categorical(["a", "a", "a", "b", "b", "b"] * 3),
+        }
+    )
+    return source, features
+
+
+def ranking_input(model="TIRT", people=(101, 102)):
+    return fc.FCInput(
+        {"traits": {"a": ["s1", "s3"], "b": ["s2"]}, "blocks": {"B1": ["s1", "s2", "s3"]}},
+        fc.ResponseTable(
+            pd.DataFrame(
+                {
+                    "person_id": list(people),
+                    "block_id": ["B1"] * len(people),
+                    "response": [(1, 2, 3)] * len(people),
+                }
+            ),
+            format="block_long",
+        ),
+        model=model,
+    )
+
+
+def rebind_prior(prior):
+    """Exercise symbolic rebinding using the original operator."""
+    op, node = prior.owner.op, prior.owner
+    size = op.size_param(node)
+    return prior_with_parameters(
+        prior, *op.dist_params(node), size=None if rv_size_is_none(size) else size
+    )

@@ -4,8 +4,8 @@ Population parameter recovery is separate statistical validation that must be
 requested explicitly. It does not run in ordinary pytest or CI. The default suite
 retains fixed-parameter probability/gradient checks, observable-design checks and
 labelled summary checks without fitting a population model. The `recovery` marker
-is reserved. See the [testing guide](testing.md) for how to plan a separate
-recovery investigation.
+is reserved. There is no pytest recovery runner. The optional CI smoke job
+checks sampler integration and does not measure parameter recovery.
 
 Defined or collected conditions are not completed runs. Check the saved sampling,
 diagnostic and recovery reports before claiming a condition passed. Run each
@@ -68,6 +68,7 @@ and label ambiguity before comparing estimates. Review uncertainty and sampling
 diagnostics as well as point estimates. Do not require a broad multi-seed study
 for an ordinary package change or silently rerun seeds until a criterion passes.
 
-For the manual execution entry point and required deterministic checks, see the
-[testing guide](testing.md). The [complete TIRT workflow](tutorials/tirt_workflow.ipynb)
+See the [testing guide](testing.md) for deterministic checks and the evidence to
+retain for a separately authorized investigation.
+The [complete TIRT workflow](tutorials/tirt_workflow.ipynb)
 is an optional substantive analysis, with its own diagnostic checks.

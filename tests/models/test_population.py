@@ -1,4 +1,4 @@
-"""Frozen population encodings and independent Gaussian moment identities."""
+"""Population covariance, centered gathers and Gaussian moment identities."""
 
 import numpy as np
 import pandas as pd
@@ -6,53 +6,10 @@ import pymc as pm
 import pytest
 
 import pyfcirt as fc
-from pyfcirt.common.validation import align_rows
-from pyfcirt.covariates.design import fit_design
-from pyfcirt.data.design import apply_groups, fit_groups
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.runtime import model_runtime
-from tests.factories.inputs import mixed_inputs, replay_design
+from tests.factories.inputs import mixed_inputs
 from tests.factories.samples import labelled_point, supplied_posterior, workflow_point
-
-
-def test_person_predictors_align_by_typed_id_and_center_from_training_data():
-    people = pd.DataFrame({"person_id": [2, 1], "age": [30.0, 10.0]})
-    model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()[1]))
-    model.add_regressions({"theta": fc.Regression("age", people, id="person_id")})
-    design = model.prepared.parameters.regressions[0].design
-    np.testing.assert_allclose(design.X.values.ravel(), [-10.0, 10.0])
-    assert design.attrs["feature_records"][0]["center"] == 20.0
-    assert design.attrs["feature_records"][0]["scale"] == 1.0
-    assert not hasattr(model.prepared.cohort, "predictors")
-    people.loc[:, "age"] = 999
-    np.testing.assert_allclose(design.X.values.ravel(), [-10.0, 10.0])
-
-
-@pytest.mark.parametrize("formula", ["age ** 2", "log(age)", "age - age", "person_id"])
-def test_unsupported_regression_formulas_fail_at_preparation(formula):
-    with pytest.raises(ValueError):
-        model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()[1]))
-        model.add_regressions(
-            {
-                "theta": fc.Regression(
-                    formula,
-                    pd.DataFrame({"person_id": [1, 2], "age": [10.0, 30.0]}),
-                    id="person_id",
-                )
-            }
-        )
-
-
-def test_missing_person_covariates_are_not_imputed():
-    with pytest.raises(ValueError, match="missing"):
-        model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()[1]))
-        model.add_regressions(
-            {
-                "theta": fc.Regression(
-                    "age", pd.DataFrame({"person_id": [1], "age": [10.0]}), id="person_id"
-                )
-            }
-        )
 
 
 def test_conditional_theta_matches_schur_complement():
@@ -228,24 +185,6 @@ def test_group_specific_regression_and_covariance_match_explicit_person_rows():
     )
     np.testing.assert_allclose(mean, [[5.0, -3.0], [-0.5, -1.0]])
     np.testing.assert_allclose(cov, covariances[[1, 0]])
-
-
-def test_frozen_person_recipe_reuses_training_scale_and_rejects_new_levels():
-    training = pd.DataFrame(
-        {"person_id": [1, 2, 3, 4], "age": [10.0, 20.0, 30.0, 40.0], "school": ["A", "B", "A", "B"]}
-    )
-    design = fit_design(
-        fc.Regression("age + school", training, id="person_id", standardize_predictors=True),
-        training[["person_id"]],
-        include_intercept=False,
-    )
-    new = pd.DataFrame({"person_id": [9], "age": [50.0], "school": ["A"]})
-    result = replay_design(design, new, new[["person_id"]])
-    np.testing.assert_allclose(result, [[25.0 / np.sqrt(125.0), 0.0]])
-    assert result.term.values.tolist() == design.term.values.tolist()
-    new.loc[0, "school"] = "unknown"
-    with pytest.raises(ValueError, match="unknown"):
-        replay_design(design, new, new[["person_id"]])
 
 
 @pytest.mark.parametrize("theta_residual_scale", ["unit", "group"])
@@ -442,103 +381,6 @@ def test_conditional_ability_parameterization_builds_each_actual_trait_partition
     assert ("theta_noncentered_raw" in graph) is (channels != "fc")
     initial = graph.initial_point(random_seed=52)
     assert np.isfinite(graph.compile_logp(mode="JAX")(initial))
-
-
-@pytest.mark.parametrize(
-    "options, error",
-    [
-        ({"group": "person_id"}, ValueError),
-        ({"regression_by_group": 1}, TypeError),
-        ({"regression_by_group": True}, ValueError),
-        ({"reference_group": "A"}, ValueError),
-        ({"theta_residual_scale": "free"}, ValueError),
-        ({"theta_residual_scale": "group"}, ValueError),
-        ({"group": "school", "reference_group": "absent"}, ValueError),
-    ],
-)
-def test_group_recipe_options_fail_before_encoding(options, error):
-    people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
-    with pytest.raises(error):
-        fit_groups(people, [1, 2], fc.PopulationSpec(**options))
-
-
-@pytest.mark.parametrize("problem", ["empty", "duplicate", "no_data", "ids", "missing", "group"])
-def test_group_alignment_does_not_invent_people_or_group_labels(problem):
-    people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
-    ids = [1, 2]
-    if problem == "empty":
-        ids = []
-    elif problem == "duplicate":
-        ids = [1, 1]
-    elif problem == "no_data":
-        people = None
-    elif problem == "ids":
-        people.loc[1, "person_id"] = 1
-    elif problem == "missing":
-        ids = [1, 3]
-    else:
-        people.loc[1, "school"] = None
-    with pytest.raises(ValueError):
-        fit_groups(people, ids, fc.PopulationSpec(group="school"))
-
-
-@pytest.mark.parametrize("groups", [("A", "B", "unused"), (2**80, 2**80 + 1, 2**80 + 2)])
-def test_group_recipe_uses_training_order_and_replays_custom_ids(groups):
-    first, reference, unseen = groups
-    people = pd.DataFrame({"person_id": [2, 1, 9], "school": [reference, first, unseen]})
-    population = fc.PopulationSpec(group="school", reference_group=reference)
-    recipe, index, _ = fit_groups(people, [1, 2], population)
-    assert recipe.groups == (first, reference)
-    assert recipe.reference_group == reference
-    np.testing.assert_array_equal(index, [0, 1])
-    new = pd.DataFrame({"pid": [7], "school": [reference]})
-    positions, identities = align_rows(new, new[["pid"]], ("pid",), "person_data")
-    np.testing.assert_array_equal(apply_groups(recipe, new, positions, identities), [1])
-    with pytest.raises(ValueError, match="Unknown population groups"):
-        apply_groups(recipe, new.assign(school=unseen), positions, identities)
-    ungrouped, index, _ = fit_groups(
-        pd.DataFrame({"person_id": [2, 1]}), [1, 2], fc.PopulationSpec()
-    )
-    assert ungrouped.groups == ()
-    np.testing.assert_array_equal(index, [0, 0])
-
-
-@pytest.mark.parametrize("case", ["no_regression", "item_only", "group_predictor"])
-def test_group_regression_requires_theta_without_repeating_group_indicators(case):
-    people = pd.DataFrame(
-        {"person_id": range(4), "school": ["A", "A", "B", "B"], "x": [0.0, 1.0, 2.0, 3.0]}
-    )
-    data = fc.ItemInput(
-        {"traits": {"T": ["a", "b"]}},
-        fc.ResponseTable(
-            pd.DataFrame({"person_id": range(4), "item_id": ["a"] * 4, "response": [0, 1, 0, 1]}),
-            format="item_long",
-        ),
-    )
-    state = fc.PreparedData.from_inputs(
-        data,
-        person_data=people,
-        population=fc.PopulationSpec(group="school", regression_by_group=True),
-    )
-    regressions = None
-    if case == "item_only":
-        regressions = {
-            ("items", "intercept"): fc.Regression("1", pd.DataFrame({"id": ["a", "b"]}), id="id")
-        }
-    elif case == "group_predictor":
-        regressions = {"theta": fc.Regression("x + school", people, id="person_id")}
-    model = fc.Model(state)
-    if case == "group_predictor":
-        with pytest.raises(ValueError, match="repeat.*group"):
-            model.add_regressions(regressions)
-    else:
-        if regressions is not None:
-            model.add_regressions(regressions)
-        with pytest.raises(ValueError, match="requires a theta"):
-            model.build()
-        # A later theta declaration completes the same prepared population.
-        model.add_regressions({"theta": fc.Regression("x", people, id="person_id")})
-        assert "regression_coefficient" in model.build()
 
 
 @pytest.mark.parametrize("centered", [[], ["A"], ["B"], ["B", "A"]])

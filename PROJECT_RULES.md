@@ -212,8 +212,14 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
 
 - `pyfcirt/_example_data/` contains bundled data/provenance resources, not an
   alternative preparation or statistical implementation.
-- `tests/` owns deterministic behavioral/numerical regression checks; ordinary
-  tests do not run calibration/scoring MCMC.
+- `tests/` mirrors the owning Python domains in `common/`, `data/`, `covariates/`,
+  `models/` (including `thurstonian/`), `analysis/`, `inference/` and `scoring/`.
+  Root tests exercise the public interface and runtime. `tests/integration/`
+  covers persistence, installation, notebooks and opt-in sampling smoke tests.
+  `tests/factories/` supplies fresh inputs and draws, `tests/assertions.py`
+  owns shared checks and `tests/reference/` holds independent numerical oracles.
+  Collected modules do not import each other. Ordinary tests exclude calibration
+  and scoring MCMC.
 - `docs/` owns public API/data contracts, mathematical explanations and executed
   user examples. `scripts/` owns explicit developer/validation workflows.
 - `r/pyfcirt/` owns the R interface and conversion to R analysis objects. Python

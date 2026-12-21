@@ -12,12 +12,12 @@ Create and activate an isolated environment with Python 3.12 or later. Install
 the project and its development tools from the repository root:
 
 ```shell
-python -m pip install -e ".[test,lint,release,io,plots,covariates]"
+python -m pip install -e ".[test,lint,release,io,plots,covariates,posterior]"
 ```
 
-`pytest` is the only test framework dependency. Plotting, documentation, IO and
-NumPyro have separate extras; BlackJAX is a core dependency. R2jags and ArviZ 0.22.0 belong to isolated reference
-environments and are not dependencies of the package.
+The test extra includes pytest, parallel workers and coverage tools. Plotting,
+documentation, IO and NumPyro have separate extras. BlackJAX is a core dependency.
+R2jags and ArviZ 0.22.0 belong to isolated reference environments.
 
 Run checks according to the change:
 
@@ -25,7 +25,7 @@ Run checks according to the change:
 python -m ruff check .
 python -m ruff format --check .
 python -m pytest -m "not slow and not reference and not recovery"
-python -m pytest -m reference
+python -m unittest discover -s .github/tests -v
 ```
 
 Ordinary tests never run posterior MCMC. Sampler forwarding uses mocks; result
@@ -43,22 +43,28 @@ and reuse representative fitted results for prediction, summaries and persistenc
 Use pytest fixtures and monkeypatch or standard-library mocks; do not import PyMC's
 internal testing helpers or introduce another test framework.
 
-Keep ordinary CI on the fast command above. Run manual fits only when useful; configured GPU workers are preferred for actual fits where
-available, with CPU compatibility retained. An existing saved fit can validate
-unchanged downstream analysis without repeating calibration.
+Pull requests use affected checks. Pushes to `main` and manual full runs request
+all ordinary tests, packaging and R integration. Full ordinary selections,
+including fallbacks, enforce the Linux branch coverage gate. See the
+[testing guide](docs/testing.md) for selection rules and local commands.
 
-Keep fixtures local to a module unless several modules need the same stable object.
-Put shared fixtures in conftest.py and ordinary data builders in helper modules when
-reuse justifies it. Tests that mutate draws or a native model must copy or rebuild
-that object; widening fixture scope must not introduce order-dependent failures.
+For authorized manual fits, prefer configured GPU workers when available and
+retain CPU compatibility. Reuse a saved fit for unchanged downstream analyses.
+
+Place tests under the matching package domain, with public interface checks at
+the root of `tests/` and cross-system workflows in `tests/integration/`. Keep local
+helpers beside their tests. Share builders through `tests/factories/`, assertions
+through `tests/assertions.py` and fixtures through the appropriate `conftest.py`.
+Never import a collected test module. Copy or rebuild mutable draws and models
+for each test. Update `scripts/ci.py` and `.github/tests/test_ci.py` together.
 
 Parameterize meaningful task, block-size and encoding differences. Avoid repeating
 the same contract test for every future model, reproducing dependency test suites,
 or testing implementation details without a public behavior or statistical invariant.
 Retain independent FC likelihood, normalization, gradient and encoding checks:
 these cover mathematics implemented here. Long recovery is excluded from ordinary
-tests and CI. Use a bounded manual script for the explicitly authorized recovery
-condition. The `recovery` marker is reserved for future tests.
+tests and CI. The `recovery` marker is reserved. Plan each separately authorized
+[recovery investigation](docs/recovery.md) with explicit conditions and budgets.
 
 Reference: [Bambi tests](https://github.com/bambinos/bambi/tree/main/tests).
 Adopt its testing patterns rather than matching file names or test counts.

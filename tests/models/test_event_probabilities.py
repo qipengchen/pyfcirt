@@ -1,6 +1,7 @@
 """Independent enumeration checks row-specific partial ranking events and gradients."""
 
 from itertools import combinations, permutations
+from math import factorial
 
 import jax
 import jax.numpy as jnp
@@ -9,8 +10,11 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.special import logsumexp
 
+from pyfcirt.models import mgppm, sequential
 from pyfcirt.models.mgppm import MGPPMDistribution
 from pyfcirt.models.sequential import GGUMRankDistribution, TwoPLRankDistribution
+from tests.reference.rankings import order_arrays
+from tests.reference.sequential import scalar_probabilities
 
 
 def partition(patterns, pairs):
@@ -164,3 +168,46 @@ def test_sequential_suffix_ties_after_dominant_choice():
     assert_allclose(jnp.exp(logs), [0.5, 0.5, 0, 0, 0, 0], atol=1e-7)
     score = jax.grad(lambda x: sequential_log_probs(x, orders)[0])(point)
     assert_allclose(score, [0.0, 0.5, -0.5], atol=1e-7)
+
+
+@pytest.mark.parametrize("size", [2, 3, 4])
+@pytest.mark.parametrize("event", ["rank", "pick", "mole"])
+def test_successive_choice_and_mgppm_event_aggregation(size, event):
+    orders, _ = order_arrays(size)
+    theta, loading = np.linspace(-0.6, 0.7, size), np.linspace(0.5, 1.3, size)
+    intercept = np.linspace(-0.2, 0.4, size)
+    utility = loading * theta - intercept
+    if event == "rank":
+        membership = np.eye(factorial(size), dtype=bool)
+    elif event == "pick":
+        membership = np.array([orders[:, 0] == item for item in range(size)])
+    else:
+        membership = np.array(
+            [
+                (orders[:, 0] == best) & (orders[:, -1] == worst)
+                for best in range(size)
+                for worst in range(size)
+                if best != worst
+            ]
+        )
+    complete = scalar_probabilities(utility)
+    expected = np.array(
+        [sum(p for p, keep in zip(complete, row, strict=True) if keep) for row in membership]
+    )
+    logs = sequential.sequential_log_probs(utility, orders, membership)
+    assert_allclose(np.exp(logs), expected, atol=1e-12, rtol=1e-12)
+    scores = np.argsort(orders, axis=-1)
+    logits = np.array([sum(utility * score) for score in scores])
+    complete = np.exp(logits - logsumexp(logits))
+    expected = np.array(
+        [sum(p for p, keep in zip(complete, row, strict=True) if keep) for row in membership]
+    )
+    assert_allclose(
+        np.exp(
+            mgppm.MGPPMDistribution.kernel(
+                theta, loading, intercept, scores=scores, membership=membership
+            )
+        ),
+        expected,
+        atol=1e-12,
+    )

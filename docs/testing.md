@@ -15,27 +15,29 @@ reason, and retains `ci-plan.json` with the test report. To inspect a selection 
 
 ```console
 python scripts/ci.py --base main --plan ../ci-plan.json
-python -m pytest tests/test_summary.py -m "not slow and not reference and not recovery"
+python -m pytest tests/analysis/test_summary.py -m "not slow and not reference and not recovery"
 python -m unittest discover -s .github/tests -v
 ```
 
-The selector compares the complete PR against its merge-base. A push to `main`
-compares the event's before/head revisions, including deletions and renames. A new
-or unavailable baseline, an unmapped path, a deleted test or a shared test helper
-change selects the complete ordinary suite and prints the fallback reason. It never
-silently skips unknown code. Provide `base` for a manual affected run; otherwise it
-also falls back to the ordinary suite. No fallback enables long MCMC.
+For pull requests targeting `main`, **Checks** compares the complete change with
+the merge base. A renamed production file selects consumers of both owners.
+Adding, modifying or renaming an ordinary test selects the destination file.
+A deleted test, shared test support change, missing mapping, unknown scope,
+change to `pyproject.toml` or unavailable baseline selects the full ordinary suite.
+The plan records the fallback reason. For a manual affected run, provide `base`.
 
-README and documentation changes check Python example syntax and local link targets
-without scientific tests. Notebook magics are parsed using IPython, never executed.
-Changes to Sphinx configuration, landing-page structure or templates also build the
-documentation without executing notebooks. Packaging and isolated installation run
-only for build metadata, bundled resources, the package entry point, or explicit full
-checks. Formatting checks target changed Python/notebook files.
+Pushes to `main` and manual runs with `full=true` request full checks,
+including packaging, formatting and R integration without MCMC. On affected
+runs, packaging and R checks have independent triggers. A fallback to the full
+ordinary suite alone does not enable either job or posterior MCMC.
+Work-branch pushes do not launch a second copy of PR checks. Superseded runs
+for a PR or branch are cancelled. Manual runs have distinct concurrency groups.
 
-Actions run once per PR targeting `main`, and once for each push to `main`; work-branch
-pushes do not launch a second copy. Superseded runs for a PR/branch are cancelled.
-Manual runs have distinct concurrency groups so an intentional full run is preserved.
+For changes confined to `docs/`, `README.md` or `PROJECT_RULES.md`, the selector
+checks Python example syntax and local links. It parses notebook magics using
+IPython without executing cells.
+The separate **Documentation** workflow builds Sphinx with notebook execution
+disabled. Affected formatting checks target changed Python files and notebooks.
 
 To request the complete ordinary suite directly:
 
@@ -43,11 +45,10 @@ To request the complete ordinary suite directly:
 python -m pytest -m "not slow and not reference and not recovery"
 ```
 
-Optional investigations have separate commands; they are not part of affected CI:
+The slow notebook checks can run independently of the sampling smoke tests.
 
 ```console
-python -m pytest -m reference
-python -m pytest -m slow
+python -m pytest tests/integration/test_notebook_runner.py -m slow
 ```
 
 Use the installed development dependencies and inspect skips and warnings.
@@ -56,19 +57,32 @@ frozen outputs; saved-result checks require compatible current-format fixtures.
 Keep routine fixtures small and single-process. Posterior sampling must remain
 mocked or guarded in ordinary tests, including optional sampler entry points.
 
-Tests should follow responsibilities:
+## Finding and adding tests
 
-- Data tests cover normalization, typed labels, complete category support,
-  missingness, canonical coordinates and identification constraints.
-- Model tests independently check fixed-parameter probabilities, complete logp,
-  gradients, parameter domains, tail behavior and valid prior overrides.
-- Analysis tests use supplied draws for prediction, PPP, information, reliability,
-  likelihood and fixed-calibration scoring. Distinguish response units explicitly.
-- Persistence tests check current-format save/load and continued analysis, preserving
-  coordinates, statistical meaning and existing outputs without calibration MCMC.
-- Public API and notebook checks verify documented calls and executable examples.
-  Clear old outputs when an example changes; execution metadata must describe the
-  same source and inputs as the displayed results.
+Place each check with the behavior it verifies. Pytest uses importlib mode and
+package-qualified module names, so domains can reuse a filename.
+
+- `tests/common/` covers shared validation. `tests/data/` covers normalization,
+  typed identities, identification, parameter binding and observation encoding.
+  `tests/covariates/` covers formula syntax, frozen transforms and regression laws.
+- `tests/models/` checks native graph construction, probabilities, gradients,
+  support and priors. `tests/models/thurstonian/` includes the external GTUM
+  likelihood comparison. `tests/inference/` checks tasks and runner conversion
+  with controlled transitions.
+- `tests/analysis/` checks selection, publication, summaries, prediction,
+  likelihood, information and reliability. `tests/scoring/` checks fixed targets,
+  approximation, transfer and continuation from saved calibration history.
+- Root modules exercise the public interface, fit forwarding, configuration,
+  runtime, plotting and simulation. `tests/integration/` covers persistence,
+  installer behavior, notebooks and the separately guarded sampling smoke tests.
+  Clear stale notebook outputs when examples change. Execution metadata must
+  describe the source and inputs that produced the displayed results.
+
+Keep single-module helpers local. Put shared builders in `tests/factories/`,
+shared checks in `tests/assertions.py` and scoped fixtures in `conftest.py`.
+Never import another collected module. Keep independent equations and frozen
+numerical inputs in `tests/reference/`. Update `scripts/ci.py` and its checks in
+`.github/tests/test_ci.py` together when adding owners or downstream consumers.
 
 Expected values must come from independent equations, numerical integration or
 versioned external reference outputs. Do not generate a test's expected answer
@@ -110,13 +124,14 @@ Optional JAX compilation and device checks belong to the relevant backend profil
 They do not establish posterior convergence. See [installation](installation.md).
 
 Report line and branch coverage with test results, skips and source checksums.
-The manual **Checks** workflow's `full` input defaults to false. Only an explicit
-`full=true` enables full-suite coverage and Codecov upload, in addition to the ordinary
-tests. It requires at least 90% overall branch coverage from that full suite;
-the gate uses covered/valid branches, not combined statement-and-branch coverage.
-Affected runs and automatic full-suite fallbacks retain test reports without the
-coverage gate or Codecov upload. A local full selection can be requested with
-`python scripts/ci.py --full --plan ../ci-plan.json`; inspect it before execution.
+The manual **Checks** workflow's `full` input defaults to false. Whenever the
+selector reports `full=true`, including automatic fallbacks, the Linux job
+requires at least 90% branch coverage (covered branches divided by valid branches).
+The ordinary suite uses PyTensor's `numpy+floatX` casting policy. Full Linux
+runs also check `tests/data/test_redesign_golden.py` in a fresh process with
+`custom`. CI retains the reports and uploads available Linux coverage to Codecov
+only on non-PR runs. To inspect a local full selection, run
+`python scripts/ci.py --full --plan ../ci-plan.json`.
 Keep expensive compilation, external references and full worked examples in
 bounded batches. Merge coverage only for identical source snapshots; measure
 process memory before claiming a supported runner budget. No posterior MCMC

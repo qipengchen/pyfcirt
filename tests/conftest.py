@@ -46,3 +46,14 @@ def graph_builds(monkeypatch):
     build = Mock(wraps=ModelGraph.build)
     monkeypatch.setattr(ModelGraph, "build", build)
     return build
+
+
+@pytest.fixture
+def formulae():
+    pytest.importorskip("formulae")
+
+
+@pytest.fixture
+def reference():
+    model = mixed_model()
+    return model, workflow_point(model)

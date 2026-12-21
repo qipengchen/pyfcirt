@@ -16,7 +16,8 @@ source. Ordinary tests read them without installing R or running MCMC.
   settings check numerical stability. The reference's small distance perturbation
   is documented rather than added to the production model.
 - `forcechoice_single_item.json`: actual ForceChoice single-item likelihoods.
-  These verify likelihood values and are not information reference results.
+  [The Likert tests](../models/test_likert.py) compare the fixed-parameter
+  likelihoods with the independent single-item equations.
 - `mirt_information.json`: actual `mirt::iteminfo` full matrices and response
   probabilities for fixed 1--4PL, MGPCM and an equivalent binary 2PL ranking
   contrast. The fixed-slope 1PL uses a 2PL item with slope one, not a separately
@@ -48,12 +49,16 @@ response unit, category law, parameter scale and nuisance conditioning.
   values with reference probabilities in `[1e-6, 1-1e-6]`. The original binary
   source uses subtractive complements that can lose tail-log precision. A stable
   scalar logistic-interval equation independently checks all 504 log values in
-  `test_conditional_mode.py`. Ordinary tests read the frozen outputs without Stan.
+  [tests/models/thurstonian/test_gtum.py](../models/thurstonian/test_gtum.py).
+  Ordinary tests read the frozen outputs without Stan.
 
 External conditional and joint Gaussian ranking information checks live in
-`test_information_references.py`. Native analytic, derivative and missingness
-checks live in `test_information.py` and Gaussian order-region checks in
-`models/test_tirt_rank.py`.
+[tests/analysis/test_information_references.py](../analysis/test_information_references.py).
+[tests/analysis/test_information.py](../analysis/test_information.py) covers
+analytic results, derivatives, reversed scales and missingness. Gaussian
+integration and ranking geometry have separate checks in
+[test_normal.py](../models/thurstonian/test_normal.py) and
+[test_rank.py](../models/thurstonian/test_rank.py).
 
 - `betareg_information.json`: original pinned betareg expected mean-coefficient
   information from unmodified R fitfun/hessfun expressions evaluated at fixed
@@ -64,7 +69,7 @@ checks live in `test_information.py` and Gaussian order-region checks in
 ## Independent equations and archives
 
 The scalar MGPPM reference in `mgppm.py` enumerates compatible one-based orders.
-The enumeration and gradient checks in `models/test_event_probabilities.py`
+The [enumeration and gradient checks](../models/test_event_probabilities.py)
 cover the linear, GGUM and partial-event equations formerly in `composition.py`.
 `sequential.py` also computes the successive-choice products independently.
 
