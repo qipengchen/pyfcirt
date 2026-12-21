@@ -20,6 +20,17 @@ traits and response auxiliaries retain their native laws. Previously included re
 If an update changes a 4PL lower asymptote, its dependent upper asymptote
 must also be allowed to vary.
 
+Only continuous native variables can be approximated. An update that leaves
+a stochastic discrete dependency in the native complement fails, including
+automatic or slab-only selection for spike-and-slab DIF. Leave the entire
+coefficient fixed or use point scoring, which averages the paired products
+of indicator and slab draws.
+
+Transfer requires matching native dependencies, transforms and support.
+For learned DIF strengths this includes the coefficient binding, direct or
+squared strength, and any bounds. A fixed strength cannot replace a learned
+one. Centered prior densities may differ when the native value map stays the same.
+
 ## Approximation methods
 
 | Method | Distribution for each group |

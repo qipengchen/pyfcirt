@@ -446,7 +446,7 @@ def test_runtime_covariate_encoder_is_reused_for_scoring(monkeypatch):
     plan = model.prepared.parameters.regressions[0]
     assert "encoder" in plan.design.attrs
     monkeypatch.setattr(
-        "pyfcirt.covariates.design._compile",
+        "formulae.design_matrices",
         lambda *a, **k: pytest.fail("training formula recompiled"),
     )
     keys = pd.DataFrame({"person_id": [999]})

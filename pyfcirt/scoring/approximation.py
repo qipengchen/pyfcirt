@@ -287,6 +287,7 @@ class PosteriorApproximation:
     evidence_batches: frozenset = frozenset()
     design_identity: str | None = None
     coordinate_identity: str | None = None
+    strength_coordinates: tuple = ()
     fixed_parameters: xr.Dataset | None = None
     _fit_id: str = field(default_factory=lambda: uuid4().hex, init=False, repr=False, compare=False)
 

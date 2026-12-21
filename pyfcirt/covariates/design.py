@@ -43,8 +43,10 @@ def _category_values(values, context, name, keys):
     return result
 
 
-def _category_key(value):
+def category_key(value):
     """Keep integer, boolean and string labels distinct across encoders."""
+    if isinstance(value, tuple):
+        return tuple(map(category_key, value))
     if isinstance(value, np.generic):
         value = value.item()
     return type(value), value
@@ -86,7 +88,7 @@ def _training_features(
             array = _numeric(values, context, name, keys)
             selected = array[reference]
             with np.errstate(over="ignore"):
-                deviation = float(selected.std(ddof=0))
+                deviation = 0.0 if np.all(selected == selected[0]) else float(selected.std(ddof=0))
             if deviation == 0 or not isfinite(deviation):
                 _feature_error(
                     context, name, keys, reference.tolist(), "has zero reference variation"
@@ -113,7 +115,7 @@ def _training_features(
             if name in effective_references:
                 level = effective_references[name]
                 try:
-                    index = [_category_key(value) for value in levels].index(_category_key(level))
+                    index = [category_key(value) for value in levels].index(category_key(level))
                 except ValueError:
                     raise ValueError(
                         f"{context}: unknown reference level {level!r} for {name!r}"
@@ -141,21 +143,24 @@ def _transformed(frame, records, keys, context):
         else:
             observed = _category_values(values, context, name, keys)
             levels = record["levels"]
-            allowed = {_category_key(level) for level in levels}
-            invalid = [_category_key(value) not in allowed for value in observed]
+            allowed = {category_key(level) for level in levels}
+            invalid = [category_key(value) not in allowed for value in observed]
             if any(invalid):
                 _feature_error(context, name, keys, invalid, "contains unknown training categories")
             result[name] = pd.Categorical(observed, categories=levels, ordered=True)
     return result
 
 
-def _compile(formula, frame, include_intercept):
-    formulae = import_formulae()
-    common = formulae.design_matrices(formula, frame, na_action="error").common
-    matrix = pd.DataFrame(index=frame.index) if common is None else common.as_dataframe()
-    if not include_intercept:
-        matrix = matrix.drop(columns="Intercept", errors="ignore")
-    return common, matrix, formulae.__version__
+def _design_frame(common, include_intercept):
+    if common is None:
+        return pd.DataFrame(), None
+    matrix = common.as_dataframe()
+    intercept = next(
+        (term.name for term in common.terms.values() if term.kind == "intercept"), None
+    )
+    if intercept is not None and not include_intercept:
+        return matrix.drop(columns=intercept), None
+    return matrix, intercept
 
 
 _GROUP_FACTOR = "difGroup"
@@ -168,7 +173,7 @@ def _crossed_frame(frame, columns, *, levels=None, reference_levels=None):
         levels = tuple(joint.unique().tolist())
         if reference_levels:
             required = [
-                (i, _category_key(reference_levels[name]))
+                (i, category_key(reference_levels[name]))
                 for i, name in enumerate(columns)
                 if name in reference_levels
             ]
@@ -176,7 +181,7 @@ def _crossed_frame(frame, columns, *, levels=None, reference_levels=None):
                 (
                     level
                     for level in levels
-                    if all(_category_key(level[i]) == value for i, value in required)
+                    if all(category_key(level[i]) == value for i, value in required)
                 ),
                 None,
             )
@@ -254,7 +259,12 @@ def fit_design(
             raise ValueError("Crossed DIF groups require categorical columns")
         frame, levels = _crossed_frame(frame, group_columns, reference_levels=effective_references)
     expression = _GROUP_FACTOR if group_columns else formula
-    common, matrix, version = _compile(expression, frame, include_intercept)
+    formulae = import_formulae()
+    # Formulas use only validated columns. Capturing this frame would retain the caller's table.
+    common = formulae.design_matrices(
+        expression, frame, na_action="error", env=formulae.environment.Environment([])
+    ).common
+    matrix, intercept = _design_frame(common, include_intercept)
     values = _finite_matrix(matrix, identities, context)
     terms = list(matrix.columns)
     if not terms:
@@ -293,12 +303,13 @@ def fit_design(
             center_predictors=spec.center_predictors,
             standardize=spec.standardize_predictors,
             include_intercept=include_intercept,
+            intercept=intercept,
             prior_scale_divisors=divisors,
             resolved_priors={},
             residual_sd=residual_sd,
             noncentered=spec.deviation_noncentered,
             coefficient_noncentered=spec.coefficient_noncentered,
-            compiler_version=version,
+            compiler_version=formulae.__version__,
             reference_rows="all" if reference_rows is None else reference.tolist(),
             reference_group=None,
             encoder=common,
@@ -325,7 +336,12 @@ def pairwise_design(training):
         if (
             len(records) != 1
             or records[0]["kind"] != "category"
-            or training.attrs["encoder"].terms.keys() - {"Intercept"} != {records[0]["name"]}
+            or {
+                term.name
+                for term in training.attrs["encoder"].terms.values()
+                if term.kind != "intercept"
+            }
+            != {records[0]["name"]}
         ):
             raise ValueError("PairwiseL1 requires a single categorical group term")
         levels = records[0]["levels"]
@@ -358,9 +374,7 @@ def apply_design(
         transformed, _ = _crossed_frame(transformed, columns, levels=attrs["group_levels"])
     common = attrs["encoder"]
     terms = training.term.values.tolist()
-    matrix = common.evaluate_new_data(transformed).as_dataframe()
-    if not attrs["include_intercept"]:
-        matrix = matrix.drop(columns="Intercept", errors="ignore")
+    matrix, _ = _design_frame(common.evaluate_new_data(transformed), attrs["include_intercept"])
     if list(matrix.columns) != attrs.get("encoded_terms", terms):
         raise ValueError(f"{context}: new-data design columns differ from the frozen encoding")
     values = _finite_matrix(matrix, identities, context)

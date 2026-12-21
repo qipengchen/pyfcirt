@@ -321,3 +321,96 @@ def test_spike_and_slab_native_prior_and_posterior_odds(monkeypatch):
     assert edge["bf_status"].tolist() == ["indicator_state_unobserved", "few_indicator_draws"]
     assert np.isnan(edge["BF10"][0])
     assert_allclose(edge["BF10"][1], 3 / 79)
+
+
+@pytest.mark.parametrize("dtype", [np.int64, np.float32])
+@pytest.mark.parametrize("fixed", [False, True])
+def test_integer_baseline_dif_preserves_fractional_offsets(dtype, fixed):
+    model = _tirt("laplace", prior_options={"b": 0.4})
+    people = pd.DataFrame(dict(person_id=range(12), x=[-1, 1] * 6))
+    model.add_dif_terms(
+        ["fc.loading_magnitude", "fc.thresholds"],
+        person_data=people,
+        formula="x",
+        prior=pm.Normal.dist(),
+    )
+    draws = _prior_as_samples(model, draws=100).posterior.to_dataset().copy(deep=True)
+    for name in ("loading", "threshold"):
+        draws[name] = xr.ones_like(draws[name], dtype=dtype)
+    # Keep zero in the sampled range for KDE while the central interval excludes it.
+    effect = norm.ppf((np.arange(100) + 0.5) / 100, loc=0.5, scale=0.25)
+    for plan in model.prepared.parameters.regressions:
+        offset = effect if plan.formula == "site" else np.full(100, 0.125)
+        draws.regression_coefficient.values[0, :, plan.coefficient_entries.ravel()] = offset
+    model.attach_samples(xr.DataTree.from_dict({"posterior": draws}))
+    if fixed:
+        model.idata["fixed_parameters"] = draws[["loading", "threshold"]].isel(
+            chain=0, draw=0, drop=True
+        )
+    options = dict(at={"x": 1}, prob=0.8)
+    direct = model.dif_summary({"site": ("A", "B")}, **options)
+    reverse = model.dif_summary({"site": ("B", "A")}, **options)
+    assert len(direct) == 3 and direct.detected.all()
+    for row in direct.itertuples():
+        if row.parameter == "loading":
+            baseline, compared = np.exp(0.125), np.exp(effect + 0.125)
+        else:
+            baseline, compared = 1.125, 1.125 + effect
+        diff = compared - baseline
+        assert_allclose(
+            [row.reference_mean, row.compared_mean, row.mean],
+            [baseline, compared.mean(), diff.mean()],
+        )
+        assert_allclose([row.lower, row.upper], np.quantile(diff, [0.1, 0.9]))
+    assert_allclose(direct[["mean", "lower", "upper"]], -reverse[["mean", "upper", "lower"]])
+    if not fixed:
+        evidence = model.dif_summary(
+            {"site": ("A", "B")}, **options, bayes_factor=True, prior_draws=200, random_seed=42
+        )
+        pd.testing.assert_frame_equal(evidence[direct.columns], direct)
+        assert np.isfinite(evidence.BF10).all()
+        assert_allclose(evidence.BF10 * evidence.BF01, 1)
+
+
+@pytest.mark.parametrize("crossed", [False, True])
+def test_dif_profiles_keep_boolean_and_integer_levels_distinct(crossed):
+    from tests.helpers import mixed_model, supplied_posterior, workflow_point
+
+    model = mixed_model()
+    people = pd.DataFrame(dict(person_id=[1, 2], site=[False, True], language=["en", "fr"]))
+    groups = [("site", "language")] if crossed else "site"
+    model.add_dif_terms("items.loading_magnitude", person_data=people, groups=groups)
+    model.add_dif_terms(
+        "items.intercept", person_data=people.assign(site=pd.Categorical([0, 1])), groups=groups
+    )
+    point = workflow_point(model)
+    point.regression_coefficient.values[:] = 0.5
+    supplied_posterior(model, point, inference_method="mcmc")
+    result = model.dif_summary()
+    assert len(result) == 3
+    for row in result.itertuples():
+        is_loading = row.parameter == "loading"
+        low, high = (False, True) if is_loading else (0, 1)
+        if crossed:
+            assert row.reference[1] == "en" and row.compared[1] == "fr"
+        actual = (row.reference[0], row.compared[0]) if crossed else (row.reference, row.compared)
+        assert actual == (low, high) and all(type(v) is type(low) for v in actual)
+        assert_allclose(row.mean, np.expm1(0.5) if is_loading else 0.5)
+
+
+@pytest.mark.parametrize("law", ["laplace", "pairwise_l1"])
+def test_bf_rejects_divergent_marginal_density_at_zero(law):
+    for prior in (pm.HalfCauchy.dist(1), pm.InverseGamma.dist(alpha=0.75, beta=2)):
+        model = _tirt(law, prior_options={"strength_prior": prior})
+        model.attach_samples(_prior_as_samples(model, draws=80))
+        assert len(model.dif_summary()) == 3
+        with pytest.raises(ValueError, match="finite.*density"):
+            model.dif_summary(bayes_factor=True, prior_draws=100, random_seed=8)
+    # For two groups both difference laws have density E[lambda]/2 at zero.
+    model = _tirt(law, prior_options={"strength_prior": pm.Gamma.dist(alpha=4, beta=2)})
+    model.attach_samples(_prior_as_samples(model, draws=400))
+    evidence = model.dif_summary(bayes_factor=True, prior_draws=800, random_seed=8)
+    assert np.isfinite(evidence.BF10).all()
+    prior = pm.draw(model.build()["regression_coefficient"], draws=16000, random_seed=48)
+    contrast = prior[:, 0] * (np.sqrt(2) if law == "pairwise_l1" else 1)
+    assert_allclose(np.mean(np.abs(contrast) < 0.025) / 0.05, (4 / 2) / 2, atol=0.12)

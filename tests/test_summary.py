@@ -2210,3 +2210,38 @@ def test_external_summary_provenance_agrees_across_consumers(supplied_model, roo
         ):
             summary(idata=source, kind="stats")
     assert supplied_model.idata.attrs["inference_method"] == "mcmc"
+
+
+def test_description_reports_effective_dif_law():
+    import pymc as pm
+
+    from tests.test_dif_evidence import _tirt
+
+    fixed = _tirt("laplace", prior_options={"b": 0.25}).summary()
+    assert "Laplace" in fixed and "scale=0.25" in fixed and "Shared strength" not in fixed
+    learned = _tirt("laplace").summary()
+    assert "Reference levels: {'site': 'A'}" in learned and "DIF anchors" in learned
+    assert learned.count("Shared strength") == 2 and "lambda² ~ Gamma" in learned
+    assert "Laplace scale = template scale / lambda" in learned
+    direct = _tirt(
+        "pairwise_l1", prior_options={"strength_prior": pm.Exponential.dist(2)}
+    ).summary()
+    assert "lambda ~ Exponential" in direct and "unit PairwiseL1 / lambda" in direct
+    bounded = _tirt("truncated_l1").summary()
+    assert (
+        "conditional PairwiseL1" in bounded
+        and "cutoff=0.5" in bounded
+        and "base_sd=0.55" in bounded
+    )
+    model = _tirt("hierarchical", prior_options={"parameter_residual_sd": 0.3})
+    people = pd.DataFrame(dict(person_id=range(12), x=[-1, 1] * 6, z=[-1, -1, 1, 1] * 3))
+    model.add_dif_terms(
+        "fc.thresholds",
+        formula="x + z",
+        person_data=people,
+        prior="hierarchical",
+        prior_options={"priors": {"z": pm.Normal.dist(0, 0.4)}},
+    )
+    text = model.summary()
+    assert "Scaled by regression_sd: x" in text and "Fitted units: z" in text
+    assert "fixed=0.3" in text

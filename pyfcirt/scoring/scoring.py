@@ -84,6 +84,7 @@ def posterior_approximation(
         evidence_batches=state.batches,
         design_identity=model.prepared.calibration_identity,
         coordinate_identity=state.coordinate_identity,
+        strength_coordinates=bindings.strength_coordinates(model.prepared),
         fixed_parameters=xr.merge(
             (point, fixed if fixed is not None else xr.Dataset(), means),
             compat="equals",
@@ -137,6 +138,8 @@ def prepare_scoring_model(
             if approximation.design_identity != reference.prepared.calibration_identity:
                 raise ValueError("Approximation belongs to a different calibration design")
             if approximation.coordinate_identity != ModelGraph.calibration_coordinates(
+                reference.prepared
+            ) or approximation.strength_coordinates != ModelGraph.strength_coordinates(
                 reference.prepared
             ):
                 raise ValueError("Approximation requires matching native calibration coordinates")

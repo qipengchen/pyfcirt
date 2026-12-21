@@ -483,3 +483,69 @@ def test_fixed_new_person_gtum_simulation_preserves_person_prior_shape():
     )
     assert fc.coef(generated, var_names="person_block_effect").empty
     xr.testing.assert_identical(model.idata, before)
+
+
+@pytest.mark.parametrize("standardize", [False, True])
+def test_theta_only_schedule_rejects_foreign_training_encoder(standardize):
+    from pyfcirt.data.generation import prepare_generation
+
+    def configured(center):
+        model = mixed_model()
+        data = pd.DataFrame(dict(person_id=[1, 2], x=[center - 1, center + 1]))
+        model.add_regressions(
+            {"theta": fc.Regression("x", data, id="person_id", standardize_predictors=standardize)}
+        )
+        return model
+
+    source, other = configured(1), configured(11)
+    new = pd.DataFrame(dict(person_id=["new"], x=[3]))
+    schedule = source.generation_schedule(["new"], person_data=new)
+    np.testing.assert_array_equal(schedule.predictors, [[2]])
+    np.testing.assert_array_equal(
+        other.generation_schedule(["new"], person_data=new).predictors, [[-8]]
+    )
+    with pytest.raises(ValueError, match="frozen design"):
+        prepare_generation(other.prepared, schedule)
+    assert schedule.attrs.pop("calibration_identity") == source.prepared.calibration_identity
+    with pytest.raises(ValueError, match="frozen design"):
+        prepare_generation(source.prepared, schedule)
+
+
+@pytest.mark.parametrize("size", [1, 8])
+def test_schedule_replay_matches_raw_covariates_after_resize(size):
+    from pyfcirt.data.generation import prepare_generation
+    from pyfcirt.data.prepare import replay_cohort
+
+    people = pd.DataFrame(
+        dict(
+            person_id=range(6),
+            group=["A"] * 3 + ["B"] * 3,
+            x=[1, 3, 5, 7, 11, 23],
+            site=list("ABBABA"),
+        )
+    )
+    frame = pd.DataFrame(dict(person_id=people.person_id, item_id="i", response=[0, 1] * 3))
+    source = fc.ItemInput({"traits": {"A": ["i"]}}, fc.ResponseTable(frame, format="item_long"))
+    model = fc.Model().set_population(group="group", reference_group="A", person_data=people)
+    model.prepare(source)
+    model.add_regressions(
+        {"theta": fc.Regression("x + site", people, id="person_id", standardize_predictors=True)}
+    )
+    model.add_dif_terms("items.intercept", groups="site", reference_levels={"site": "B"})
+    ids = np.arange(10, 10 + size)
+    new = pd.DataFrame(dict(person_id=ids, x=9.0, site="A", group="B"))
+    schedule = model.generation_schedule(ids, person_data=new)
+    replay = prepare_generation(model.prepared, schedule)
+    raw, params = replay_cohort(model.prepared, ids, person_data=new)
+    np.testing.assert_array_equal(replay.cohort.person_group, raw.person_group)
+    for actual, expected in zip(replay.parameters.regressions, params.regressions, strict=True):
+        xr.testing.assert_identical(actual.design.X, expected.design.X)
+        np.testing.assert_array_equal(actual.targets[0].pool_index, expected.targets[0].pool_index)
+        np.testing.assert_array_equal(actual.targets[0].row_index, expected.targets[0].row_index)
+    beta = np.array([0.5, 2.0])
+    np.testing.assert_allclose(
+        replay.parameters.theta_regression.design.X.values @ beta, 3 / np.sqrt(8 / 3)
+    )
+    np.testing.assert_array_equal(
+        replay.parameters.person_effect_regressions[0].design.X, np.ones((size, 1))
+    )

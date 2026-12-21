@@ -44,8 +44,8 @@ from pyfcirt.data.design import (
 )
 from pyfcirt.models.priors import (
     PriorPreparation,
+    positive_prior_bounds,
     prior_shape,
-    prior_support,
     require_proper,
     subset_prior,
     validate_prior,
@@ -212,6 +212,7 @@ class _Binding:
     conditional: Mapping
     noncentered: bool
     unit_pools: tuple[tuple[int, int], ...] = ()
+    traits: np.ndarray | None = None
 
 
 class _FreeRole(NamedTuple):
@@ -323,10 +324,10 @@ def _bind_pools(groups, spec, slots):
         scope, block, role, positions, _, traits = free
         link = conditional["link"]
         scale = "log_loading" if block.kind == "loading" and link == "log" else link
-        for pool, trait in zip(pools, traits, strict=True):
+        for pool in pools:
             if pool == len(labels):
                 defaults.append((scope.specification, role))
-                labels.append((block.kind, scale, trait))
+                labels.append((block.kind, scale))
         centered = conditional["family"] == "TruncatedNormal" or block.ordered
         noncentered = spec.deviation_noncentered
         if noncentered and centered:
@@ -356,6 +357,7 @@ def _bind_pools(groups, spec, slots):
                 MappingProxyType(conditional),
                 not centered if noncentered is None else noncentered,
                 tuple(unit_pools),
+                readonly(traits),
             )
         )
     return defaults, labels, targets
@@ -415,13 +417,14 @@ def _coefficient_law(
         family = type(model).__name__
         by_model = overrides.get(family, {})
         for column, term in enumerate(terms):
-            fallback = None if term == "Intercept" else "common"
+            is_intercept = term == design.attrs["intercept"]
+            fallback = None if is_intercept else "common"
             prior = by_model.get(term, by_model.get(fallback))
             model_override = prior is not None
             if prior is None:
                 prior = spec.priors.get(term, spec.priors.get(fallback))
             standardized[pool, column] = person_effects and not laplace and prior is None
-            if prior is None and term == "Intercept":
+            if prior is None and is_intercept:
                 prior = intercept
             if prior is None:
                 sigma = slope_sigma / design.attrs["prior_scale_divisors"][term]
@@ -436,7 +439,7 @@ def _coefficient_law(
             require_proper(prior, role=f"Regression {term}")
             if (
                 spec.coefficient_noncentered
-                and term != "Intercept"
+                and not is_intercept
                 and not isinstance(prior.owner.op, pm.Normal.rv_type)
             ):
                 raise NotImplementedError("Noncentered coefficients require a native Normal prior")
@@ -444,19 +447,22 @@ def _coefficient_law(
                 prior, term=str(term), family=family if model_override else None
             )
     residual_roles, fixed = None, None
+    scale = spec.parameter_residual_sd
+    if scale is not None and not isinstance(scale, Real):
+        positive_prior_bounds(scale, role="Regression residual_sd")
     if not theta and (not person_effects or standardized.any()):
-        scale = spec.parameter_residual_sd
         if isinstance(scale, Real):
             fixed = scale
             residual_roles = np.full(len(defaults), "residual_sd", dtype=object)
         else:
             if person_effects and scale is None:
                 scale = PriorPreparation.default(pm.HalfNormal.dist, sigma=0.5)
-            residual_roles = np.empty(len(defaults), dtype=object)
-            for pool, default in enumerate(residual_defaults):
-                prior = default if scale is None else scale
-                require_proper(prior, role="Regression residual_sd")
-                residual_roles[pool] = register(prior)
+            if scale is None:
+                residual_roles = np.array(
+                    [register(prior) for prior in residual_defaults], dtype=object
+                )
+            else:
+                residual_roles = np.full(len(defaults), register(scale), dtype=object)
     return _CoefficientLaw(native, roles, standardized, residual_roles, fixed, False)
 
 
@@ -469,12 +475,15 @@ def pool_priors(law, pools):
         keep = np.zeros(len(roles), dtype=bool)
         keep[pools] = True
         for role in dict.fromkeys(roles[pools].flat):
-            if role not in priors or not prior_shape(priors[role])[0]:
+            if role not in priors:
+                continue
+            batch, _ = prior_shape(priors[role])
+            if not batch or batch == (1,):
                 continue
             mask = roles == role
             retained = keep[np.nonzero(mask)[0]]
             if not retained.all():
-                priors[role] = subset_prior(priors[role], np.flatnonzero(retained), [mask.sum()])
+                priors[role] = subset_prior(priors[role], np.flatnonzero(retained), batch)
     return priors
 
 
@@ -522,7 +531,7 @@ def _theta_targets(domain, cohort, design):
     target = _Binding(
         -1, "theta", None, readonly(rows), readonly(pools), MappingProxyType(conditional), False
     )
-    return defaults, [("theta", "trait", -1)] * pool_count, [target]
+    return defaults, [("theta", "trait")] * pool_count, [target]
 
 
 def _measurement_design(spec, entities, features, targets):
@@ -567,6 +576,10 @@ def _dif_law(design, target, options, custom_prior):
     joint_prior = None
     reference, bounded = sqrt(10), False
     pairwise = options.pairwise
+    if not categorical and pairwise is not None and pairwise.explicit_options:
+        raise ValueError(
+            f"Laplace fallback cannot use pairwise options {sorted(pairwise.explicit_options)}"
+        )
     if categorical and pairwise is not None:
         if custom_prior:
             raise ValueError("PairwiseL1 supplies the entire joint coefficient prior")
@@ -586,17 +599,16 @@ def _dif_law(design, target, options, custom_prior):
         prior = options.strength_prior
         squared = prior is None
         upper = None
+        untruncated = None
         if squared:
             prior = pm.Gamma.dist(alpha=10, beta=10 / reference**2)
             if bounded:
                 upper = 2 * reference
+                untruncated = prior
                 prior = pm.Truncated.dist(prior, lower=(reference / 2) ** 2, upper=upper**2)
         else:
             validate_prior(prior, shape=(), role="DIF strength")
-            require_proper(prior, role="DIF strength")
-            lower, limit = prior_support(prior)
-            if lower < 0 or limit <= 0:
-                raise ValueError("DIF strength prior must have positive support")
+            _, limit = positive_prior_bounds(prior, role="DIF strength")
             if bounded:
                 if not isfinite(limit):
                     raise ValueError(
@@ -605,7 +617,13 @@ def _dif_law(design, target, options, custom_prior):
                 upper = float(limit)
         if upper is not None:
             truncated_normalizer(group_count, upper, pairwise.cutoff, pairwise.base_sd)
-        design.attrs["dif_strength"] = dict(prior=prior, squared=squared, upper=upper)
+        design.attrs["dif_strength"] = dict(
+            prior=prior,
+            squared=squared,
+            upper=upper,
+            untruncated=untruncated,
+            pairwise=joint_prior is not None,
+        )
     return design, joint_prior
 
 
@@ -628,7 +646,7 @@ class _RegressionDeclaration:
     theta: bool
     design: Dataset
     law: _CoefficientLaw
-    labels: tuple[tuple[str, str, int], ...]
+    labels: tuple[tuple[str, str], ...]
     original_pools: np.ndarray
     targets: tuple[_Binding, ...]
     keys: frozenset[tuple]
@@ -638,6 +656,17 @@ class _RegressionDeclaration:
     @property
     def name(self):
         return f"r{self.index}"
+
+    def pool_labels(self):
+        """Report a trait only when all surviving members of the pool agree."""
+        traits = {}
+        for target in self.targets:
+            if target.traits is not None:
+                for pool, trait in zip(target.pools, target.traits, strict=True):
+                    if traits.setdefault(pool, trait) != trait:
+                        traits[pool] = -1
+        for pool, original in enumerate(self.original_pools):
+            yield (*self.labels[original], traits.get(pool, -1))
 
 
 @dataclass(frozen=True)

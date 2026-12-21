@@ -86,7 +86,7 @@ def generation_schedule(
             population_recipe=design.population.recipe(plan.population.regression_name),
         ),
     )
-    if effects:
+    if theta is not None or effects:
         schedule.attrs["calibration_identity"] = prepared.calibration_identity
     for regression in plan.person_effect_regressions:
         term = f"{regression.name}_term"

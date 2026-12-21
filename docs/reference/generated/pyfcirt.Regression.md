@@ -23,6 +23,7 @@ Define a fixed-effect formula and its input table for one parameter target.
 
 `parameter_residual_sd` : positive float, PyMC RV or None
 : Remaining measurement-parameter variation. `None` uses the target default.
+  A native SD prior must be proper with positive support in every batch entry.
   This is on the log scale for LogNormal loading regressions. Theta uses the
   population residual scale instead.
 
@@ -55,6 +56,10 @@ Numeric columns are continuous; booleans, strings and pandas categories
 are categorical. Use `a * b` for main effects and interaction, or
 `a:b` for the interaction alone. Define transformed feature columns
 in the DataFrame before using them. Used features must be complete.
+`Intercept` is reserved for the formula intercept and its prior override.
+Numeric predictors must vary on the training reference rows even when centering
+and standardization are disabled. Replay uses the fitted transforms and accepts
+constant predictors and single respondents.
 
 ### Supported measurement targets
 

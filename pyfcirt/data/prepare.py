@@ -391,6 +391,8 @@ def prepare_regressions(
         )
     if changed:
         snapshot = replace(snapshot, marginal_correlation=marginal_correlation)
+        if not declarations:
+            return replace(prepared, parameters=replace(prepared.parameters, spec_state=snapshot))
     return _compile_candidate(prepared, snapshot)
 
 
@@ -404,6 +406,7 @@ def _scheduled_person_inputs(reference, people, schedule):
     """Validate and copy saved encodings in their frozen respondent order."""
     recipe = reference.design.population.recipe(reference.parameters.population.regression_name)
     person_effects = reference.parameters.person_effect_regressions
+    theta = reference.parameters.theta_regression
     if schedule.attrs.get("population_recipe") != recipe:
         raise ValueError("The generation schedule must use the frozen population recipe")
     if tuple(schedule.person.values) != tuple(people):
@@ -422,7 +425,7 @@ def _scheduled_person_inputs(reference, people, schedule):
         )
     ):
         raise ValueError("The generation schedule has invalid frozen population arrays")
-    if (person_effects or "calibration_identity" in schedule.attrs) and (
+    if (theta is not None or person_effects or "calibration_identity" in schedule.attrs) and (
         schedule.attrs.get("calibration_identity") != reference.calibration_identity
     ):
         raise ValueError("The generation schedule uses a different frozen design")
@@ -440,7 +443,7 @@ def _scheduled_person_inputs(reference, people, schedule):
         ):
             raise ValueError("The generation schedule has invalid frozen measurement predictors")
         effects[plan.name] = values.values.copy()
-    if (theta := reference.parameters.theta_regression) is not None:
+    if theta is not None:
         effects[theta.name] = predictors.values.copy()
     return groups.values.copy(), effects
 

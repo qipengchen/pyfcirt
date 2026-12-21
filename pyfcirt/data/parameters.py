@@ -150,6 +150,8 @@ class DifStrengthSpec:
 
     prior: TensorVariable
     squared: bool
+    pairwise: bool
+    untruncated: TensorVariable | None = None
     upper: float | None = None
 
 
@@ -510,7 +512,7 @@ def _coefficient_layout(domain, declaration):
     terms = list(design.term.values)
     pool_dim, term_dim = f"{name}_pool", f"{name}_term"
     roles, standardized = law.roles[pools], law.standardized[pools]
-    columns = zip(*(declaration.labels[pool] for pool in pools), strict=True)
+    columns = zip(*declaration.pool_labels(), strict=True)
     labels = MappingProxyType(
         {
             field: readonly(values)
@@ -546,9 +548,10 @@ def _coefficient_layout(domain, declaration):
     flat_roles = np.empty(roles.size, dtype=object)
     flat_roles[positions.ravel()] = roles.ravel()
     noncentered = design.attrs["coefficient_noncentered"]
+    intercept = design.attrs["intercept"]
     centered = (
-        tuple(dict.fromkeys(roles[:, terms.index("Intercept")]))
-        if noncentered and "Intercept" in terms
+        tuple(dict.fromkeys(roles[:, terms.index(intercept)]))
+        if noncentered and intercept is not None
         else ()
     )
     layout = replace(

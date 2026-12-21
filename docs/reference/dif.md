@@ -45,7 +45,7 @@ to see the eligible targets for the prepared design.
   with an offset for each observed combination, use a tuple of column names as
   an entry, for example `groups=[("site", "language")]`.
   Each column name must be an identifier starting with a letter. The names
-  `True`, `False`, and `None` are reserved in both group terms and formulas.
+  `True`, `False`, `None`, and `Intercept` are reserved in both group terms and formulas.
 - **pooling** uses a coefficient vector per measurement unit by default.
   `"shared"` uses one vector across selected parameters with the same kind,
   prior role, and link.
@@ -55,7 +55,12 @@ to see the eligible targets for the prepared design.
   `"pairwise_l1"` and `"truncated_l1"` apply to a single categorical formula
   term or an explicit group term, including when both are used together.
   Formulas with numeric predictors use Laplace when a pairwise prior is
-  selected. Use the explicit `hierarchical` setting to reproduce earlier
+  selected, including formulas mixing numeric and categorical predictors.
+  This fallback accepts `strength_prior` or the default learned Laplace
+  strength. Explicit `strength`, `cutoff`, and `base_sd` are rejected for
+  such formulas. To fix a Laplace scale, specify `prior="laplace"` with `b`.
+  Hierarchical SD priors must be proper with positive support.
+  Use the explicit `hierarchical` setting to reproduce earlier
   models. Experimental `"spike_and_slab"` gives each free coefficient a point
   mass at zero and a zero-centered Normal slab. Set `inclusion_prob` (default
   0.2) and `slab_sd` (default 1.0 on the regression scale) in `prior_options`.
@@ -117,7 +122,8 @@ By default the table reports group pairs and one-unit numeric contrasts from
 each target's fitted levels and centers. Use `contrasts={"age": (20, 30)}` or
 `contrasts={"site": ("A", "B")}` to select nonmissing comparison endpoints. A crossed
 factor uses a key such as `"site:language"` and two tuples in the order given
-when declaring the factor. Predictors outside a contrast stay at their trained
+when declaring the factor. Boolean and integer categories retain distinct
+identities, including within crossed groups. Predictors outside a contrast stay at their trained
 center or reference level unless overridden with `at`. Crossed profiles
 must be combinations observed in the training data. Set
 `significant_only=True` to keep detected rows. The interval rule is for
@@ -131,7 +137,11 @@ Supported continuous priors are fixed-scale Normal and fixed- or random-strength
 Laplace, Pairwise L1 and truncated Pairwise L1. For random strength, the null
 uses the conditional prior of the remaining parameters given a zero contrast
 in the full model. A custom strength prior must yield a finite marginal density
-at zero for the tested contrast. Each reported target
+at zero for the tested contrast. For binary Laplace and ordinary pairwise
+contrasts this requires a finite mean strength. The check uses finite support
+bounds or PyMC's analytic mean. It rejects strengths whose finite mean cannot
+be established. Gamma priors qualify. A HalfCauchy strength permits interval summaries but cannot
+be used for this evidence calculation. Each reported target
 must have a single free coefficient for the requested comparison. Anchors and
 fixed parameters have no free contrast to test.
 

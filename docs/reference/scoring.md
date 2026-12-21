@@ -28,6 +28,9 @@ To update a subset, pass an explicit `approximation` from
 `Model.posterior_approximation(var_names=...)`.
 The posterior-calibrated graph retains named report variables that survive
 conditioning, including inferred `dif_strength_*` values.
+Transfer requires matching native value maps. For spike-and-slab DIF, fix the
+whole coefficient to avoid a discrete dependency in the continuous update.
+See [posterior approximation](posterior_approximation.md#statistical-target).
 See [the recursive scoring example](../tutorials/recursive_scoring.ipynb)
 for how one update supplies the prior for the next batch.
 

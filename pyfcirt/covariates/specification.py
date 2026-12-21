@@ -131,6 +131,7 @@ class DifPairwiseSettings:
     strength: float | None = None
     cutoff: float | None = None
     base_sd: float = 1.0
+    explicit_options: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -155,7 +156,7 @@ def _is_feature_name(value):
         isinstance(value, str)
         and value.isidentifier()
         and value[0].isalpha()
-        and value not in {"True", "False", "None"}
+        and value not in {"True", "False", "None", "Intercept"}
     )
 
 
@@ -169,7 +170,7 @@ def formula_columns(formula):
                 raise ValueError("Regression formulas do not support function calls")
             if not _is_feature_name(token):
                 raise ValueError(
-                    "Regression feature names must be ordinary nonreserved identifiers"
+                    f"Regression feature names must be ordinary nonreserved identifiers: {token!r}"
                 )
             names.append(token)
         elif token == "-":
@@ -400,7 +401,8 @@ def dif_declarations(
     if not isinstance(levels, Mapping):
         raise TypeError("reference_levels must map categorical predictor names to levels")
     levels = MappingProxyType(dict(levels))
-    common = _dif_prior(prior, {} if prior_options is None else prior_options)
+    common = {} if prior_options is None else prior_options
+    _dif_prior(prior, common)
     declarations, options = [], {}
     normalized = [(_dif_target(label), config) for label, config in configurations.items()]
     for target, config in sorted(normalized, key=lambda item: len(item[0])):
@@ -429,7 +431,8 @@ def dif_declarations(
             }
         elif {"b", "strength"} & specific.keys():
             inherited = {key: value for key, value in inherited.items() if key != "strength_prior"}
-        settings = _dif_prior(law, {**inherited, **specific})
+        explicit = {**inherited, **specific}
+        settings = _dif_prior(law, explicit)
         name = law if isinstance(law, str) else None
         pairwise = None
         if name in {"pairwise_l1", "truncated_l1"}:
@@ -437,6 +440,7 @@ def dif_declarations(
                 strength=settings.get("strength"),
                 cutoff=settings.get("cutoff"),
                 base_sd=settings.get("base_sd", 1.0),
+                explicit_options=frozenset(explicit) - {"strength_prior"},
             )
         laplace = name == "laplace"
         learn_strength = (laplace or pairwise is not None) and not (

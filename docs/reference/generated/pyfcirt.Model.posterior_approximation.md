@@ -56,6 +56,10 @@ needed by the selected parameters' transforms. A 4PL upper asymptote, for exampl
 its lower asymptote. Use shared calibration variables; respondent traits are
 estimated afresh in the scored model.
 
+An update must cover each active native dependency through the approximation
+or a valid fixed value. Discrete indicators cannot be fixed at their posterior
+means. See the [selection and transfer requirements](../posterior_approximation.md#statistical-target).
+
 ## Examples
 
 Use the fitted MGPPM model from the [recursive scoring example](../../tutorials/recursive_scoring.ipynb).

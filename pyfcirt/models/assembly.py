@@ -129,6 +129,14 @@ class ModelGraph:
         roots = {self.parameters["theta"].name}
         if MARGINAL_CORRELATION in model.named_vars:
             roots.add(MARGINAL_CORRELATION)
+        if approximation is not None:
+            # Verify the actual destination before casting any supplied native intervention.
+            native, dependencies = self.calibration_source()
+            finals, free = self.calibration_complement(
+                native, dependencies, approximation.var_names
+            )
+            if missing := (finals | free) - prepared.intervention_values.keys():
+                raise ValueError(f"Uncovered native calibration dependencies: {sorted(missing)}")
         fixed = {
             name: pt.constant(value, dtype=model[name].dtype)
             for name, value in prepared.intervention_values.items()
@@ -175,6 +183,21 @@ class ModelGraph:
         ]
         return identity_digest(("native-calibration-v1", config.floatX, coordinates))
 
+    @staticmethod
+    def strength_coordinates(prepared):
+        """Identify extra native inputs to DIF coefficients and their value transforms."""
+        return tuple(
+            (
+                plan.blocks[0].binding_id,
+                strength.pairwise,
+                strength.squared,
+                strength.upper,
+                prior_coordinates(strength.prior, noncentered=False),
+            )
+            for plan in prepared.parameters.person_effect_regressions
+            if (strength := plan.dif_strength) is not None
+        )
+
     def calibration_source(self):
         """Return the source model and its shared final-to-free dependency relation."""
         native = self.model
@@ -211,6 +234,10 @@ class ModelGraph:
     @staticmethod
     def calibration_complement(native, dependencies, selected):
         """Find final nodes or uncovered native RVs to freeze around a prior replacement."""
+        if missing := set(selected) - {rv.name for rv in native.free_RVs}:
+            raise ValueError(
+                f"Destination lacks selected native calibration RVs: {sorted(missing)}"
+            )
         updated = {native[name] for name in selected}
         frozen = {node for node, rvs in dependencies.items() if rvs and rvs.isdisjoint(updated)}
         blocks = set(frozen)
@@ -222,6 +249,11 @@ class ModelGraph:
             blocks |= components
         remaining = set(native.free_RVs).intersection(ancestors(dependencies, blockers=blocks))
         remaining -= updated | blocks
+        if discrete := sorted(rv.name for rv in remaining if np.dtype(rv.dtype).kind != "f"):
+            raise ValueError(
+                f"Cannot average discrete calibration dependencies {discrete}. "
+                "Leave the entire final coefficient fixed or use point scoring."
+            )
         return {node.name for node in frozen}, {node.name for node in remaining}
 
     def idata_kwargs(self, options=None):

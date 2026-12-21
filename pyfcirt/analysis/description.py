@@ -9,7 +9,7 @@ import numpy as np
 import pandas as pd
 
 from pyfcirt.analysis import inputs, labels, samples
-from pyfcirt.models.priors import PriorPreparation, describe_prior
+from pyfcirt.models.priors import PriorPreparation, describe_prior, prior_support
 from pyfcirt.runtime import RuntimeOwner
 
 if TYPE_CHECKING:
@@ -72,6 +72,33 @@ def _active_regressions(parameters, fixed):
             yield plan, targets
 
 
+def _dif_law_text(plan, fixed):
+    """Explain how native coefficient templates become fitted-unit offsets."""
+    if "regression_coefficient" in fixed:
+        yield "Fixed coefficients applied to current respondent predictors"
+    elif (strength := plan.dif_strength) is not None:
+        variable = "lambda²" if strength.squared else "lambda"
+        if strength.untruncated is None:
+            law = _prior_text(strength.prior)
+        else:
+            lower, upper = prior_support(strength.prior)
+            bounds = f"[{_value_text(lower)}, {_value_text(upper)}]"
+            law = f"{_prior_text(strength.untruncated)} truncated to {bounds}"
+        yield f"Shared strength across pools and terms, {variable} ~ {law}"
+        if strength.upper is not None:
+            yield "Effective law = normalized conditional PairwiseL1 at strength lambda"
+        elif strength.pairwise:
+            yield "Effective law = unit PairwiseL1 / lambda"
+        else:
+            yield "Laplace scale = template scale / lambda"
+    if plan.residual_sd_block is not None:
+        terms = plan.design.term.values
+        scaled = plan.standardized_coefficients
+        yield "Scaled by regression_sd: " + ", ".join(terms[scaled.any(axis=0)])
+        if not scaled.all():
+            yield "Fitted units: " + ", ".join(terms[(~scaled).any(axis=0)])
+
+
 def _regression_text(active, unit_models, fixed, *, mixed):
     lines = []
     for plan, targets in active:
@@ -92,8 +119,7 @@ def _regression_text(active, unit_models, fixed, *, mixed):
         names = ", ".join(applicable) + "; " if mixed else ""
         lines.append(f"  {names}{scale}; {len(pools)} independent parameter pool(s)")
         if plan.person_effects:
-            if "regression_coefficient" in fixed:
-                lines.append("  Fixed coefficients applied to current respondent predictors")
+            lines.extend(f"  {line}" for line in _dif_law_text(plan, fixed))
             reference = (
                 {":".join(plan.group_columns): plan.group_levels[0]}
                 if plan.group_columns
@@ -151,6 +177,9 @@ def _model_laws(prepared, fixed, active, *, details):
     }
     laws, known_population = {}, {}
     active_regression_blocks = {block.binding_id for plan, _ in active for block in plan.blocks}
+    strength_templates = {
+        plan.blocks[0].binding_id for plan, _ in active if plan.dif_strength is not None
+    }
     entries_by_binding, templates = {}, {}
     for layout in prepared.parameters.layouts.values():
         owners = layout.entry_data.binding_id.values
@@ -211,6 +240,8 @@ def _model_laws(prepared, fixed, active, *, details):
                 dict.fromkeys(unit_models[unit] for unit in sorted(units))
             )
             label = "R" if kind == "trait_correlation" else kind
+            if role is not None and block.binding_id in strength_templates:
+                label += " (template)"
             if role is not None and block.orientation is not None:
                 label += f" ({role})"
             shared = any(len(members) > 1 for members in memberships)

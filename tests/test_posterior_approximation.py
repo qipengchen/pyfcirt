@@ -878,3 +878,105 @@ def test_restored_evidence_and_explicit_selection_across_three_batches(tmp_path,
     reset = restored.posterior_approximation(var_names=groups, transforms={}, method="mvn")
     assert reset.transforms[intercept] is None
     assert rebuilt.transforms[intercept] is transforms[intercept]
+
+
+def _dif_calibration_model(prior="laplace", **options):
+    people = pd.DataFrame(dict(person_id=["a", "b"], site=["A", "B"]))
+    frame = pd.DataFrame(dict(person_id=people.person_id, item_id="i", response=[0, 1]))
+    source = fc.ItemInput({"traits": {"A": ["i"]}}, fc.ResponseTable(frame, format="item_long"))
+    model = fc.Model(source)
+    model.add_dif_terms(
+        "items.intercept", groups="site", person_data=people, prior=prior, prior_options=options
+    )
+    return model
+
+
+def _attach_dif_calibration(model):
+    graph = model.build()
+    names = [rv.name for rv in graph.free_RVs] + [
+        "loading",
+        "item_intercept",
+        "regression_coefficient",
+    ]
+    draws = pm.sample_prior_predictive(
+        model=graph, var_names=names, draws=60, random_seed=24
+    ).prior.to_dataset()
+    attached = model.prepared.annotate_coordinates(draws)
+    model.attach_samples(xr.DataTree.from_dict({"posterior": attached}), assume_same_batch=True)
+    return set(graph.free_RVs).intersection(ancestors([graph["regression_coefficient"]]))
+
+
+def test_partial_spike_calibration_rejects_discrete_complement():
+    model = _dif_calibration_model("spike_and_slab", inclusion_prob=0.6)
+    dependencies = _attach_dif_calibration(model)
+    (indicator,) = (rv for rv in dependencies if isinstance(rv.owner.op, pm.Bernoulli.rv_type))
+    (slab,) = (rv for rv in dependencies if isinstance(rv.owner.op, pm.Normal.rv_type))
+    before, graph, prepared = model.idata.copy(deep=True), model.build(), model.prepared
+    posterior = before.posterior
+    i, s = posterior[indicator.name].values, posterior[slab.name].values
+    assert 0 < i.mean() < 1
+    np.testing.assert_allclose(posterior.regression_coefficient, (i * s).reshape(1, 60, 1))
+    for selection in (None, [slab.name]):
+        with pytest.raises(ValueError, match="discrete"):
+            model.posterior_approximation(var_names=selection, method="mean_field")
+        assert model.prepared is prepared and model.build() is graph
+        xr.testing.assert_identical(model.idata, before)
+    (loading,) = set(graph.free_RVs).intersection(ancestors([graph["loading"]]))
+    fitted = model.posterior_approximation(var_names=[loading.name], method="mean_field")
+    np.testing.assert_allclose(fitted.fixed_parameters.regression_coefficient, [(i * s).mean()])
+
+
+@pytest.mark.parametrize(
+    ("source", "destination", "compatible"),
+    [
+        ({"b": 0.25}, {}, False),
+        ({}, {"b": 0.25}, False),
+        ({}, {"strength_prior": pm.Gamma.dist(3, 2)}, False),
+        ({"strength_prior": pm.Gamma.dist(3, 2)}, {}, False),
+        (
+            {"strength_prior": pm.Uniform.dist(1, 4)},
+            {"strength_prior": pm.Uniform.dist(1, 5)},
+            False,
+        ),
+        ({"strength_prior": pm.Gamma.dist(3, 2)}, {"strength_prior": pm.Uniform.dist(1, 5)}, False),
+        ({"strength_prior": pm.Gamma.dist(3, 2)}, {"strength_prior": pm.Exponential.dist(2)}, True),
+        ({"b": 0.25}, {"b": 0.8}, True),
+        ({"prior": "truncated_l1", "strength": 1.5}, {"prior": "truncated_l1"}, False),
+        ({"prior": "truncated_l1"}, {"prior": "truncated_l1", "strength": 1.5}, False),
+        (
+            {"prior": "truncated_l1", "strength_prior": pm.Uniform.dist(1, 3)},
+            {"prior": "truncated_l1", "strength_prior": pm.Uniform.dist(0.5, 3)},
+            False,
+        ),
+        ({}, {}, True),
+    ],
+)
+def test_dif_calibration_requires_matching_native_strength_map(source, destination, compatible):
+    original = _dif_calibration_model(**source)
+    dependencies = _attach_dif_calibration(original)
+    (coefficient,) = (rv for rv in dependencies if rv.ndim > 0)
+    fitted = original.posterior_approximation(var_names=[coefficient.name], method="mean_field")
+    candidate = _dif_calibration_model(**destination)
+    before = candidate.idata.copy(deep=True)
+    people = pd.DataFrame(dict(person_id=["new"], site=["B"]))
+    responses = fc.ResponseTable(
+        people[["person_id"]].assign(item_id="i", response=1), format="item_long"
+    )
+
+    def transfer(approximation=fitted):
+        return candidate.score_model(
+            responses, person_data=people, calibration="posterior", approximation=approximation
+        )
+
+    if compatible:
+        graph = transfer().build()
+        assert len(graph.free_RVs) == 2
+        if len(dependencies) > 1:
+            (strength,) = dependencies - {coefficient}
+            incomplete = fitted.fixed_parameters.drop_vars(strength.name)
+            with pytest.raises(ValueError, match="Uncovered native calibration"):
+                transfer(replace(fitted, fixed_parameters=incomplete)).build()
+    else:
+        with pytest.raises(ValueError, match="native calibration"):
+            transfer()
+    xr.testing.assert_identical(candidate.idata, before)

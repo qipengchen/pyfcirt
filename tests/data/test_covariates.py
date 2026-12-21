@@ -3233,3 +3233,234 @@ def test_incremental_baseline_dif_replacement_matrix(formulae, first):
             plan.person_effects: plan.design.attrs["formula"] for plan in params.regressions
         } == expected
         assert all(plan.targets[0].kind == "item_intercept" for plan in params.regressions)
+
+
+def test_reserved_intercept_feature_never_disappears(formulae):
+    from tests.helpers import mixed_model
+
+    model = mixed_model()
+    people = pd.DataFrame(dict(person_id=[1, 2], Intercept=[0, 1], x=[2, 3]))
+    items = pd.DataFrame(dict(item_id=["a", "b", "c"], Intercept=[3, 5, 9], x=[1, 3, 8]))
+    with pytest.raises(ValueError, match="Intercept"):
+        model.add_regressions("theta ~ Intercept + x", person_data=people)
+    with pytest.raises(ValueError, match="Intercept"):
+        model.add_dif_terms("items.intercept", formula="Intercept + x", person_data=people)
+    with pytest.raises(ValueError, match="column names|Intercept"):
+        model.add_dif_terms("items.intercept", groups="Intercept", person_data=people)
+    with pytest.raises(ValueError, match="Intercept"):
+        fit_design(fc.Regression("0 + Intercept", items, id="item_id"), items[["item_id"]])
+    prior = pm.Normal.dist(1.5, 0.6)
+    measurement = fc.Model(item_input(items[["item_id"]].assign(trait="A")))
+    measurement.add_regressions(
+        "items.intercept ~ 1 + x",
+        item_data=items,
+        options={
+            "items.intercept": {"priors": {"Intercept": prior}, "coefficient_noncentered": True}
+        },
+    )
+    (plan,) = measurement.prepared.parameters.regressions
+    assert plan.design.term.values.tolist() == ["Intercept", "x"]
+    (role,) = plan.blocks[0].centered_roles
+    assert same_prior(plan.priors[role], prior)
+    replay = replay_design(plan.design, items, items[["item_id"]])
+    assert_array_equal(replay.sel(term="Intercept"), np.ones(3))
+
+
+@pytest.mark.parametrize("center", [True, False])
+@pytest.mark.parametrize("standardize", [True, False])
+def test_constant_numeric_reference_rejected_despite_roundoff(formulae, center, standardize):
+    def fit(values, reference=None):
+        data = pd.DataFrame(dict(id=range(len(values)), x=values))
+        return fit_design(
+            fc.Regression(
+                "0 + x", data, id="id", center_predictors=center, standardize_predictors=standardize
+            ),
+            data[["id"]],
+            reference_rows=reference,
+        )
+
+    for value in (0.1, 1.0, -0.7, 1e15):
+        with pytest.raises(ValueError, match="zero reference variation"):
+            fit([value] * 3)
+        with pytest.raises(ValueError, match="zero reference variation"):
+            fit([value] * 3 + [2], [True, True, True, False])
+    design = fit([0.1, 0.1, np.nextafter(0.1, np.inf)])
+    for size in (1, 3):
+        data = pd.DataFrame(dict(id=range(size), x=0.1))
+        assert np.isfinite(replay_design(design, data, data[["id"]])).all()
+
+
+@pytest.mark.parametrize("mode", ["centered", "noncentered", "hierarchical"])
+def test_residual_sd_prior_requires_positive_support(formulae, mode):
+    from tests.helpers import mixed_model
+
+    model = mixed_model()
+    people = pd.DataFrame(dict(person_id=[1, 2], site=["A", "B"]))
+    items = pd.DataFrame(dict(item_id=["pair", "ordinal"]))
+
+    def assign(prior):
+        if mode == "hierarchical":
+            model.add_dif_terms(
+                "items.loading_magnitude",
+                groups="site",
+                person_data=people,
+                prior="hierarchical",
+                prior_options={"parameter_residual_sd": prior},
+            )
+        else:
+            model.add_regressions(
+                {
+                    ("items", "loading_magnitude"): fc.Regression(
+                        "1",
+                        items,
+                        id="item_id",
+                        deviation_noncentered=mode == "noncentered",
+                        parameter_residual_sd=prior,
+                    )
+                }
+            )
+
+    for prior in (
+        pm.HalfNormal.dist(sigma=[1.0]),
+        pm.Exponential.dist(2),
+        pm.Uniform.dist([0.1, 0.3], 1.0),
+    ):
+        assign(prior)
+        (plan,) = model.prepared.parameters.regressions
+        assert plan.residual_sd_block.shape == (2,)
+    before, graph = model.prepared, model.build()
+    for prior in (
+        pm.Normal.dist(),
+        pm.Uniform.dist(-2, -1),
+        pm.Uniform.dist([-0.1, 0.2], 1),
+        pm.HalfFlat.dist(),
+    ):
+        with pytest.raises(ValueError, match="positive support|proper prior"):
+            assign(prior)
+        assert model.prepared is before and model.build() is graph
+
+
+@pytest.mark.parametrize("law", ["pairwise_l1", "truncated_l1"])
+def test_numeric_pairwise_fallback_handles_explicit_options(formulae, law):
+    from tests.helpers import mixed_model
+
+    people = pd.DataFrame(dict(person_id=[1, 2], x=[1, 5], site=["A", "B"]))
+    model = mixed_model()
+
+    def declare(formula, **options):
+        model.add_dif_terms(
+            "items.intercept", person_data=people, formula=formula, prior=law, prior_options=options
+        )
+        return model.prepared.parameters.person_effect_regressions[-1]
+
+    for options in ({}, {"strength_prior": pm.Gamma.dist(2, 1)}):
+        plan = declare("x", **options)
+        (prior,) = plan.priors.values()
+        assert same_prior(prior, pm.Laplace.dist(mu=0, b=0.5))
+        assert plan.dif_strength.squared == (not options)
+        if options:
+            assert same_prior(plan.dif_strength.prior, options["strength_prior"])
+    before = model.prepared
+    invalid = [{"strength": 2.0}]
+    if law == "truncated_l1":
+        invalid.extend([{"cutoff": 0.5}, {"base_sd": 0.55}])
+    for settings in invalid:
+        for formula in ("x", "x + site"):
+            with pytest.raises(ValueError, match="Laplace"):
+                declare(formula, **settings)
+            assert model.prepared is before
+    model = mixed_model()
+    joint = declare("site", strength=2.0)
+    assert joint.dif_strength is None and "group_basis" in joint.design.attrs
+    (prior,) = joint.priors.values()
+    assert float(prior.owner.op.dist_params(prior.owner)[2].data) == 2.0
+
+
+def test_partial_replacement_preserves_multidimensional_prior_batch(formulae):
+    source, features = threshold_input()
+    source = replace(
+        source,
+        blocks={
+            "two": {"model": fc.TIRT(loading_anchors={"c": 0.9, "d": 1.1})},
+            "three": source.blocks["three"],
+        },
+    )
+    model = fc.Model(source)
+    means, scales = np.array([0.1, 0.4, 0.7]), np.array([0.2, 0.3, 0.5])
+
+    def configure(prior):
+        model.add_regressions(
+            "fc.thresholds ~ 1",
+            pair_data=features,
+            id_columns={"pair": ("block", "first", "second")},
+            options={"fc.thresholds": {"priors": {"Intercept": prior}}},
+        )
+        return model.prepared
+
+    replacement = {"fc.TIRT.thresholds": pm.Normal.dist()}
+    initial = configure(pm.Normal.dist(means[:, None], scales[:, None]))
+    model.set_priors(replacement)
+    prepared = model.prepared
+    (plan,) = prepared.parameters.regressions
+    block = plan.blocks[0]
+    keep = [0, 2]
+    assert_array_equal(_regression_pool_uses(prepared, plan), [(0, 0, -1), (0, 3, -1), (1, 2, -1)])
+    axis = "regression_coefficient_id"
+    assert_array_equal(
+        prepared.coords[axis][block.entry_index],
+        initial.coords[axis][initial.parameters.regressions[0].coefficient_entries[keep]],
+    )
+    values = np.array([0.3, 0.6])
+    assert_allclose(
+        pm.logp(plan.priors[block.prior_role_index[0]], values).eval(),
+        stats.norm.logpdf(values, loc=means[keep], scale=scales[keep]),
+    )
+    before = configure(pm.MvNormal.dist(mu=means, cov=np.eye(3)))
+    with pytest.raises(ValueError, match="joint"):
+        model.set_priors(replacement)
+    assert model.prepared is before
+
+
+def test_shared_dif_cross_trait_pool_has_truthful_metadata(formulae):
+    from tests.helpers import mixed_model
+
+    model = mixed_model()
+    people = pd.DataFrame(dict(person_id=[1, 2], site=["A", "B"]))
+    model.add_dif_terms(
+        "items.loading_magnitude", person_data=people, groups="site", pooling="shared"
+    )
+    before = model.prepared
+    (plan,) = before.parameters.person_effect_regressions
+    assert plan.coefficient_entries.shape == (1, 1)
+    layout = before.parameters.layouts["regression_coefficient"]
+    assert_array_equal(layout.entry_data.trait_index, [-1])
+    assert_array_equal(_regression_pool_uses(before, plan), [(0, 3, -1), (0, 4, -1)])
+    model.add_dif_terms("items.DichotomousIRT.loading_magnitude", person_data=people, groups="site")
+    after = model.prepared
+    retained, replacement = after.parameters.person_effect_regressions
+    assert retained.name == plan.name
+    assert_array_equal(
+        after.parameters.layouts["regression_coefficient"].entry_data.trait_index, [1, 0]
+    )
+    assert_array_equal(_regression_pool_uses(after, retained), [(0, 4, 1)])
+    assert_array_equal(_regression_pool_uses(after, replacement), [(0, 3, 0)])
+
+
+def test_marginal_toggle_reuses_unchanged_preparation(formulae):
+    from tests.helpers import mixed_model
+
+    model = mixed_model()
+    people = pd.DataFrame(dict(person_id=[1, 2], x=[0, 2]))
+    model.add_regressions("theta ~ x", person_data=people)
+    before, graph = model.prepared, model.build()
+    assert prepare_regressions(before, marginal_correlation=False) is before
+    model_runtime(model).update_parameters(prepare_regressions, None, marginal_correlation=True)
+    after = model.prepared
+    assert after is not before and after.observations is before.observations
+    assert after.parameters.spec_state.catalogue is before.parameters.spec_state.catalogue
+    assert after.parameters.layouts is before.parameters.layouts
+    assert after.parameters.regressions is before.parameters.regressions
+    assert after.parameters.blocks is before.parameters.blocks
+    assert after.parameters.uses is before.parameters.uses
+    assert "theta_correlation_marginal" not in graph.named_vars
+    assert model.build() is not graph and "theta_correlation_marginal" in model.build().named_vars

@@ -31,7 +31,9 @@ None
 ## Notes
 
 A prior applies to free entries and can replace the selected role's baseline
-regression. Fixed references and respondent-level DIF terms remain. For a standard deviation, variance or precision,
+regression. Retained independent pools keep their original native prior
+parameters and entry IDs. An inseparable joint event must be replaced in full.
+Fixed references and respondent-level DIF terms remain. For a standard deviation, variance or precision,
 choose a distribution with positive support.
 
 ### Priors and identification

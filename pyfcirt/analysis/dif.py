@@ -17,11 +17,11 @@ from pyfcirt.analysis.inputs import sample_source
 from pyfcirt.analysis.labels import measurement_entry_labels
 from pyfcirt.analysis.samples import SampleSource
 from pyfcirt.common.validation import validate_seed
-from pyfcirt.covariates.design import apply_design
+from pyfcirt.covariates.design import apply_design, category_key
 from pyfcirt.covariates.effects import effective_coefficients, offset_parameter
 from pyfcirt.covariates.pairwise import PairwiseL1RV
 from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
-from pyfcirt.models.priors import describe_prior
+from pyfcirt.models.priors import describe_prior, has_finite_mean
 from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 type PredictorValue = str | int | float | bool
@@ -51,7 +51,7 @@ _BF_SCALES = {("loading", "log"): "log_loading", ("threshold", "identity"): "thr
 
 
 def _profiles(plans, at, contrasts):
-    features, specs = set(), {}
+    features, specs = set(), []
     by_name = {plan.name: plan for plan in plans}
     for plan in plans:
         records = plan.feature_records
@@ -62,15 +62,14 @@ def _profiles(plans, at, contrasts):
             local = [
                 (record.name, (record.name,), record.levels, record.center) for record in records
             ]
-        for spec in local:
-            specs.setdefault(spec, set()).add(plan.name)
+        specs.extend((*spec, plan.name) for spec in local)
     if not isinstance(at, Mapping) or not isinstance(contrasts, Mapping):
         raise TypeError("at and contrasts must map predictor names to values")
     if unknown := (at.keys() - features) | (contrasts.keys() - {spec[0] for spec in specs}):
         raise ValueError(f"Unknown DIF predictors: {sorted(unknown)}")
 
     pairs = {}
-    for (key, columns, levels, center), active_plans in specs.items():
+    for key, columns, levels, center, plan_name in specs:
         if contrasts and key not in contrasts:
             continue
         if key in contrasts:
@@ -98,9 +97,9 @@ def _profiles(plans, at, contrasts):
                 raise ValueError(f"{key}: contrast endpoints must be nonmissing predictor values")
             if low == high:
                 raise ValueError(f"{key}: contrast endpoints must differ")
-            pairs.setdefault((key, columns, low, high), {}).update(
-                dict.fromkeys(active_plans, len(levels))
-            )
+            comparison = key, columns, category_key((low, high))
+            _, _, counts = pairs.setdefault(comparison, (low, high, {}))
+            counts[plan_name] = len(levels)
 
     @cache
     def encode(name, comparison):
@@ -112,7 +111,8 @@ def _profiles(plans, at, contrasts):
         if plan.group_columns:
             center.update(zip(plan.group_columns, plan.group_levels[0], strict=True))
         center.update(at)
-        _, columns, low, high = comparison
+        _, columns, _ = comparison
+        low, high, _ = pairs[comparison]
         rows = pd.DataFrame(
             [
                 {
@@ -164,6 +164,11 @@ def _check_bf_plan(prepared, plan, matrix, *, group_count):
         or np.any(plan.standardized_coefficients)
     ):
         raise ValueError("Bayes factors require one eligible two-group TIRT coefficient")
+    strength = plan.dif_strength
+    # For two groups the marginal null density is proportional to E[lambda].
+    # Default squared strengths are Gamma or bounded truncated Gamma.
+    if strength is not None and not strength.squared and not has_finite_mean(strength.prior):
+        raise ValueError("Bayes factors require a finite marginal prior density at zero")
     inclusion = set()
     for prior in plan.priors.values():
         op = prior.owner.op
@@ -308,7 +313,7 @@ def summarize_dif(
         prior_reader = _bf_prior_reader(
             runtime, fixed=fixed, draws=prior_draws, random_seed=random_seed
         )
-    columns = _result_columns(plans, next(iter(pairs.values())) if bayes_factor else None)
+    columns = _result_columns(plans, next(iter(pairs.values()))[2] if bayes_factor else None)
     source = sample_source(self, fixed)
     unit_ids = prepared.design.unit_ids
     membership = (
@@ -320,8 +325,8 @@ def summarize_dif(
     results = []
     for kind, bindings in prepared.parameters.person_effect_pools.items():
         entries = prepared.parameters.layouts[kind].fixed.size
-        for comparison, group_counts in pairs.items():
-            name, _, low, high = comparison
+        for comparison, (low, high, group_counts) in pairs.items():
+            name, _, _ = comparison
             affected = np.zeros(entries, dtype=bool)
             for plan, pools, _ in bindings:
                 if plan.name in group_counts:
@@ -330,7 +335,9 @@ def summarize_dif(
             if not positions.size:
                 continue
             base = source.entry_draws(kind, positions)
-            values = np.broadcast_to(base, (2, *base.shape)).copy()
+            values = np.broadcast_to(base, (2, *base.shape)).astype(
+                np.result_type(base, np.float64)
+            )
             tested = []
             for plan, pools, link in bindings:
                 active_pools = pools[positions]
@@ -374,8 +381,8 @@ def summarize_dif(
                 _entry_labels(prepared, membership, kind, positions).assign(
                     parameter=kind,
                     predictor=name,
-                    reference=[low] * len(positions),
-                    compared=[high] * len(positions),
+                    reference=pd.Series([low] * len(positions), dtype=object),
+                    compared=pd.Series([high] * len(positions), dtype=object),
                     reference_mean=values[0].mean(axis=0),
                     compared_mean=values[1].mean(axis=0),
                     mean=difference.mean(axis=0),

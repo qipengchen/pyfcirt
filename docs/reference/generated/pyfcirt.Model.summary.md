@@ -15,7 +15,9 @@ Describe a prepared model and its priors and fixed values.
 
 str
 : Declared models, observation counts, trait population, priors and fixed
-  references. In point scoring, ordinary regressions for fixed measurement
+  references. DIF descriptions identify reference levels, anchors, shared
+  strength transformations and which slopes use a hierarchical SD.
+  In point scoring, ordinary regressions for fixed measurement
   baselines are omitted. Respondent DIF terms still apply fixed coefficients
   to the new predictor rows, so their formulas and reference levels remain visible.
   Use `coef()` for posterior estimates.

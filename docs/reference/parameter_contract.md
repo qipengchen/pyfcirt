@@ -186,6 +186,9 @@ Reusable native calibration draws also carry a coordinate identity for the
 shared parameterization and native bounds. When attaching untagged draws with
 `assume_same_batch=True`, verify that their native calibration coordinates match
 before using them in a new approximation.
+The live approximation also records the coefficient bindings and native
+transforms of learned DIF strengths. Transfer checks those records and
+requires coverage of the destination graph's active calibration dependencies.
 Reconstructing the round for fitting or prior prediction also requires its
 original runtime approximation.
 
@@ -219,7 +222,9 @@ reference-centered matrix is part of the frozen design identity. The
 prepared categorical design supplies the respondent and group counts when
 the truncated L1 loading-strength default is resolved. Existing fitted
 encodings retain their resolved prior when applied to new respondents.
-One pool may serve multiple free parameters when sharing is explicit. An
+One pool may serve multiple free parameters when sharing is explicit.
+Its trait index is the common trait of its surviving targets, or `-1` when
+there is no single trait. Unit uses retain all affected memberships. An
 ordered threshold vector receives a common shift. Positive scales and signed
 half-axis locations receive multiplicative effects via the log link.
 

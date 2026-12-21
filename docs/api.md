@@ -41,8 +41,12 @@ for counts, proportions, and plots.
 
 Ranking models with a `reference_statements` option accept tuples, sets and frozensets. See the [measurement model reference](reference/measurement.md).
 
-DIF group names follow the same identifier rules as formula predictors. See
-[DIF group and formula options](reference/dif.md#add-dif-terms).
+DIF group names follow the same identifier rules as formula predictors.
+`Intercept` is reserved for the formula intercept. Numeric predictors must
+vary in the training reference rows. Regression SD priors require positive support.
+When a DIF formula includes numeric predictors, pairwise priors fall back to
+Laplace shrinkage and reject pairwise-only options.
+See [DIF group and formula options](reference/dif.md#add-dif-terms).
 
 `Regression.id_columns` exposes the declared identifier columns as a tuple.
 See the [Regression reference](reference/generated/pyfcirt.Regression.md).
@@ -88,7 +92,9 @@ likelihood is reused only for the posterior run that produced it.
 
 Analysis uses prepared fixed values first. A tree-only `fixed_parameters` group
 is an analysis fallback that a successful full-prior fit clears.
-Empty spike-and-slab DIF summaries retain their Bayes factor status and posterior inclusion probability columns.
+DIF summaries preserve typed category labels and fractional effects. Continuous
+Bayes factors require finite marginal density at zero. Empty spike-and-slab
+DIF summaries retain their Bayes factor status and posterior inclusion probability columns.
 
 The [R DIF interface](reference/r_api.md) supports the same Bayes factor options.
 
@@ -106,7 +112,10 @@ For an automatic design, call `fc.simulate()` without a model.
 | [`model.generation_schedule()`](reference/generated/pyfcirt.generation_schedule.md) | Prepare administration and population inputs for simulating new respondents. |
 | [`model.simulate()`](reference/generated/pyfcirt.simulate.md) | Generate responses using the current design and specified parameter source. |
 
-Posterior scoring retains reporting variables such as inferred DIF strengths. See [calibration uncertainty](reference/scoring.md#retain-calibration-uncertainty).
+Posterior scoring requires matching native dependencies and transforms, and
+retains inferred DIF strengths. A partial update cannot average a discrete
+indicator. See [calibration uncertainty](reference/scoring.md#retain-calibration-uncertainty).
+Schedules carrying theta or DIF predictors require the originating calibration identity.
 
 ## Save and reuse results
 

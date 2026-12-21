@@ -29,7 +29,10 @@ xarray.Dataset
 ## Notes
 
 The schedule contains no answers. Events follow the requested person order and
-then the prepared unit and pair order. The schedule is independent of the reference model.
+then the prepared unit and pair order. Arrays are detached from the reference model.
+Schedules carrying theta or DIF predictors include `calibration_identity`.
+Replay rejects a missing or different identity, including a change to fitted
+centering, scaling or reference levels.
 
 ## Examples
 

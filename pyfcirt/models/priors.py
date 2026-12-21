@@ -16,9 +16,10 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 from pymc.distributions.distribution import SymbolicRandomVariable
+from pymc.distributions.moments import mean
 from pymc.distributions.shape_utils import change_dist_size, rv_size_is_none
 from pymc.distributions.transforms import _default_transform
-from pymc.exceptions import NotConstantValueError
+from pymc.exceptions import NotConstantValueError, UndefinedMomentException
 from pymc.logprob.transforms import IntervalTransform, LogOddsTransform, LogTransform, Transform
 from pymc.printing import str_for_dist
 from pymc.pytensorf import constant_fold, resolve_shapes, rvs_in_graph
@@ -261,6 +262,26 @@ def require_proper(prior: TensorVariable, *, role: str) -> None:
     _inspect(prior)
     if isinstance(prior.owner.op, (pm.Flat.rv_type, pm.HalfFlat.rv_type)):
         raise ValueError(f"{role} requires a proper prior")
+
+
+def positive_prior_bounds(prior: TensorVariable, *, role: str):
+    """Require a proper continuous scale law in every native batch entry."""
+    require_proper(prior, role=role)
+    lower, upper = prior_support(prior)
+    if not (np.all(np.asarray(lower) >= 0) and np.all(np.asarray(upper) > lower)):
+        raise ValueError(f"{role} prior must have positive support")
+    return lower, upper
+
+
+def has_finite_mean(prior: TensorVariable) -> bool:
+    """Establish finiteness from bounded support or the native analytic moment."""
+    if all(np.all(np.isfinite(bound)) for bound in prior_support(prior)):
+        return True
+    try:
+        (expectation,) = _constants(prior, (mean(prior),))
+    except (UndefinedMomentException, NotImplementedError):
+        return False
+    return bool(np.all(np.isfinite(expectation)))
 
 
 def subset_prior(prior, positions, original_shape) -> TensorVariable:
