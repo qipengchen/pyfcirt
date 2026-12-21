@@ -1,5 +1,7 @@
 """Frozen designs, actual generation schedules and final parameter boundaries."""
 
+import gc
+import weakref
 from dataclasses import replace
 
 import numpy as np
@@ -11,6 +13,7 @@ import xarray as xr
 import pyfcirt as fc
 from pyfcirt.data.encoding import generated_rows
 from pyfcirt.data.generation import prepare_generated, prepare_generation
+from pyfcirt.data.prepare import prepare_scoring
 from pyfcirt.data.validation import validate_parameters
 from tests.data.test_schema import fixed_tirt_design, graded_input, pair_input
 from tests.helpers import (
@@ -31,6 +34,19 @@ def test_first_preparation_publishes_parameters_from_the_original_builder(monkey
     monkeypatch.setattr(LayoutBuilder, "update", reject_reimport)
     prepared = fc.PreparedInputs.from_inputs(mixed_inputs())
     assert prepared.parameter_layouts["loading"].entry_data.sizes["loading_id"] > 0
+
+
+def test_fitted_regressions_release_caller_tables_and_replay_training_transform():
+    model = mixed_model()
+    people = pd.DataFrame({"person_id": [1, 2], "x": [1.0, 3.0]})
+    source = weakref.ref(people)
+    model.add_regressions("theta ~ x", person_data=people)
+    del people
+    gc.collect()
+    assert source() is None
+    new = pd.DataFrame({"person_id": [4, 3], "x": [5.0, 9.0]})
+    schedule = fc.generation_schedule(model, [3, 4], person_data=new)
+    np.testing.assert_array_equal(schedule.predictors, [[7.0], [3.0]])
 
 
 def test_canonical_one_pl_has_one_loading_and_many_item_uses_without_inactive_q_entries():
@@ -1784,6 +1800,32 @@ def test_unfolding_location_support_preserves_active_and_inactive_sides(side, re
     assert bool(entries.orientation.any()) is (side != 0)
     assert bool(entries.strict_positive.all()) is (side > 0 and not relaxed)
     assert bool(entries.strict_negative.all()) is (side < 0 and not relaxed)
+
+
+def test_person_block_prior_override_follows_resized_bindings():
+    def answers(people):
+        return fc.ResponseTable(
+            pd.DataFrame({"triple": [[1, 2, 3]] * len(people)}, index=people), format="block_wide"
+        )
+
+    model = fc.Model(
+        fc.FCInput(
+            "[traits]\nA ~ a c\nB ~ b\n[blocks]\ntriple ~ a b c\nside + ~ a b c",
+            answers(["p", "q"]),
+            model=fc.GTUM(block_effect=True),
+        )
+    )
+    prior = pm.Normal.dist(mu=0.25, sigma=0.8)
+    model.set_priors({"fc.person_block_effect": prior})
+    state = model.prepared
+    for people in ([1, 2, 3], [4]):
+        state = prepare_scoring(state, answers(people))
+        (effect,) = state.blocks_by_kind["person_block_effect"]
+        assert effect.priors["person_block_effect"] is prior
+        assert tuple(effect.prior_shapes["person_block_effect"]) == (len(people),)
+    np.testing.assert_array_equal(model.prepared.coords["person"], ["p", "q"])
+    (original,) = model.prepared.blocks_by_kind["person_block_effect"]
+    assert tuple(original.prior_shapes["person_block_effect"]) == (2,)
 
 
 @pytest.mark.filterwarnings("ignore:^Statements without observed comparisons:UserWarning")

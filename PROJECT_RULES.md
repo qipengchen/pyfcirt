@@ -60,10 +60,13 @@ changing a boundary. Update this map in the same change when responsibilities mo
 - `pyfcirt/data/coordinates.py` lays out normalized entities and compiles the canonical
   parameter catalogue, native blocks, measurement gathers and usage relationships.
   Its prepared regression contract exposes the optional residual scale block.
-- `pyfcirt/data/regressions.py` freezes predictor encodings and prior pools, resolves
-  ordinary, regression and DIF ownership by binding and role, and rebinds person rows.
-  `ParameterDeclarations` owns stable regression allocation. `CompiledParameters`
-  carries the catalogue, population layout and prepared regressions to runtime consumers.
+- `pyfcirt/data/regressions.py` indexes eligible selectors and free roles once in
+  `TargetCatalogue` for discovery and updates. Measurement and DIF pooling share
+  free positions. Fitted declarations retain the encoder, coefficient law, original
+  pools and role bindings without the caller's regression tables.
+  `ParameterDeclarations` owns stable allocation, replacement and person replay.
+  `CompiledParameters` carries the parameter catalogue, population layout and
+  prepared regressions to runtime consumers.
 - `pyfcirt/data/validation.py` aligns external final parameter axes and validates
   structural values, support and calibration snapshots for preparation and analysis.
 - `pyfcirt/data/generation.py` builds simulation designs and schedules, labels

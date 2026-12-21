@@ -50,6 +50,7 @@ from pyfcirt.data.metadata import (
 from pyfcirt.data.regressions import (
     CompiledParameters,
     ParameterDeclarations,
+    TargetCatalogue,
     compile_parameters,
     declare_regressions,
 )
@@ -225,7 +226,9 @@ class PreparedInputs:
             base = draft.build_arrays()
             freeze_arrays(base)
             frozen = _FrozenDesign(draft.fork(base))
-            snapshot = ParameterDeclarations(next_binding_id=draft.next_binding_id)
+            snapshot = ParameterDeclarations(
+                TargetCatalogue(frozen.draft), next_binding_id=draft.next_binding_id
+            )
             if declarations:
                 theta = next(
                     (spec for target, spec in reversed(declarations) if target == "theta"), None

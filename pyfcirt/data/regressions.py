@@ -50,7 +50,6 @@ from pyfcirt.data.drafts import (
     DesignDraft,
     MeasurementDraft,
     OwnerDraft,
-    PopulationDraft,
     RegressionDraft,
 )
 from pyfcirt.models.priors import (
@@ -72,73 +71,67 @@ if TYPE_CHECKING:
     from xarray import Dataset
 
     from pyfcirt.data.prepare import PreparedInputs
-    from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
 
 
-class _SelectedRole(NamedTuple):
-    scope: OwnerDraft | MeasurementDraft | PopulationDraft | None
-    owner: OwnerDraft | None
-    layout: BlockDraft | None
-    role: str
+class TargetCatalogue:
+    """Free roles and exclusions indexed once in frozen measurement order."""
 
-
-class _RegressionTarget(NamedTuple):
-    layout: BlockDraft | None
-    role: str
-    positions: np.ndarray | None
-    rows: np.ndarray
-    pools: np.ndarray
-    conditional: dict
-
-
-class _ItemTargets(NamedTuple):
-    entities: list[tuple]
-    defaults: list[tuple[MeasurementSpec, str]]
-    targets: list[_RegressionTarget]
-    pool_rows: list[set[int]]
-    labels: list[tuple[str, str, int]]
-    anchors: tuple[tuple[int, str, tuple], ...]
-
-
-class _FittedRegressionDesign(NamedTuple):
-    spec: Regression
-    design: Dataset
-    defaults: list[tuple[MeasurementSpec | PopulationSpec, str]]
-    targets: list[_RegressionTarget]
-    labels: list[tuple[str, str, int]]
-    joint_prior: TensorVariable | None = None
-    anchors: tuple[tuple[int, str, tuple], ...] = ()
-
-
-def _measurement_scopes(draft):
-    owners = {owner.name: owner for owner in draft.owners}
-    yield from ((owner, owner) for owner in owners.values())
-    for measurement in draft.measurements:
-        yield measurement, owners[measurement.owner]
-
-
-def _binding_role_key(layout, role, formula=None):
-    key = (-1 if layout is None else layout.binding_id, role)
-    return key if formula is None else (*key, formula)
-
-
-def _selector_roles(layout, selector):
-    roles = layout.prior_groups
-    if layout.key == selector:
-        return roles
-    if layout.orientation is not None and selector in _ORIENTATION_ROLES.values():
-        return (selector,) if selector in roles else ()
-    return None
-
-
-def _regression_target_problem(constant, layout, roles, target, *, person_effects):
-    if not (layout.regression or (person_effects and layout.person_link is not None)):
-        return ValueError(f"Unsupported parameter target: {target!r}")
-    if layout.shared and layout.prior_groups:
-        return ValueError("1PL common loading does not support item-specific regressions")
-    if roles and layout.ordered and constant[layout.free_flat].size != np.prod(layout.shape):
-        return NotImplementedError("Regression requires complete free ordered threshold vectors")
-    return None
+    def __init__(self, draft: DesignDraft):
+        self.slots = defaultdict(list)
+        self.roles = {"theta": {(-1, "theta"): (None, None)}}
+        self.problems = {}
+        for block in draft.population.blocks:
+            if block.key in {"population_mean", "population_sd", "trait_correlation"}:
+                self.roles["population", block.key] = {
+                    (block.binding_id, role): (draft.population, block)
+                    for role in block.prior_groups
+                }
+        families = defaultdict(dict)
+        for scope in (*draft.owners, *draft.measurements):
+            if isinstance(scope, MeasurementDraft):
+                for slot in scope.slots:
+                    self.slots[slot.binding_id].append((scope.unit_index, slot.positions))
+            channel, family = scope.specification.channel, type(scope.specification).__name__
+            for block in scope.blocks:
+                axis = measurement_level(channel, block.key) if block.dims else "measurement"
+                roles = block.prior_groups.keys()
+                selectors = {block.key: roles}
+                if block.orientation is not None:
+                    selectors.update((side, roles & {side}) for side in _ORIENTATION_ROLES.values())
+                excluded = {}
+                if block.shared and roles:
+                    reason = "1PL common loading does not support item-specific regressions"
+                    excluded = dict.fromkeys(("regression", "dif"), (ValueError, reason))
+                elif (
+                    block.ordered
+                    and roles
+                    and draft.arrays[block.free_flat].size != np.prod(block.shape)
+                ):
+                    reason = "Regression requires complete free ordered threshold vectors"
+                    excluded = dict.fromkeys(("regression", "dif"), (NotImplementedError, reason))
+                if not block.regression:
+                    excluded["regression"] = ValueError, "Unsupported parameter target"
+                    if block.person_link is None:
+                        excluded["dif"] = excluded["regression"]
+                for selector, selected in selectors.items():
+                    base = channel, selector
+                    families[base].setdefault(family, axis)
+                    entries = {(block.binding_id, str(role)): (scope, block) for role in selected}
+                    for target in (base, (channel, family, selector)):
+                        self.roles.setdefault(target, {}).update(entries)
+                        for usage, issue in excluded.items():
+                            self.problems.setdefault((target, usage), issue)
+        self.rows = [("theta", None, "person", "regression", "person")]
+        for (channel, selector), models in families.items():
+            for model, axis in models.items():
+                target = (channel, model, selector) if len(models) > 1 else (channel, selector)
+                label = ".".join(target)
+                for usage in ("regression", "dif"):
+                    if self.roles[target] and (target, usage) not in self.problems:
+                        name = target if usage == "regression" and len(target) == 3 else label
+                        self.rows.append(
+                            (name, model, axis, usage, "person" if usage == "dif" else axis)
+                        )
 
 
 def available_covariate_targets(prepared, *, level, kind):
@@ -147,115 +140,44 @@ def available_covariate_targets(prepared, *, level, kind):
         raise ValueError("level must be person, statement, pair, item, measurement or None")
     if kind not in (None, "regression", "dif"):
         raise ValueError("kind must be regression, dif or None")
-    draft = prepared._parameter_source.design.draft
-    constant = draft.arrays
-    candidates = defaultdict(lambda: defaultdict(list))
-    for scope, owner in _measurement_scopes(draft):
-        family = type(scope.specification).__name__
-        for layout in scope.blocks:
-            selectors = (layout.key,)
-            if layout.orientation is not None:
-                selectors += tuple(_ORIENTATION_ROLES.values())
-            for selector in selectors:
-                roles = _selector_roles(layout, selector)
-                candidates[owner.channel, selector][family].append((layout, roles))
-
-    columns = ["target", "model", "level", "kind", "predictor_level"]
-    rows = []
-    if level in (None, "person") and kind in (None, "regression"):
-        rows.append(("theta", None, "person", "regression", "person"))
-    for (channel, selector), families in candidates.items():
-        for family, matches in families.items():
-            layout = matches[0][0]
-            axis = measurement_level(channel, layout.key) if layout.dims else "measurement"
-            if level is not None and level != axis:
-                continue
-            target = (channel, family, selector) if len(families) > 1 else (channel, selector)
-            for usage in ("regression", "dif") if kind is None else (kind,):
-                if not any(roles for _, roles in matches) or any(
-                    _regression_target_problem(
-                        constant, layout, roles, target, person_effects=usage == "dif"
-                    )
-                    for layout, roles in matches
-                ):
-                    continue
-                label = target if usage == "regression" and len(target) == 3 else ".".join(target)
-                rows.append((label, family, axis, usage, "person" if usage == "dif" else axis))
-    return pd.DataFrame(rows, columns=columns)
+    rows = prepared._parameter_source.declarations.catalogue.rows
+    return pd.DataFrame(
+        [row for row in rows if level in (None, row[2]) and kind in (None, row[3])],
+        columns=["target", "model", "level", "kind", "predictor_level"],
+    )
 
 
-def _active_updates(draft, declarations, *, regression=False, person_effects=False):
-    """Resolve each selector once against the candidate; the last owner wins."""
-    constant = draft.arrays
-    scopes = {"fc": [], "items": [], "population": [(draft.population, None)]}
-    if any(
-        isinstance(target, tuple) and target and target[0] in ("fc", "items")
-        for target, _ in declarations
-    ):
-        for scope, owner in _measurement_scopes(draft):
-            scopes[owner.channel].append((scope, owner))
-
-    resolved = {"theta": [_SelectedRole(None, None, None, "theta")]} if regression else {}
-    for target, _ in declarations:
-        if target == "theta":
-            if not regression:
-                raise ValueError("The Gaussian theta law has no ordinary-prior selector")
-            continue
-        if not isinstance(target, tuple) or len(target) not in (2, 3):
-            raise ValueError(f"Unsupported parameter target: {target!r}")
-        if target in resolved:
-            continue
-        channel, *family, selector = target
-        if channel not in scopes or (
-            channel == "population"
-            and (
-                regression
-                or family
-                or selector not in {"population_mean", "population_sd", "trait_correlation"}
-            )
-        ):
-            raise ValueError(f"Unsupported parameter target: {target!r}")
-        entries = []
-        for scope, owner in scopes[channel]:
-            if family and type(scope.specification).__name__ != family[0]:
-                continue
-            for layout in scope.blocks:
-                roles = _selector_roles(layout, selector)
-                if roles is None:
-                    continue
-                if regression and (
-                    problem := _regression_target_problem(
-                        constant, layout, roles, target, person_effects=person_effects
-                    )
-                ):
-                    raise problem
-                entries.extend(_SelectedRole(scope, owner, layout, str(role)) for role in roles)
-        if not entries:
-            raise ValueError(f"Parameter target {target!r} has no applicable free parameters")
-        resolved[target] = entries
-
+def _active_updates(catalogue, declarations, *, usage="prior"):
+    """The last declaration wins for each binding, role and (for DIF) formula."""
     claimed, active = set(), []
     for target, declaration in reversed(declarations):
-        selected = []
-        for entry in resolved[target]:
-            binding_role = _binding_role_key(
-                entry.layout, entry.role, declaration.formula.strip() if person_effects else None
-            )
-            if binding_role not in claimed:
-                selected.append(entry)
-                claimed.add(binding_role)
+        if target == "theta" and usage != "regression":
+            if usage == "dif":
+                raise ValueError("Person measurement effects require a measurement target")
+            raise ValueError("The Gaussian theta law has no ordinary-prior selector")
+        if target != "theta" and (
+            not isinstance(target, tuple)
+            or len(target) not in (2, 3)
+            or target[0] not in ("fc", "items")
+            and not (usage == "prior" and target in catalogue.roles)
+        ):
+            raise ValueError(f"Unsupported parameter target: {target!r}")
+        if problem := catalogue.problems.get((target, usage)):
+            error, message = problem
+            raise error(f"{message}: {target!r}")
+        if not (matches := catalogue.roles.get(target)):
+            raise ValueError(f"Parameter target {target!r} has no applicable free parameters")
+        selected = {}
+        for key, entry in matches.items():
+            if usage == "dif":
+                key = (*key, declaration.formula.strip())
+            if key not in claimed:
+                selected[key] = entry
+                claimed.add(key)
         if selected:
             active.append((target, declaration, selected))
     active.reverse()
     return active, claimed
-
-
-def _pair_keys(constant, scope):
-    block = constant["unit_id"].values[scope.unit_index]
-    indices = constant[scope.pair_indices].values
-    labels = constant["statement_label"].values
-    first, second = (labels[constant[f"pair_statement_{side}"].values[indices]] for side in (1, 2))
-    return [(block, a, b) for a, b in zip(first, second, strict=True)]
 
 
 def _canonical_pairs(spec, entities):
@@ -263,9 +185,8 @@ def _canonical_pairs(spec, entities):
     if len(columns) != 3:
         raise ValueError("Threshold regression requires id=(block, statement_1, statement_2)")
     canonical = {}
-    for key in entities:
-        canonical[key] = key
-        canonical[(key[0], key[2], key[1])] = key
+    for block, left, right in entities:
+        canonical[block, right, left] = block, left, right
     frame = spec.data.copy(deep=True)
     keys, undirected = [], []
     for row in frame[list(columns)].itertuples(index=False, name=None):
@@ -288,82 +209,171 @@ def _anchor_key(key, value):
     return identifier(value, "DIF anchor ID")
 
 
-def _item_targets(constant, selected, key, *, person_effects=False, shared=False, anchors=()):
-    entities, pools = {}, {}
-    defaults, targets, pool_rows, labels = [], [], [], []
-    requested = {_anchor_key(key, value): value for value in anchors}
-    anchored, anchors_by_target = set(), []
-    for scope, owner, layout, role in selected:
-        spec = scope.specification
-        conditional = (
-            person_effect_defaults(spec, role, link=layout.person_link)
-            if person_effects
-            else conditional_defaults(spec, role)
+@dataclass(frozen=True, slots=True)
+class _Binding:
+    """A fitted role in original pool coordinates, independent of the candidate blocks."""
+
+    binding_id: int
+    role: str
+    positions: np.ndarray | None
+    rows: np.ndarray
+    pools: np.ndarray
+    conditional: Mapping
+    noncentered: bool
+    unit_pools: tuple[tuple[int, int], ...] = ()
+    index: int = 0
+
+    def resolve(self, block):
+        return RegressionTarget(
+            block=block,
+            prior_role=self.role,
+            row_index=self.rows,
+            pool_index=self.pools,
+            conditional=self.conditional,
+            noncentered=self.noncentered,
+            local_position=self.positions,
+            unit_indices=tuple(sorted({unit for unit, _ in self.unit_pools})),
         )
-        kind = layout.kind
-        link = conditional["link"]
-        scale = "log_loading" if kind == "loading" and link == "log" else link
-        shape = tuple(layout.shape)
-        free = constant[layout.free_flat].values
-        ordered = layout.ordered
-        if not person_effects or (requested and shape):
-            local_keys = (
-                _pair_keys(constant, scope)
-                if key == "thresholds"
-                else [(label,) for label in constant[layout.dims[0]].values]
-            )
-        positions = np.take(free, layout.prior_groups[role])
-        if ordered:
+
+
+class _FreeRole(NamedTuple):
+    scope: OwnerDraft | MeasurementDraft
+    block: BlockDraft
+    role: str
+    positions: np.ndarray
+    members: np.ndarray | None
+    traits: np.ndarray
+
+
+def _free_positions(constant, selected):
+    """Each ordered vector has one regression position. Other targets are scalar."""
+    for (_, role, *_), (scope, block) in selected.items():
+        positions = np.take(constant[block.free_flat].values, block.prior_groups[role])
+        shape = block.shape
+        if block.ordered:
             positions = np.unique(positions // shape[-1])
-        dimensions = shape[:-1] if ordered else shape
-        if requested and dimensions:
-            entry = positions // int(np.prod(dimensions[1:]))
-            mask = np.ones(len(local_keys), dtype=bool)
-            labels_for_target = []
-            for index in np.unique(entry):
-                label = local_keys[index] if key == "thresholds" else local_keys[index][0]
-                canonical = _anchor_key(key, label)
+            shape = shape[:-1]
+        coordinates = np.unravel_index(positions, shape) if shape else ()
+        traits = (
+            coordinates[block.dims.index("trait")]
+            if "trait" in block.dims
+            else np.full_like(positions, -1)
+        )
+        yield _FreeRole(scope, block, role, positions, coordinates[0] if shape else None, traits)
+
+
+def _entity_keys(constant, scope, block):
+    if block.key != "thresholds":
+        return [(label,) for label in constant[block.dims[0]].values]
+    label = constant["unit_id"].values[scope.unit_index]
+    indices = constant[scope.pair_indices].values
+    labels = constant["statement_label"].values
+    first, second = (labels[constant[f"pair_statement_{side}"].values[indices]] for side in (1, 2))
+    return [(label, a, b) for a, b in zip(first, second, strict=True)]
+
+
+def _measurement_pools(constant, selected, entities):
+    """Pool by owner, role, trait and threshold count, sharing entity rows across pools."""
+    pools = {}
+    for free in _free_positions(constant, selected):
+        scope, block, role = free.scope, free.block, free.role
+        keys = _entity_keys(constant, scope, block)
+        rows = np.asarray([entities.setdefault(keys[i], len(entities)) for i in free.members])
+        owner = scope.name if isinstance(scope, OwnerDraft) else scope.owner
+        count = block.shape[-1] if block.key == "thresholds" else None
+        indices = np.asarray(
+            [
+                pools.setdefault((owner, block.key, role, trait, count), len(pools))
+                for trait in free.traits
+            ]
+        )
+        conditional = conditional_defaults(scope.specification, role)
+        yield free, rows, indices, conditional
+
+
+def _dif_pools(constant, selected, options, anchors):
+    """Remove anchored members before allocating independent or shared person effects."""
+    _, first = next(iter(selected.values()))
+    requested = {_anchor_key(first.key, value): value for value in options.anchors}
+    anchored, shared, count = set(), {}, 0
+    for free in _free_positions(constant, selected):
+        scope, block, role, positions, members, traits = free
+        if requested and members is not None:
+            keys = _entity_keys(constant, scope, block)
+            excluded = {}
+            for i in np.unique(members):
+                label = keys[i] if block.key == "thresholds" else keys[i][0]
+                canonical = _anchor_key(block.key, label)
                 if canonical in requested:
-                    mask[index] = False
                     anchored.add(canonical)
-                    labels_for_target.append(label)
-            positions = positions[mask[entry]]
-            if labels_for_target:
-                anchors_by_target.append((layout.binding_id, role, tuple(labels_for_target)))
+                    excluded[i] = label
+            if excluded:
+                anchors.append((block.binding_id, role, tuple(excluded.values())))
+                keep = ~np.isin(members, list(excluded))
+                positions = positions[keep]
+                free = free._replace(
+                    positions=positions, traits=traits[keep], members=members[keep]
+                )
         if not len(positions):
             continue
-        rows, indices = np.empty_like(positions), np.empty_like(positions)
-        count = shape[-1] if key == "thresholds" else None
-        trait_axis = layout.dims.index("trait") if "trait" in layout.dims else None
-        coordinates = (
-            zip(*np.unravel_index(positions, dimensions), strict=True)
-            if dimensions
-            else [()] * len(positions)
-        )
-        for index, position in enumerate(coordinates):
-            trait = position[trait_axis] if trait_axis is not None else -1
-            if person_effects:
-                signature = (kind, role, link) if shared else (layout.binding_id, positions[index])
-                row = 0
-            else:
-                signature = owner.name, key, role, trait, count
-                row = entities.setdefault(local_keys[position[0]], len(entities))
-            if signature not in pools:
-                pools[signature] = len(pools)
-                defaults.append((scope.specification, role))
-                pool_rows.append(set())
-                labels.append((kind, scale, trait))
-            pool = pools[signature]
-            rows[index], indices[index] = row, pool
-            pool_rows[pool].add(row)
-        targets.append(_RegressionTarget(layout, role, positions, rows, indices, conditional))
+        conditional = person_effect_defaults(scope.specification, role, link=block.person_link)
+        if options.shared:
+            index = shared.setdefault((block.kind, role, conditional["link"]), len(shared))
+            indices = np.full_like(positions, index)
+        else:
+            indices = np.arange(count, count + len(positions), dtype=np.int64)
+        count += len(positions)
+        yield free, np.zeros_like(positions), indices, conditional
     if missing := [value for key, value in requested.items() if key not in anchored]:
         raise ValueError(f"DIF anchors do not match free targets: {missing!r}")
-    if not targets:
+    if not count:
         raise ValueError("DIF anchors leave no free targets for the declared parameter")
-    return _ItemTargets(
-        list(entities), defaults, targets, pool_rows, labels, tuple(anchors_by_target)
-    )
+
+
+def _bind_pools(constant, groups, spec, slots):
+    """Freeze each conditional, prior default and unit relationship at training time."""
+    defaults, labels, targets = [], [], []
+    for free, rows, pools, conditional in groups:
+        scope, block, role, positions, _, traits = free
+        link = conditional["link"]
+        scale = "log_loading" if block.kind == "loading" and link == "log" else link
+        for pool, trait in zip(pools, traits, strict=True):
+            if pool == len(labels):
+                defaults.append((scope.specification, role))
+                labels.append((block.kind, scale, trait))
+        centered = conditional["family"] == "TruncatedNormal" or block.ordered
+        noncentered = spec.deviation_noncentered
+        if noncentered and centered:
+            raise NotImplementedError(
+                "Truncated or ordered conditionals require centered parameters"
+            )
+        if "Intercept" in spec.priors:
+            conditional["intercept_source"] = "user"
+        if spec.parameter_residual_sd is not None:
+            conditional["residual_sd_source"] = (
+                "fixed" if isinstance(spec.parameter_residual_sd, Real) else "user"
+            )
+        stride = block.shape[-1] if block.ordered else 1
+        lookup = np.full(int(np.prod(block.shape)) // stride, -1, dtype=np.int64)
+        lookup[positions] = pools
+        unit_pools = []
+        for unit, local in slots.get(block.binding_id, ()):
+            indices = lookup[constant[local].values.ravel() // stride]
+            unit_pools.extend((unit, pool) for pool in np.unique(indices[indices >= 0]).tolist())
+        targets.append(
+            _Binding(
+                block.binding_id,
+                role,
+                readonly(positions),
+                readonly(rows),
+                readonly(pools),
+                MappingProxyType(conditional),
+                not centered if noncentered is None else noncentered,
+                tuple(unit_pools),
+                index=len(targets),
+            )
+        )
+    return defaults, labels, targets
 
 
 def _rank_check(matrix, label):
@@ -398,7 +408,10 @@ def _coefficient_law(
         if unknown := model_priors.keys() - {*terms, "common"}:
             raise ValueError(f"{family}: priors for unknown design columns: {sorted(unknown)}")
     learn_strength = "dif_strength" in design.attrs
-    native, roles, standardized, registered = [], [], [], {}
+    native, registered = {}, {}
+    roles = np.empty((len(defaults), len(terms)), dtype=object)
+    standardized = np.zeros(roles.shape, dtype=bool)
+    residual_defaults = []
 
     def register(prior, *, term=None, family=None):
         # A non-scalar model override describes only that model's pools.
@@ -406,41 +419,35 @@ def _coefficient_law(
         key = term, scope, PriorPreparation.key(prior)
         if key not in registered:
             registered[key] = f"prior_{len(native)}"
-            native.append(prior)
+            native[registered[key]] = prior
         return registered[key]
 
-    for model, role in defaults:
-        intercept, _, slope_sigma = (
+    for pool, (model, role) in enumerate(defaults):
+        intercept, residual, slope_sigma = (
             (None, None, 1.0) if person_effects else regression_defaults(model, role)
         )
-        row, automatic = [], []
+        residual_defaults.append(residual)
         family = type(model).__name__
         by_model = overrides.get(family, {})
-        for term in terms:
+        for column, term in enumerate(terms):
             fallback = None if term == "Intercept" else "common"
             prior = by_model.get(term, by_model.get(fallback))
             model_override = prior is not None
             if prior is None:
                 prior = spec.priors.get(term, spec.priors.get(fallback))
-            automatic.append(person_effects and not laplace and prior is None)
+            standardized[pool, column] = person_effects and not laplace and prior is None
+            if prior is None and term == "Intercept":
+                prior = intercept
             if prior is None:
-                if term == "Intercept":
-                    prior = intercept
+                sigma = slope_sigma / design.attrs["prior_scale_divisors"][term]
+                if not isfinite(sigma) or sigma <= 0:
+                    raise ValueError(f"Regression {term}: invalid automatic prior SD")
+                if laplace:
+                    # Loading effects live on the log scale.
+                    b = 1 if learn_strength else (1 / 6 if role == "loading_magnitude" else 1 / 3)
+                    prior = PriorPreparation.default(pm.Laplace.dist, mu=0, b=b * sigma)
                 else:
-                    sigma = slope_sigma / design.attrs["prior_scale_divisors"][term]
-                    if not isfinite(sigma) or sigma <= 0:
-                        raise ValueError(f"Regression {term}: invalid automatic prior SD")
-                    if laplace:
-                        # Loading effects live on the log scale. Continuous terms
-                        # use the scale of their frozen formula design columns.
-                        b = (
-                            1
-                            if learn_strength
-                            else (1 / 6 if role == "loading_magnitude" else 1 / 3)
-                        )
-                        prior = PriorPreparation.default(pm.Laplace.dist, mu=0, b=b * sigma)
-                    else:
-                        prior = PriorPreparation.default(pm.Normal.dist, mu=0, sigma=sigma)
+                    prior = PriorPreparation.default(pm.Normal.dist, mu=0, sigma=sigma)
             require_proper(prior, role=f"Regression {term}")
             if (
                 spec.coefficient_noncentered
@@ -448,37 +455,24 @@ def _coefficient_law(
                 and not isinstance(prior.owner.op, pm.Normal.rv_type)
             ):
                 raise NotImplementedError("Noncentered coefficients require a native Normal prior")
-            row.append(register(prior, term=str(term), family=family if model_override else None))
-        roles.append(row)
-        standardized.append(automatic)
-    roles = np.asarray(roles, dtype=object)
-    standardized = np.asarray(standardized)
+            roles[pool, column] = register(
+                prior, term=str(term), family=family if model_override else None
+            )
     residual_roles, fixed = None, None
     if not theta and (not person_effects or standardized.any()):
-        residual_roles = []
-        for model, role in defaults:
-            prior = spec.parameter_residual_sd
-            if isinstance(prior, Real):
-                fixed = prior
-                residual_roles.append("residual_sd")
-            else:
-                if prior is None:
-                    prior = (
-                        PriorPreparation.default(pm.HalfNormal.dist, sigma=0.5)
-                        if person_effects
-                        else regression_defaults(model, role)[1]
-                    )
+        scale = spec.parameter_residual_sd
+        if isinstance(scale, Real):
+            fixed = scale
+            residual_roles = np.full(len(defaults), "residual_sd", dtype=object)
+        else:
+            if person_effects and scale is None:
+                scale = PriorPreparation.default(pm.HalfNormal.dist, sigma=0.5)
+            residual_roles = np.empty(len(defaults), dtype=object)
+            for pool, default in enumerate(residual_defaults):
+                prior = default if scale is None else scale
                 require_proper(prior, role="Regression residual_sd")
-                residual_roles.append(register(prior))
-        residual_roles = np.asarray(residual_roles, dtype=object)
-    return _CoefficientLaw(
-        {f"prior_{index}": prior for index, prior in enumerate(native)},
-        roles,
-        standardized,
-        residual_roles,
-        fixed,
-        False,
-    )
+                residual_roles[pool] = register(prior)
+    return _CoefficientLaw(native, roles, standardized, residual_roles, fixed, False)
 
 
 def _pool_priors(law, pools):
@@ -499,10 +493,10 @@ def _pool_priors(law, pools):
     return priors
 
 
-def _coefficient_layout(draft, name, declaration, pools):
-    arrays = draft.arrays
-    spec, law, design = declaration.spec, declaration.law, declaration.design
-    theta = declaration.target == "theta"
+def _coefficient_layout(draft, declaration, pools):
+    name, arrays = declaration.name, draft.arrays
+    law, design = declaration.law, declaration.design
+    theta = declaration.theta
     person_effects = declaration.person_effects
     terms = list(design.term.values)
     pool_dim, term_dim = f"{name}_pool", f"{name}_term"
@@ -523,55 +517,39 @@ def _coefficient_layout(draft, name, declaration, pools):
             else ("theta_predictor", "trait")
         )
         coordinates.update({dim: arrays.variables[dim] for dim in dims if dim != "theta_predictor"})
+    else:
+        dims = pool_dim, term_dim
     arrays.add_coords(coordinates)
     for field, values in zip(REGRESSION_POOL_FIELDS, labels, strict=True):
         arrays[f"{pool_dim}_{field}"] = pool_dim, values
+    layout = parameter_block_layout(
+        arrays,
+        "population" if theta else name,
+        "B" if theta else "coefficients",
+        dims,
+        str(roles.flat[0]),
+        binding_id=declaration.binding_start,
+        fixed_for_scoring=theta or person_effects,
+        kind="regression_coefficient",
+        component="regression",
+    )
+    positions = np.arange(roles.size, dtype=np.int64).reshape(layout.shape)
     if theta:
-        layout = parameter_block_layout(
-            arrays,
-            "population",
-            "B",
-            dims,
-            str(roles.flat[0]),
-            binding_id=declaration.binding_start,
-            kind="regression_coefficient",
-            component="regression",
-        )
-        shape = tuple(layout.shape)
-        positions = np.arange(np.prod(shape), dtype=np.int64).reshape(shape)
-        positions = (
-            positions.transpose(0, 2, 1).reshape(-1, len(terms)) if by_group else positions.T
-        )
-        flat_roles = np.empty(np.prod(shape), dtype=object)
-        flat_roles[positions.ravel()] = roles.ravel()
+        # Native theta blocks order terms before traits, pools order groups before traits.
+        positions = positions.swapaxes(-1, -2).reshape(roles.shape)
         population.blocks.append(layout)
-    else:
-        layout = parameter_block_layout(
-            arrays,
-            name,
-            "coefficients",
-            (pool_dim, term_dim),
-            str(roles.flat[0]),
-            fixed_for_scoring=person_effects,
-            binding_id=declaration.binding_start,
-            kind="regression_coefficient",
-            component="regression",
-        )
-        positions = np.arange(roles.size, dtype=np.int64).reshape(roles.shape)
-        flat_roles = roles.ravel()
-    layout.noncentered = spec.coefficient_noncentered
-    if law.joint:
-        layout.joint_per_pool = True
-    if spec.coefficient_noncentered and "Intercept" in terms:
+    flat_roles = np.empty(roles.size, dtype=object)
+    flat_roles[positions.ravel()] = roles.ravel()
+    layout.noncentered = design.attrs["coefficient_noncentered"]
+    layout.joint_per_pool = law.joint
+    if layout.noncentered and "Intercept" in terms:
         layout.centered_roles = tuple(dict.fromkeys(roles[:, terms.index("Intercept")]))
-    role_variable = f"{name}_coefficient_prior_role"
-    arrays[role_variable] = arrays[layout.free_flat].dims, flat_roles
-    layout.prior_role_index = role_variable
-    position_variable = f"{name}_coefficient_positions"
-    arrays[position_variable] = (pool_dim, term_dim), positions
+    layout.prior_role_index = f"{name}_coefficient_prior_role"
+    arrays[layout.prior_role_index] = arrays[layout.free_flat].dims, flat_roles
+    arrays[f"{name}_coefficient_positions"] = (pool_dim, term_dim), positions
     if person_effects:
         arrays[f"{name}_standardized"] = (pool_dim, term_dim), standardized
-    actual_layouts = [layout]
+    layouts = [layout]
     if law.residual_roles is not None:
         fixed = (
             None if law.fixed_scale is None else np.full(len(pools), law.fixed_scale, dtype=float)
@@ -592,109 +570,20 @@ def _coefficient_layout(draft, name, declaration, pools):
             domain="positive",
         )
         if len(set(law.residual_roles)) > 1:
-            role_variable = f"{name}_residual_sd_prior_role"
-            arrays[role_variable] = (
-                arrays[residual.free_flat].dims,
-                np.asarray(residual_roles, dtype=object),
-            )
-            residual.prior_role_index = role_variable
-        actual_layouts.append(residual)
+            residual.prior_role_index = f"{name}_residual_sd_prior_role"
+            arrays[residual.prior_role_index] = arrays[residual.free_flat].dims, residual_roles
+        layouts.append(residual)
     priors = _pool_priors(law, pools)
     records_by_role = {}
-    for current in actual_layouts:
+    for current in layouts:
         records_by_role.update(freeze_prior_shapes(arrays, current, priors))
-    # One coefficient/scale prior record mapping is the persisted source of truth.
     return (
-        actual_layouts,
+        layouts,
         readonly(positions),
         labels,
         readonly(standardized) if person_effects else None,
         design.assign_attrs(resolved_priors=records_by_role),
     )
-
-
-@dataclass(frozen=True)
-class _TargetBinding:
-    binding_id: int
-    role: str
-    positions: np.ndarray | None
-    rows: np.ndarray
-    pools: np.ndarray
-    conditional: Mapping
-    noncentered: bool
-    unit_pools: tuple[tuple[int, int], ...]
-
-    def resolve(self, blocks):
-        return RegressionTarget(
-            block=None if self.binding_id == -1 else blocks[self.binding_id],
-            prior_role=self.role,
-            row_index=self.rows,
-            pool_index=self.pools,
-            conditional=self.conditional,
-            noncentered=self.noncentered,
-            local_position=self.positions,
-            unit_indices=tuple(sorted({unit for unit, _ in self.unit_pools})),
-        )
-
-
-def _target_variable(name, index):
-    return f"{name}_target_{index}"
-
-
-def _store_targets(arrays, name, targets, spec, slots_by_binding):
-    bindings = []
-    for index, (layout, role, positions, rows, pools, conditional) in targets:
-        requires_centered = conditional["family"] == "TruncatedNormal" or (
-            layout is not None and layout.ordered
-        )
-        if spec.deviation_noncentered is True and requires_centered:
-            raise NotImplementedError(
-                "Truncated or ordered conditionals require centered parameters"
-            )
-        binding, _ = _binding_role_key(layout, role)
-        noncentered = spec.deviation_noncentered
-        if binding == -1:
-            noncentered = False
-        elif noncentered is None:
-            noncentered = not requires_centered
-        index_variable = _target_variable(name, index)
-        unit_pools = []
-        if positions is None:
-            dims = ("person", "trait")
-            arrays.add_coords({dim: arrays.variables[dim] for dim in dims})
-        else:
-            dims = (f"{index_variable}_position",)
-            arrays.add_coords({dims[0]: positions})
-            # For ordered thresholds, one regression target supplies the entire vector.
-            stride = layout.shape[-1] if layout.ordered else 1
-            lookup = np.full(int(np.prod(layout.shape)) // stride, -1, dtype=np.int64)
-            lookup[positions] = pools
-            for unit, local in slots_by_binding[binding]:
-                indices = lookup[arrays[local].values.ravel() // stride]
-                unit_pools.extend(
-                    (unit, pool) for pool in np.unique(indices[indices >= 0]).tolist()
-                )
-        arrays[index_variable] = ("regression_target_field", *dims), np.stack((rows, pools))
-        conditional = dict(conditional)
-        if "Intercept" in spec.priors:
-            conditional["intercept_source"] = "user"
-        if spec.parameter_residual_sd is not None:
-            conditional["residual_sd_source"] = (
-                "fixed" if isinstance(spec.parameter_residual_sd, Real) else "user"
-            )
-        bindings.append(
-            _TargetBinding(
-                binding,
-                role,
-                None if positions is None else readonly(positions),
-                readonly(rows),
-                readonly(pools),
-                MappingProxyType(conditional),
-                noncentered,
-                tuple(unit_pools),
-            )
-        )
-    return tuple(bindings)
 
 
 def _align_people(constant, spec, *, cache):
@@ -711,30 +600,6 @@ def _align_people(constant, spec, *, cache):
     return cache[key]
 
 
-def _person_design(
-    spec,
-    feature_columns,
-    *,
-    aligned_rows,
-    reference_rows=None,
-    group_columns=(),
-    reference_levels=None,
-    population_reference=(None, None),
-):
-    """Fit a person-level formula against prepared respondent rows."""
-    return fit_design(
-        spec,
-        None,
-        reference_rows=reference_rows,
-        include_intercept=False,
-        group_columns=group_columns,
-        aligned_rows=aligned_rows,
-        feature_columns=feature_columns,
-        reference_levels=reference_levels,
-        population_reference=population_reference,
-    )
-
-
 def _theta_design(draft, spec, feature_columns, *, aligned_rows=None):
     if spec.parameter_residual_sd is not None or spec.deviation_noncentered is not None:
         raise ValueError("Theta regression uses the existing population scale and parameterization")
@@ -745,9 +610,11 @@ def _theta_design(draft, spec, feature_columns, *, aligned_rows=None):
         reference = constant["person_group"].values == recipe["groups"].index(
             recipe["reference_group"]
         )
-    design = _person_design(
+    design = fit_design(
         spec,
-        feature_columns,
+        None,
+        include_intercept=False,
+        feature_columns=feature_columns,
         reference_rows=reference,
         aligned_rows=_align_people(constant, spec, cache={})
         if aligned_rows is None
@@ -775,53 +642,25 @@ def _theta_design(draft, spec, feature_columns, *, aligned_rows=None):
         residual_sd_source="population_covariance",
     )
     defaults = [(population.specification, "population_mean")] * pool_count
-    return _FittedRegressionDesign(
-        spec,
-        design,
-        defaults,
-        [_RegressionTarget(None, "theta", None, rows, pools, conditional)],
-        [("theta", "trait", -1)] * pool_count,
+    target = _Binding(
+        -1, "theta", None, readonly(rows), readonly(pools), MappingProxyType(conditional), False
     )
+    return design, defaults, [("theta", "trait", -1)] * pool_count, [target]
 
 
-def _measurement_regression_design(constant, target, spec, selected, feature_columns):
-    """Align target entities and fit one common design before constructing prior pools."""
-    key = selected[0].layout.key
-    items = _item_targets(constant, selected, key)
+def _measurement_design(spec, entities, features, targets):
+    """Fit one encoder and check the design on each distinct surviving pool."""
     columns = spec.id_columns
-    if key == "thresholds":
-        spec = _canonical_pairs(spec, items.entities)
-    elif len(columns) != 1:
-        raise ValueError("Statement/item regression requires one ID column")
-    frame = pd.DataFrame(
-        {
-            column: pd.Series([entity[j] for entity in items.entities], dtype=object)
-            for j, column in enumerate(columns)
-        }
-    )
-    design = fit_design(spec, frame, feature_columns=feature_columns)
-    for pool, rows in enumerate(items.pool_rows):
-        _rank_check(design.X.values[sorted(rows)], f"{target!r}, pool {pool}")
-    return _FittedRegressionDesign(spec, design, items.defaults, items.targets, items.labels)
-
-
-def _resolve_regressions(draft, declarations, *, person_effects=False):
-    """Check every formula's syntax, then resolve the effective target declarations."""
-    features_by_formula = {}
-    for target, spec in declarations:
-        if person_effects and target == "theta":
-            raise ValueError("Person measurement effects require a measurement target")
-        if not isinstance(spec, Regression):
-            raise TypeError("regressions values must be Regression declarations")
-        if spec.formula not in features_by_formula:
-            features_by_formula[spec.formula] = validate_formula(spec.formula)
-    active, replaced = _active_updates(
-        draft, declarations, regression=True, person_effects=person_effects
-    )
-    return [
-        (target, spec, selected, features_by_formula[spec.formula])
-        for target, spec, selected in active
-    ], replaced
+    frame = pd.DataFrame(list(entities), columns=columns, dtype=object)
+    design = fit_design(spec, frame, feature_columns=features)
+    pool_rows = defaultdict(set)
+    for target in targets:
+        for pool, row in zip(target.pools, target.rows, strict=True):
+            pool_rows[pool].add(row)
+    matrix = design.X.values
+    for pool, rows in pool_rows.items():
+        _rank_check(matrix[sorted(rows)], f"{spec.formula!r}, pool {pool}")
+    return design
 
 
 def _check_person_effect_designs(declarations, changed):
@@ -831,8 +670,8 @@ def _check_person_effect_designs(declarations, changed):
     for declaration in declarations:
         if not declaration.person_effects:
             continue
-        for _, target in declaration.targets:
-            key = _binding_role_key(target.layout, target.role)
+        for target in declaration.targets:
+            key = target.binding_id, target.role
             if key in affected:
                 for position in target.positions:
                     designs[(*key, position)].append(declaration.index)
@@ -843,20 +682,8 @@ def _check_person_effect_designs(declarations, changed):
         _rank_check(np.column_stack((np.ones(len(matrices[0])), *matrices)), labels)
 
 
-def _person_effect_design(
-    draft, spec, selected, features, aligned_rows, options: DifDeclaration, overrides
-):
-    """Prepare one respondent encoder and the coefficient law for its target pools."""
-    target = selected[0].layout.key
-    constant, population = draft.arrays, draft.population.recipe
-    design = _person_design(
-        spec,
-        features,
-        aligned_rows=aligned_rows,
-        group_columns=options.group_columns,
-        reference_levels=options.reference_levels,
-        population_reference=(population["group"], population["reference_group"]),
-    )
+def _dif_law(design, target, options, custom_prior):
+    """Apply the joint contrast basis when eligible and freeze learned strength metadata."""
     categorical = all(record["kind"] == "category" for record in design.attrs["feature_records"])
     if options.categorical and not categorical:
         raise ValueError("DIF groups require categorical columns; cast numeric group labels")
@@ -864,12 +691,7 @@ def _person_effect_design(
     reference, bounded = sqrt(10), False
     pairwise = options.pairwise
     if categorical and pairwise is not None:
-        if (
-            spec.priors
-            or overrides
-            or spec.parameter_residual_sd is not None
-            or spec.coefficient_noncentered
-        ):
+        if custom_prior:
             raise ValueError("PairwiseL1 supplies the entire joint coefficient prior")
         design = pairwise_design(design)
         group_count = len(design.attrs["group_basis"])
@@ -883,15 +705,7 @@ def _person_effect_design(
             cutoff=pairwise.cutoff,
             base_sd=pairwise.base_sd,
         )
-    items = _item_targets(
-        constant,
-        selected,
-        target,
-        person_effects=True,
-        shared=options.shared,
-        anchors=options.anchors,
-    )
-    if items.defaults and options.learn_strength:
+    if options.learn_strength:
         prior = options.strength_prior
         squared = prior is None
         upper = None
@@ -915,9 +729,7 @@ def _person_effect_design(
         if upper is not None:
             truncated_normalizer(group_count, upper, pairwise.cutoff, pairwise.base_sd)
         design.attrs["dif_strength"] = DifStrengthSpec(prior=prior, squared=squared, upper=upper)
-    return _FittedRegressionDesign(
-        spec, design, items.defaults, items.targets, items.labels, joint_prior, items.anchors
-    )
+    return design, joint_prior
 
 
 class _OrdinaryPrior(NamedTuple):
@@ -928,17 +740,21 @@ class _OrdinaryPrior(NamedTuple):
 
 @dataclass(frozen=True)
 class _RegressionDeclaration:
-    """A formula with frozen training inputs, its full pool law and current targets."""
+    """Fitted encoder and full pool law with compact bindings into the surviving grid.
+
+    original_pools maps compact pools to the original labels, priors and sparse IDs.
+    The theta grid always includes training groups absent from the replay cohort.
+    """
 
     index: int
     binding_start: int
-    target: str | tuple
-    spec: Regression
+    theta: bool
     design: Dataset
     law: _CoefficientLaw
-    labels: tuple
-    targets: tuple[tuple[int, _RegressionTarget], ...]
-    keys: frozenset
+    labels: tuple[tuple[str, str, int], ...]
+    original_pools: np.ndarray
+    targets: tuple[_Binding, ...]
+    keys: frozenset[tuple]
     person_effects: bool
     entry_ids: tuple[np.ndarray, ...] = ()
 
@@ -946,20 +762,15 @@ class _RegressionDeclaration:
     def name(self):
         return f"r{self.index}"
 
-    def pools(self):
-        if self.target == "theta":
-            # The population coefficient grid includes groups absent from a new sample.
-            return np.arange(len(self.labels), dtype=np.int64)
-        return np.unique(np.concatenate([target.pools.ravel() for _, target in self.targets]))
-
 
 @dataclass(frozen=True)
 class ParameterDeclarations:
     """Effective ordinary and conditional declarations for one frozen design."""
 
+    catalogue: TargetCatalogue
     ordinary: Mapping = dataclass_field(default_factory=lambda: MappingProxyType({}))
     regressions: tuple[_RegressionDeclaration, ...] = ()
-    dif_anchors: tuple | None = None
+    dif_anchors: tuple = ()
     next_regression_id: int = 0
     next_binding_id: int = 0
     marginal_correlation: bool = False
@@ -976,14 +787,34 @@ class ParameterDeclarations:
             retained = declaration.keys - removed
             role_keys = {key[:2] for key in retained}
             targets = tuple(
-                (index, target)
-                for index, target in declaration.targets
-                if _binding_role_key(target.layout, target.role) in role_keys
+                target
+                for target in declaration.targets
+                if (target.binding_id, target.role) in role_keys
             )
-            if targets:
-                regressions.append(replace(declaration, targets=targets, keys=retained))
+            if not targets:
+                continue
+            # Compact only when replacement actually drops a pool. Shared effects may survive.
+            original = declaration.original_pools
+            kept = np.unique(np.concatenate([target.pools for target in targets]))
+            if len(kept) != len(original):
+                remap = np.full(len(original), -1, dtype=np.int64)
+                remap[kept] = np.arange(len(kept))
+                original = readonly(original[kept])
+                targets = tuple(
+                    replace(
+                        target,
+                        pools=readonly(remap[target.pools]),
+                        unit_pools=tuple(
+                            (unit, int(remap[pool])) for unit, pool in target.unit_pools
+                        ),
+                    )
+                    for target in targets
+                )
+            regressions.append(
+                replace(declaration, original_pools=original, targets=targets, keys=retained)
+            )
         anchors = self.dif_anchors
-        if person_effects and anchors is not None:
+        if person_effects:
             anchors = tuple(anchor for anchor in anchors if anchor[:3] not in keys)
         return replace(self, regressions=tuple(regressions), dif_anchors=anchors)
 
@@ -999,13 +830,13 @@ class ParameterDeclarations:
                 layout, block, defaults if override is None else {role: override.prior}
             )
             if override is not None:
-                ordinary[_binding_role_key(block, role)] = replace(
-                    override, shape=tuple(block.prior_shapes[role])
+                ordinary[block.binding_id, role] = override._replace(
+                    shape=tuple(block.prior_shapes[role])
                 )
 
         regressions = []
         for declaration in self.regressions:
-            theta = declaration.target == "theta"
+            theta = declaration.theta
             if theta or declaration.name in effects:
                 design = declaration.design.drop_dims("row").assign(
                     row=np.arange(len(labels), dtype=np.int64),
@@ -1021,8 +852,7 @@ class ParameterDeclarations:
                         layout.sizes["trait"],
                         by_group=recipe["regression_by_group"],
                     )
-                    ((index, target),) = targets
-                    targets = ((index, target._replace(rows=rows, pools=pools)),)
+                    targets = (replace(targets[0], rows=readonly(rows), pools=readonly(pools)),)
                 declaration = replace(declaration, design=design, targets=targets)
             regressions.append(declaration)
         return replace(
@@ -1030,6 +860,7 @@ class ParameterDeclarations:
             regressions=tuple(regressions),
             ordinary=MappingProxyType(ordinary),
             next_binding_id=draft.next_binding_id,
+            catalogue=TargetCatalogue(draft) if resized else self.catalogue,
         )
 
 
@@ -1044,11 +875,19 @@ def declare_regressions(
     dif_options: Mapping[tuple[DifTarget, str], DifDeclaration] | None = None,
 ):
     """Freeze the new training encoders and the native prior laws in their original pools."""
-    active, replaced = _resolve_regressions(draft, declarations, person_effects=person_effects)
+    features_by_formula = {}
+    for _, spec in declarations:
+        if not isinstance(spec, Regression):
+            raise TypeError("regressions values must be Regression declarations")
+        if spec.formula not in features_by_formula:
+            features_by_formula[spec.formula] = validate_formula(spec.formula)
+    active, replaced = _active_updates(
+        snapshot.catalogue, declarations, usage="dif" if person_effects else "regression"
+    )
     qualified_priors = dict(qualified_priors or {})
     dif_options = dif_options or {}
     if dif_options:
-        predictors = {name for _, _, _, features in active for name in features}
+        predictors = {name for _, spec, _ in active for name in features_by_formula[spec.formula]}
         reference_names = {
             name for options in dif_options.values() for name in options.reference_levels
         }
@@ -1056,31 +895,59 @@ def declare_regressions(
             raise ValueError(f"Unknown DIF reference predictors: {sorted(unknown)!r}")
 
     snapshot = snapshot.without(replaced, person_effects=person_effects)
-    index = snapshot.next_regression_id
     binding = max(snapshot.next_binding_id, draft.next_binding_id)
     constant = draft.arrays
     person_rows, new = {}, []
-    anchor_records = list(snapshot.dif_anchors or ())
+    anchor_records = list(snapshot.dif_anchors)
     default_dif = DifDeclaration()
-    for target, spec, selected, features in active:
+    for index, (target, spec, selected) in enumerate(active, snapshot.next_regression_id):
+        features = features_by_formula[spec.formula]
         theta = target == "theta"
         options = dif_options.get((target, spec.formula.strip()), default_dif)
         overrides = qualified_priors.pop(target, None)
+        joint_prior, anchors = None, []
         if theta:
-            fitted = _theta_design(draft, spec, features, aligned_rows=theta_alignment)
-        elif person_effects:
-            fitted = _person_effect_design(
-                draft,
-                spec,
-                selected,
-                features,
-                _align_people(constant, spec, cache=person_rows),
-                options,
-                overrides,
+            design, defaults, labels, targets = _theta_design(
+                draft, spec, features, aligned_rows=theta_alignment
             )
         else:
-            fitted = _measurement_regression_design(constant, target, spec, selected, features)
-        spec, design, defaults, targets, labels, joint_prior, anchors = fitted
+            _, block = next(iter(selected.values()))
+            entities = {}
+            groups = (
+                _dif_pools(constant, selected, options, anchors)
+                if person_effects
+                else _measurement_pools(constant, selected, entities)
+            )
+            defaults, labels, targets = _bind_pools(
+                constant, groups, spec, snapshot.catalogue.slots
+            )
+            if person_effects:
+                population = draft.population.recipe
+                design = fit_design(
+                    spec,
+                    None,
+                    include_intercept=False,
+                    feature_columns=features,
+                    aligned_rows=_align_people(constant, spec, cache=person_rows),
+                    group_columns=options.group_columns,
+                    reference_levels=options.reference_levels,
+                    population_reference=(population["group"], population["reference_group"]),
+                )
+                design, joint_prior = _dif_law(
+                    design,
+                    block.key,
+                    options,
+                    spec.priors
+                    or overrides
+                    or spec.parameter_residual_sd is not None
+                    or spec.coefficient_noncentered,
+                )
+            else:
+                if block.key == "thresholds":
+                    spec = _canonical_pairs(spec, entities)
+                elif len(spec.id_columns) != 1:
+                    raise ValueError("Statement/item regression requires one ID column")
+                design = _measurement_design(spec, entities, features, targets)
         law = _coefficient_law(
             spec,
             design,
@@ -1091,12 +958,6 @@ def declare_regressions(
             joint_prior=joint_prior,
             laplace=options.laplace or (options.pairwise is not None and joint_prior is None),
         )
-        keys = frozenset(
-            _binding_role_key(
-                entry.layout, entry.role, spec.formula.strip() if person_effects else None
-            )
-            for entry in selected
-        )
         anchor_records.extend(
             (binding_id, role, design.attrs["formula"], labels)
             for binding_id, role, labels in anchors
@@ -1106,17 +967,16 @@ def declare_regressions(
             _RegressionDeclaration(
                 index,
                 binding,
-                target,
-                spec,
+                theta,
                 design,
                 law,
                 tuple(labels),
-                tuple(enumerate(targets)),
-                keys,
+                readonly(np.arange(len(labels), dtype=np.int64)),
+                tuple(targets),
+                frozenset(selected),
                 person_effects,
             )
         )
-        index += 1
         binding += 1 + (law.residual_roles is not None)
     if qualified_priors:
         raise ValueError(
@@ -1133,42 +993,36 @@ def declare_regressions(
             {key: prior for key, prior in snapshot.ordinary.items() if key not in replaced}
         ),
         regressions=regressions,
-        dif_anchors=tuple(anchor_records) if anchor_records else snapshot.dif_anchors,
-        next_regression_id=index,
+        dif_anchors=tuple(anchor_records),
+        next_regression_id=snapshot.next_regression_id + len(new),
         next_binding_id=binding,
     )
 
 
 def _ordinary_layout(draft, snapshot):
     """Assign a single ordinary or conditional owner to each base prior role."""
-    conditional = {
-        key
-        for declaration in snapshot.regressions
-        if not declaration.person_effects
-        for key in declaration.keys
-    }
+    conditional = set().union(*(d.keys for d in snapshot.regressions if not d.person_effects))
     for scope in draft.scopes:
         spec = scope.specification
         priors = dict(spec.priors)
         for block in scope.blocks:
             for role in block.prior_groups:
-                key = _binding_role_key(block, role)
+                key = block.binding_id, role
                 if key in conditional:
                     priors.pop(role, None)
                     block.prior_shapes.pop(role, None)
-                    _set_orientation(block, role, True)
+                    strict = True
                 elif (override := snapshot.ordinary.get(key)) is not None:
                     priors[role] = override.prior
                     block.prior_shapes[role] = list(override.shape)
-                    _set_orientation(block, role, override.strict)
+                    strict = override.strict
+                else:
+                    continue
+                if role in {"location_positive", "location_negative"}:
+                    block.orientation_strict[role.removeprefix("location_")] = strict
         if priors != spec.priors:
             check_asymptote_priors(scope.blocks, priors)
             scope.specification = replace(spec, priors=priors)
-
-
-def _set_orientation(block, role, strict):
-    if role in {"location_positive", "location_negative"}:
-        block.orientation_strict[role.removeprefix("location_")] = strict
 
 
 @dataclass(frozen=True, slots=True)
@@ -1183,32 +1037,21 @@ class CompiledParameters:
 
     def for_people(self, declarations, groups, predictors):
         """Share measurement layouts and bind new rows to the existing coefficients."""
-        designs = {declaration.name: declaration for declaration in declarations.regressions}
-        theta_name = self.population.regression_name
         regressions = []
         predictors = readonly(predictors)
         variables = {"predictors": (("person", "theta_predictor"), predictors)}
-        for plan in self.regressions:
-            if plan.name == theta_name or plan.person_effects:
-                declaration = designs[plan.name]
-                targets = plan.targets
-                if plan.name == theta_name:
-                    ((index, target),) = declaration.targets
-                    targets = (
-                        replace(
-                            targets[0],
-                            row_index=readonly(target.rows),
-                            pool_index=readonly(target.pools),
-                        ),
+        for plan, fitted in zip(self.regressions, declarations.regressions, strict=True):
+            if fitted.theta:
+                (target,) = fitted.targets
+                variables = {
+                    f"{plan.name}_target_{target.index}": (
+                        ("regression_target_field", "person", "trait"),
+                        np.stack((target.rows, target.pools)),
                     )
-                    variables = {
-                        _target_variable(plan.name, index): (
-                            ("regression_target_field", "person", "trait"),
-                            np.stack((targets[0].row_index, targets[0].pool_index)),
-                        )
-                    }
-                design = declaration.design.assign_attrs(plan.design.attrs)
-                plan = replace(plan, design=design, targets=targets)
+                }
+                plan = replace(plan, targets=(target.resolve(None),))
+            if fitted.theta or fitted.person_effects:
+                plan = replace(plan, design=fitted.design.assign_attrs(plan.design.attrs))
             regressions.append(plan)
         population = replace(self.population, person_group=readonly(groups), predictors=predictors)
         return replace(self, population=population, regressions=tuple(regressions)), variables
@@ -1254,42 +1097,40 @@ def compile_parameters(
     """Build all parameter entries and relationships from the effective declarations."""
     constant = draft.arrays
     _ordinary_layout(draft, snapshot)
-    if any(declaration.target == "theta" for declaration in snapshot.regressions):
+    theta = next((d for d in snapshot.regressions if d.theta), None)
+    if theta is not None:
         del constant.variables["predictors"]
         del constant.variables["theta_predictor"]
         del constant.sizes["theta_predictor"]
-
-    slots_by_binding = defaultdict(list)
-    for measurement in draft.measurements:
-        for slot in measurement.slots:
-            slots_by_binding[slot.binding_id].append((measurement.unit_index, slot.positions))
 
     regressions, entries, regression_priors, entry_ids = [], [], {}, {}
     offset = draft.population.parameter_set_index + 1
     for declaration in snapshot.regressions:
         name = declaration.name
-        pools = declaration.pools()
+        pools = declaration.original_pools
         layouts, positions, pool_labels, standardized, design = _coefficient_layout(
-            draft, name, declaration, pools
+            draft, declaration, pools
         )
         regression_priors.update(
             (layout.binding_id, design.attrs["resolved_priors"]) for layout in layouts
         )
-        targets = declaration.targets
-        if len(pools) != len(declaration.labels):
-            remap = np.full(len(declaration.labels), -1, dtype=np.int64)
-            remap[pools] = np.arange(len(pools))
-            targets = tuple(
-                (index, target._replace(pools=remap[target.pools])) for index, target in targets
+        for target in declaration.targets:
+            variable = f"{name}_target_{target.index}"
+            if target.positions is None:
+                dims = ("person", "trait")
+                constant.add_coords({dim: constant.variables[dim] for dim in dims})
+            else:
+                dims = (f"{variable}_position",)
+                constant.add_coords({dims[0]: target.positions})
+            constant[variable] = (
+                ("regression_target_field", *dims),
+                np.stack((target.rows, target.pools)),
             )
         for index, labels in enumerate(declaration.entry_ids):
             entry_ids[declaration.binding_start + index] = (
-                labels if declaration.target == "theta" else labels[pools].ravel()
+                labels if declaration.theta else labels[pools].ravel()
             )
-        target_bindings = _store_targets(
-            constant, name, targets, declaration.spec, slots_by_binding
-        )
-        if declaration.target != "theta":
+        if not declaration.theta:
             draft.regressions.append(
                 RegressionDraft(
                     name, offset + declaration.index, layouts, declaration.person_effects
@@ -1303,11 +1144,11 @@ def compile_parameters(
                 positions,
                 design.term.values,
                 pool_labels,
-                tuple(target.unit_pools for target in target_bindings),
+                tuple(target.unit_pools for target in declaration.targets),
             )
         )
-        regressions.append((name, design, layouts, positions, standardized, target_bindings))
-    if any(d.target == "theta" and not d.entry_ids for d in snapshot.regressions):
+        regressions.append((name, design, layouts, positions, standardized, declaration.targets))
+    if theta is not None and not theta.entry_ids:
         check_population_directions(draft)
     catalogue = finalize_parameters(draft, entry_ids, invariants, entries, regression_priors)
     blocks = {
@@ -1320,13 +1161,15 @@ def compile_parameters(
             tuple(blocks[layout.binding_id] for layout in layouts),
             positions,
             standardized,
-            tuple(target.resolve(blocks) for target in targets),
+            tuple(
+                target.resolve(None if target.positions is None else blocks[target.binding_id])
+                for target in targets
+            ),
         )
         for name, design, layouts, positions, standardized, targets in regressions
     )
     scope = draft.population
     recipe = scope.recipe
-    theta = next((plan for plan in plans if plan.name == recipe["regression"]), None)
     population = PopulationLayout(
         specification=scope.specification,
         blocks=catalogue.blocks_by_scope[scope.name],
@@ -1340,7 +1183,7 @@ def compile_parameters(
         noncentered_index=readonly(constant["noncentered_index"].values),
     )
     by_term = defaultdict(dict)
-    for _, role, formula, labels in snapshot.dif_anchors or ():
+    for _, role, formula, labels in snapshot.dif_anchors:
         by_term[role, formula].update(dict.fromkeys(labels))
     compiled = CompiledParameters(
         catalogue,
@@ -1358,7 +1201,7 @@ def compile_parameters(
         if not declaration.entry_ids:
             start = declaration.binding_start
             coefficients = entry_ids[start]
-            if declaration.target != "theta":
+            if not declaration.theta:
                 coefficients = coefficients.reshape(declaration.law.roles.shape)
             ids = (coefficients,)
             if declaration.law.residual_roles is not None:
@@ -1370,8 +1213,10 @@ def compile_parameters(
     return compiled, groups, replace(snapshot, regressions=tuple(published))
 
 
-def _require_mutable(state):
+def _require_mutable(state, *, marginal=False):
     if any(group in state for group in ("posterior", "fixed_parameters", "estimates")):
+        if marginal:
+            raise ValueError("marginal_correlation is fixed after estimation or fixing parameters")
         raise ValueError("Update priors and regressions before estimation or fixing parameters")
 
 
@@ -1400,10 +1245,7 @@ def prepare_regressions(
     )
     if not declarations and not changed:
         return prepared
-    if declarations:
-        _require_mutable(prepared.data)
-    elif any(group in prepared.data for group in ("posterior", "fixed_parameters", "estimates")):
-        raise ValueError("marginal_correlation is fixed after estimation or fixing parameters")
+    _require_mutable(prepared.data, marginal=not declarations)
     source = prepared._parameter_source
     frozen, snapshot = source.design, source.declarations
     if declarations:
@@ -1427,20 +1269,18 @@ def prepare_priors(prepared: PreparedInputs, priors):
     _require_mutable(prepared.data)
     source = prepared._parameter_source
     frozen, snapshot = source.design, source.declarations
-    active, replaced = _active_updates(
-        frozen.draft,
-        [
-            (tuple(selector.split(".")) if isinstance(selector, str) else (), prior)
-            for selector, prior in priors.items()
-        ],
-    )
+    declarations = [
+        (tuple(key.split(".")) if isinstance(key, str) else (), prior)
+        for key, prior in priors.items()
+    ]
+    active, replaced = _active_updates(snapshot.catalogue, declarations)
     ordinary = dict(snapshot.ordinary)
     for _, prior, selected in active:
-        for selection in selected:
-            role, block = selection.role, selection.layout.copy()
+        for (_, role), (_, layout) in selected.items():
+            block = layout.copy()
             freeze_prior_shapes(frozen.draft.arrays, block, {role: prior}, only_roles={role})
             strict = (block.orientation_strict or {}).get(role.removeprefix("location_"))
-            ordinary[_binding_role_key(block, role)] = _OrdinaryPrior(
+            ordinary[block.binding_id, role] = _OrdinaryPrior(
                 prior, tuple(block.prior_shapes[role]), strict
             )
     return prepared._compile(
