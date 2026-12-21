@@ -91,7 +91,7 @@ jobs:
           use-public-rspm: true
       - name: Install Python and R packages
         run: |
-          python -m pip install -e ".[covariates]"
+          python -m pip install -e ".[covariates,io]"
           Rscript -e 'install.packages(c("reticulate", "posterior", "ggplot2"))'
           R CMD INSTALL r/pyfcirt
       - name: Run R integration tests without MCMC

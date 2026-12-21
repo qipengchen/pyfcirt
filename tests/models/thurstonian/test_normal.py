@@ -228,3 +228,37 @@ def test_sobol_nodes_remain_open_in_evaluation_dtype(dtype):
     assert nodes.dtype == dtype and np.all((0 < nodes) & (nodes < 1))
     unchanged = raw.astype(dtype) < 1
     np.testing.assert_array_equal(nodes[unchanged], raw.astype(dtype)[unchanged])
+
+
+def test_binary_broadcast_threshold_keeps_finite_jax_and_compiled_logp():
+    from pytensor.compile.mode import JAX, Mode
+
+    from pyfcirt.models.thurstonian import gtum
+
+    threshold = pt.vector("threshold", shape=(1,))
+    broadcast = pt.alloc(threshold, 2)[:, None]
+    theta = np.zeros((2, 2))
+    loading = np.ones((2, 2))
+    location = np.array([[1.0, -1.0], [1.0, -1.0]])
+    y = np.array([1, 0])
+    responses = (
+        tirt.TIRTDistribution.dist(
+            theta,
+            loading,
+            broadcast,
+            statement_effect=np.zeros((2, 2)),
+            residual_variance=np.full((2, 2), 0.5),
+        ),
+        gtum.GTUMDistribution.dist(theta, loading, location, broadcast),
+    )
+    modes = (
+        Mode(linker="py", optimizer="fast_run"),
+        "JAX",
+        JAX.including("local_check_parameter_to_ninf_switch"),
+    )
+    for response in responses:
+        logp = pm.logp(response, y).sum()
+        expected = pytensor.function([threshold], logp, mode="FAST_COMPILE")(np.array([0.0]))
+        for mode in modes:
+            compiled = pytensor.function([threshold], logp, mode=mode)
+            assert_allclose(compiled(np.array([0.0])), expected, rtol=1e-12, atol=1e-12)

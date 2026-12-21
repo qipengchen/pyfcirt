@@ -50,13 +50,19 @@ def comparison_rv(
     if beta:
         precision = categorical.static_tensor(precision, name="precision")
         parameters += (precision,)
-        support = precision > 0
-        message = "precision > 0"
+        support = (precision > 0,)
+        message = "; precision > 0"
     else:
         if thresholds.ndim < 1 or thresholds.type.shape[-1] < 1:
             raise ValueError("thresholds require a final ordered-boundary axis of length >= 1")
-        support = thresholds[..., 1:] > thresholds[..., :-1]
-        message = "thresholds must be strictly increasing"
+        # Binary comparisons have one boundary and no adjacent pair to order;
+        # a zero-width slice lets PyTensor 3.4 fold pt.all(Alloc(False, ..., 0)) to False.
+        if thresholds.type.shape[-1] > 1:
+            support = (thresholds[..., 1:] > thresholds[..., :-1],)
+            message = "; thresholds must be strictly increasing"
+        else:
+            support = ()
+            message = ""
     return response_rv(
         kernel,
         parameters,
@@ -65,8 +71,8 @@ def comparison_rv(
         beta=beta,
         smooth=smooth,
         direction=orientation if batch is None else direction,
-        checks=(valid, support, *checks),
-        message="direction must be +/-1; " + message + restriction,
+        checks=(valid, *support, *checks),
+        message="direction must be +/-1" + message + restriction,
         **options,
     )
 

@@ -273,7 +273,7 @@ def test_platform_restores_settings_after_interrupted_probe(monkeypatch):
     import jax
     import pytensor
 
-    previous = jax.config.values
+    previous = dict(jax.config.values)
     precision = pytensor.config.floatX
 
     def interrupt(platform):
@@ -292,7 +292,7 @@ def test_platform_restores_jax_settings_if_pytensor_precision_fails(monkeypatch,
     import jax
     import pytensor
 
-    previous = jax.config.values
+    previous = dict(jax.config.values)
     precision = pytensor.config.floatX
     requested = "float32" if precision == "float64" else "float64"
 
