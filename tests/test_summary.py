@@ -96,17 +96,16 @@ def test_data_summary_separates_declared_answers_and_fitted_factor_support():
         design,
         fc.ResponseTable(responses, format="comparison_long"),
         model="TIRT",
-        blocks=(
-            fc.BlockSpec("joint", model="MGPPM"),
-            fc.BlockSpec(
-                "continuous",
-                model=fc.TIRT(
+        blocks={
+            "joint": {"model": "MGPPM"},
+            "continuous": {
+                "model": fc.TIRT(
                     link="beta_probit", priors={"response_precision": pm.HalfNormal.dist()}
                 ),
-                response_format=None,
-                scale=fc.UnitIntervalScale(),
-            ),
-        ),
+                "response_format": None,
+                "scale": fc.UnitIntervalScale(),
+            },
+        },
     )
     with pytest.warns(UserWarning, match="Statements without observed comparisons"):
         prepared = fc.PreparedInputs.from_inputs(inputs)
@@ -165,10 +164,10 @@ def test_tirt_overview_is_compact_and_distinguishes_blocks_from_comparisons(monk
 
 def test_joint_fc_summary_has_one_population_and_family_owned_priors():
     data = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a", "d"], "B": ["b", "e"], "C": ["c", "f"]},
-            blocks={"dominance": ["a", "b", "c"], "preference": ["d", "e", "f"]},
-        ),
+        {
+            "traits": {"A": ["a", "d"], "B": ["b", "e"], "C": ["c", "f"]},
+            "blocks": {"dominance": ["a", "b", "c"], "preference": ["d", "e", "f"]},
+        },
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -179,7 +178,7 @@ def test_joint_fc_summary_has_one_population_and_family_owned_priors():
             ),
             format="block_long",
         ),
-        blocks=(fc.BlockSpec("dominance", model="TIRT"),),
+        blocks={"dominance": {"model": "TIRT"}},
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(data))
     text = model.summary()
@@ -207,16 +206,10 @@ def test_distinct_measurement_laws_are_not_hidden_by_compact_grouping(difference
         if difference == "prior"
         else None,
     )
-    blocks = tuple(
-        replace(
-            block,
-            model=model,
-            scale=fc.CategoryScale((0, 1, 2)) if difference == "categories" else block.scale,
-        )
-        if block.block_id == "B2"
-        else block
-        for block in example.data.blocks
-    )
+    blocks = dict(example.data.blocks)
+    blocks["B2"] = {**blocks["B2"], "model": model}
+    if difference == "categories":
+        blocks["B2"]["scale"] = fc.CategoryScale((0, 1, 2))
     analysis = fc.Model(fc.PreparedInputs.from_inputs(replace(example.data, blocks=blocks)))
     text = analysis.summary()
     overview = fc.data_coverage(analysis)
@@ -232,7 +225,7 @@ def test_distinct_measurement_laws_are_not_hidden_by_compact_grouping(difference
 
 def test_grouped_counts_deduplicate_people_and_preserve_recorded_statuses():
     data = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["a", "b"]}),
+        {"traits": {"A": ["a", "b"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {"person_id": [1, 1, 2], "item_id": ["a", "b", "a"], "response": [0, 1, 1]}
@@ -267,7 +260,7 @@ def test_grouped_counts_deduplicate_people_and_preserve_recorded_statuses():
 
 def test_generation_summary_retains_unknown_answers_and_absent_channel():
     data = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["a"]}),
+        {"traits": {"A": ["a"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": [1], "item_id": ["a"], "response": [None]}),
             format="item_schedule",
@@ -525,7 +518,7 @@ def test_coef_handles_many_parameter_axes_and_preserves_native_formatting(monkey
     model = fc.Model(
         fc.PreparedInputs.from_inputs(
             fc.ItemInput(
-                fc.ItemDesignMapping(traits={"trait": item_ids}),
+                {"traits": {"trait": item_ids}},
                 fc.ResponseTable(responses, format="item_long"),
                 model=fc.GPCM(),
                 categories=(0, 1, 2),
@@ -564,9 +557,7 @@ def test_shared_statement_statistics_are_computed_once_then_associated_with_bloc
     import arviz_stats as azs
 
     data = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a", "c"], "B": ["b"]}, blocks={"pair": ["a", "b"], "7": ["a", "c"]}
-        ),
+        {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"pair": ["a", "b"], "7": ["a", "c"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {"person_id": [1, 1], "block_id": ["pair", "7"], "response": [[1, 2], [2, 1]]}
@@ -635,9 +626,7 @@ def test_shared_statement_statistics_are_computed_once_then_associated_with_bloc
 @pytest.mark.filterwarnings("ignore:^Statements without observed comparisons:UserWarning")
 def test_comparison_coefficients_use_the_frozen_pair_dimension(count, names, higher_prefers):
     data = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": [names[0], names[2]], "B": [names[1]]}, blocks={"triple": list(names)}
-        ),
+        {"traits": {"A": [names[0], names[2]], "B": [names[1]]}, "blocks": {"triple": list(names)}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -729,7 +718,7 @@ def test_pair_labels_resolve_each_block_membership(members, response_format):
         )
     )
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": statements}, blocks=blocks),
+        {"traits": {"A": statements}, "blocks": blocks},
         fc.ResponseTable(
             rows, format="comparison_long" if response_format is None else "block_long"
         ),
@@ -757,7 +746,7 @@ def _population_model(*, regression=True, grouped=True, group_labels=("ref", "ot
         }
     )
     data = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["a"], "B": ["b"]}),
+        {"traits": {"A": ["a"], "B": ["b"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -1182,7 +1171,7 @@ def test_trait_summary_no_regression_baseline_and_one_trait_fixed_diagonal():
     with pytest.raises(ValueError, match="final.*covariance"):
         unfitted.trait_summary(kind="stats")
     data = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"T": ["a"]}),
+        {"traits": {"T": ["a"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": [1], "item_id": ["a"], "response": [1]}), format="item_long"
         ),
@@ -1347,7 +1336,7 @@ def _item_regression_draws(mode="single", *, formula="1", options=None, populati
         responses.loc[len(responses)] = [3, "pair", 0]
         responses.loc[len(responses)] = [4, "third", 1]
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits=traits),
+        {"traits": traits},
         fc.ResponseTable(responses, format="item_long"),
         items=items,
     )
@@ -1595,10 +1584,7 @@ def test_scoring_summary_displays_supplied_population_values_without_unused_prio
 def test_response_tables_preserve_integer_ids_across_fc_and_items(first_id):
     ids = [first_id, first_id + 1]
     fc_input = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a", "b", "c", "d"]},
-            blocks={ids[0]: ["a", "b"], ids[1]: ["c", "d"]},
-        ),
+        {"traits": {"A": ["a", "b", "c", "d"]}, "blocks": {ids[0]: ["a", "b"], ids[1]: ["c", "d"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -1612,7 +1598,7 @@ def test_response_tables_preserve_integer_ids_across_fc_and_items(first_id):
         model="TIRT",
     )
     item_input = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ids}),
+        {"traits": {"A": ids}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -1645,7 +1631,7 @@ def test_response_tables_preserve_integer_ids_across_fc_and_items(first_id):
 def test_response_display_labels_do_not_merge_cascading_collisions(categories):
     responses = [value for count, value in enumerate(categories, 1) for _ in range(count)]
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["a"], "B": ["b"]}, blocks={"pair": ["a", "b"]}),
+        {"traits": {"A": ["a"], "B": ["b"]}, "blocks": {"pair": ["a", "b"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -1672,7 +1658,7 @@ def test_response_display_labels_do_not_merge_cascading_collisions(categories):
 
 def test_graded_dyad_display_projects_whole_block_to_its_single_pair():
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": [11], "B": [7]}, blocks={"B": [11, 7]}),
+        {"traits": {"A": [11], "B": [7]}, "blocks": {"B": [11, 7]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": ["p"], "block_id": ["B"], "response": [4]}),
             format="block_long",
@@ -1700,7 +1686,7 @@ def test_rank_categories_recover_from_object_typed_comparisons(model):
         dtype=object,
     )
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["a", "c"], "B": ["b"]}, blocks={"B": ["a", "b", "c"]}),
+        {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"B": ["a", "b", "c"]}},
         fc.ResponseTable(frame, format="comparison_long"),
         model=model,
         response_format="rank",
@@ -1770,9 +1756,7 @@ def test_measurement_coef_short_labels_preserve_native_variable_and_coord_filter
 
 def test_measurement_coef_mixed_fc_families_keep_model_response_format_and_owner_rows():
     source = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a"], "B": ["b"]}, blocks={"pair": ["a", "b"], "7": ["a", "b"]}
-        ),
+        {"traits": {"A": ["a"], "B": ["b"]}, "blocks": {"pair": ["a", "b"], "7": ["a", "b"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -1783,7 +1767,7 @@ def test_measurement_coef_mixed_fc_families_keep_model_response_format_and_owner
             ),
             format="block_long",
         ),
-        blocks=(fc.BlockSpec("pair", model="TwoPLRank"),),
+        blocks={"pair": {"model": "TwoPLRank"}},
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
     layouts = [
@@ -1823,7 +1807,7 @@ def test_measurement_coef_mixed_fc_families_keep_model_response_format_and_owner
 @pytest.mark.parametrize("categories", [(0, 1, 2), (1, 2, 3)])
 def test_compact_measurement_labels_keep_declared_integer_categories_distinct(categories):
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["item"]}),
+        {"traits": {"A": ["item"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -1889,10 +1873,7 @@ def test_tirt_coef_omits_statement_effects_by_default_but_keeps_explicit_selecti
     model = fc.Model(
         fc.PreparedInputs.from_inputs(
             fc.FCInput(
-                fc.FCDesignMapping(
-                    traits={"A": ["a", "c"], "B": ["b"]},
-                    blocks={"triple": ["a", "b", "c"]},
-                ),
+                {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"triple": ["a", "b", "c"]}},
                 fc.ResponseTable(
                     pd.DataFrame(
                         {"person_id": [1], "block_id": ["triple"], "response": [[1, 2, 3]]}

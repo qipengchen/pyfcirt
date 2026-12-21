@@ -650,7 +650,7 @@ def test_native_draw_reuse_checks_noncentered_coordinates(tmp_path, monkeypatch)
     items = ["a", "b", "c"]
     responses = pd.DataFrame({"person_id": "old", "item_id": items, "response": [0, 1, 0]})
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": items}),
+        {"traits": {"A": items}},
         fc.ResponseTable(responses, format="item_long"),
     )
     features = pd.DataFrame({"item_id": items, "x": [0.0, 1.0, 2.0]})
@@ -724,7 +724,7 @@ def test_calibration_reuse_checks_frozen_item_predictors():
     items = list("abcd")
     responses = pd.DataFrame({"person_id": "old", "item_id": items, "response": [0, 1, 0, 1]})
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": items}),
+        {"traits": {"A": items}},
         fc.ResponseTable(responses, format="item_long"),
         model="DichotomousIRT",
     )

@@ -435,9 +435,7 @@ def test_conditional_ability_parameterization_builds_each_actual_trait_partition
     elif channels == "fc":
         inputs = fc_input
     else:
-        item_input = replace(
-            item_input, design=fc.ItemDesignMapping(traits={"C": ["pair", "ordinal"]})
-        )
+        item_input = replace(item_input, design={"traits": {"C": ["pair", "ordinal"]}})
         inputs = (fc_input, item_input)
     model = fc.Model(fc.PreparedInputs.from_inputs(inputs, theta_parameterization="conditional"))
     graph = model.build()
@@ -513,7 +511,7 @@ def test_group_regression_requires_theta_without_repeating_group_indicators(case
         {"person_id": range(4), "school": ["A", "A", "B", "B"], "x": [0.0, 1.0, 2.0, 3.0]}
     )
     data = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"T": ["a", "b"]}),
+        {"traits": {"T": ["a", "b"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": range(4), "item_id": ["a"] * 4, "response": [0, 1, 0, 1]}),
             format="item_long",

@@ -62,11 +62,11 @@ def runtime_snapshot(prepared):
 
 
 def mixed_inputs():
-    design = fc.FCDesignMapping(
-        traits={"A": ["a", "c", "e", "g", "i"], "B": ["b", "d", "f", "h"]},
-        blocks={"pair": ["a", "b"], "7": ["c", "d", "e"], "quad": ["f", "g", "h", "i"]},
-        keying={"b": -1},
-    )
+    design = {
+        "traits": {"A": ["a", "c", "e", "g", "i"], "B": ["b", "d", "f", "h"]},
+        "blocks": {"pair": ["a", "b"], "7": ["c", "d", "e"], "quad": ["f", "g", "h", "i"]},
+        "keying": {"b": -1},
+    }
     answers = pd.DataFrame(
         {
             "person_id": [1, 1, 1, 2],
@@ -77,13 +77,10 @@ def mixed_inputs():
     inputs = fc.FCInput(
         design,
         fc.ResponseTable(answers, format="block_long"),
-        blocks=(
-            fc.BlockSpec("7", response_format="pick"),
-            fc.BlockSpec("quad", response_format="mole"),
-        ),
+        blocks={"7": {"response_format": "pick"}, "quad": {"response_format": "mole"}},
     )
     items = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["pair"], "B": ["ordinal"]}),
+        {"traits": {"A": ["pair"], "B": ["ordinal"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -94,7 +91,7 @@ def mixed_inputs():
             ),
             format="item_long",
         ),
-        items=(fc.ItemOverride("ordinal", model=fc.GPCM(), categories=(0, 1, 2)),),
+        items={"ordinal": {"model": fc.GPCM(), "categories": (0, 1, 2)}},
     )
     return inputs, items
 

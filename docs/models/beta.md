@@ -27,7 +27,7 @@ spec = fc.TIRT(
     link="beta_logit",
     priors={"response_precision": pm.Gamma.dist(alpha=2, beta=0.1)},
 )
-block = fc.BlockSpec("ratings", model=spec, response_format=None, scale=fc.UnitIntervalScale())
+blocks = {"ratings": {"model": spec, "response_format": None, "scale": fc.UnitIntervalScale()}}
 ```
 
 GTUM Beta uses the same prior key with `fc.GTUM(link="beta_logit", priors=...)`.

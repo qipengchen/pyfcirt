@@ -11,10 +11,10 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from pyfcirt.data.design import FCInput, ResponseTable
 from pyfcirt.data.encoding import (
     generated_rows,
 )
+from pyfcirt.data.inputs import FCInput, ResponseTable
 from pyfcirt.data.normalization import (
     model_declaration,
     normalize_indexed_administration,

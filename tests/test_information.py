@@ -315,7 +315,7 @@ def test_native_gaussian_rank_information_retains_refinement_diagnostics():
     import pyfcirt as fc
 
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["a"], "B": ["b"]}, blocks={"pair": ["a", "b"]}),
+        {"traits": {"A": ["a"], "B": ["b"]}, "blocks": {"pair": ["a", "b"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": ["p"], "block_id": ["pair"], "response": [[1, 2]]}),
             format="block_long",
@@ -342,7 +342,7 @@ def test_rank_information_short_tail_matches_full_batch(monkeypatch):
 
     rows = 67
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["a", "c"], "B": ["b"]}, blocks={"triad": ["a", "b", "c"]}),
+        {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"triad": ["a", "b", "c"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {"person_id": np.arange(rows), "block_id": "triad", "response": [[1, 2, 3]] * rows}

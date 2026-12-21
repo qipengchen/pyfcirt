@@ -116,7 +116,7 @@ def _fixed_information_reliability_case(*, missing=False, regression=False, one_
     from tests.helpers import labelled_point, supplied_posterior
 
     data = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["item"]}),
+        {"traits": {"A": ["item"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -210,7 +210,7 @@ def test_rank_information_reliability_batches_observations_and_population(monkey
 
     rows = 65
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["a", "c"], "B": ["b"]}, blocks={"triad": ["a", "b", "c"]}),
+        {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"triad": ["a", "b", "c"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {"person_id": np.arange(rows), "block_id": "triad", "response": [[1, 2, 3]] * rows}
@@ -388,9 +388,7 @@ def test_information_reliability_declines_person_effects_and_composite_rank_laws
         model = gtum_model(block_effect=True)
     else:
         source = fc.FCInput(
-            fc.FCDesignMapping(
-                traits={"A": ["a", "c"], "B": ["b"]}, blocks={"rank": ["a", "b", "c"]}
-            ),
+            {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"rank": ["a", "b", "c"]}},
             fc.ResponseTable(
                 pd.DataFrame(
                     {

@@ -14,10 +14,7 @@ from tests.helpers import labelled_point
 
 def inputs(model="TIRT", people=(101, 102)):
     return fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"a": ["s1", "s3"], "b": ["s2"]},
-            blocks={"B1": ["s1", "s2", "s3"]},
-        ),
+        {"traits": {"a": ["s1", "s3"], "b": ["s2"]}, "blocks": {"B1": ["s1", "s2", "s3"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -108,10 +105,10 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
     block, item = (17, "ordinal") if fc_integer else ("B1", 29)
     fc_source = replace(
         inputs(),
-        design=fc.FCDesignMapping(
-            traits={"a": [statements[0], statements[2]], "b": [statements[1]]},
-            blocks={block: statements},
-        ),
+        design={
+            "traits": {"a": [statements[0], statements[2]], "b": [statements[1]]},
+            "blocks": {block: statements},
+        },
         responses=fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -125,7 +122,7 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
         statement_features=pd.DataFrame({"statement_id": statements, "note": ["a", "b", "c"]}),
     )
     item_source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"a": [item]}),
+        {"traits": {"a": [item]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": [101, 102], "item_id": [item, item], "response": [0, 2]}),
             format="item_long",

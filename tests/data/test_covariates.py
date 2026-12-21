@@ -541,10 +541,7 @@ def _regression_pool_uses(state, plan):
 
 def test_shared_statement_training_sd_uses_distinct_free_entities(formulae):
     source = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a"], "B": ["b", "c"]},
-            blocks={"one": ["a", "b"], "two": ["a", "c"]},
-        ),
+        {"traits": {"A": ["a"], "B": ["b", "c"]}, "blocks": {"one": ["a", "b"], "two": ["a", "c"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {"person_id": ["p", "p"], "block_id": ["one", "two"], "response": [[1, 2], [2, 1]]}
@@ -609,11 +606,7 @@ def test_residual_priors_and_fixed_values_apply_to_all_pools(formulae, residual_
     )
     source = replace(
         source,
-        items=(
-            fc.ItemOverride(
-                "b", model=fc.DichotomousIRT(priors={key: pm.LogNormal.dist(sigma=0.7)})
-            ),
-        ),
+        items={"b": {"model": fc.DichotomousIRT(priors={key: pm.LogNormal.dist(sigma=0.7)})}},
     )
     spec = fc.Regression(
         "1", pd.DataFrame({"id": list("abc")}), id="id", parameter_residual_sd=residual_sd
@@ -681,14 +674,13 @@ def threshold_input():
         model=fc.GTUM(),
         response_format=None,
         scale=fc.CategoryScale((0, 1)),
-        blocks=(
-            fc.BlockSpec("three", scale=fc.CategoryScale((0, 1, 2))),
-            fc.BlockSpec(
-                "other",
-                scale=fc.CategoryScale((0, 1, 2)),
-                model=fc.GTUM(priors={"thresholds": pm.Normal.dist(mu=0.7, sigma=0.8)}),
-            ),
-        ),
+        blocks={
+            "three": {"scale": fc.CategoryScale((0, 1, 2))},
+            "other": {
+                "scale": fc.CategoryScale((0, 1, 2)),
+                "model": fc.GTUM(priors={"thresholds": pm.Normal.dist(mu=0.7, sigma=0.8)}),
+            },
+        },
     )
     features = pd.DataFrame(
         {
@@ -712,7 +704,7 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
         source,
         responses=fc.ResponseTable(responses, format="block_long"),
         model=fc.TIRT(loading_anchors={"a": 0.9, "b": 1.1}),
-        blocks=tuple(replace(block, model=None) for block in source.blocks),
+        blocks={key: {"scale": options["scale"]} for key, options in source.blocks.items()},
     )
     model = fc.Model(source)
     people = pd.DataFrame({"person_id": ["p4", "p3", "p2", "p1"], "site": ["B", "B", "A", "A"]})
@@ -826,10 +818,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     source = replace(
         source,
         responses=fc.ResponseTable(responses, format="block_long"),
-        blocks=(
-            fc.BlockSpec("one", model=fc.TIRT(loading_anchors={"a": 0.9, "b": 1.1})),
-            *source.blocks,
-        ),
+        blocks={"one": {"model": fc.TIRT(loading_anchors={"a": 0.9, "b": 1.1})}, **source.blocks},
     )
     model = fc.Model(source)
     target = ("fc", "thresholds")
@@ -1340,7 +1329,7 @@ def test_dif_partial_replacement_removes_only_replaced_anchors(formulae, all_tir
     source = replace(
         source,
         model=fc.TIRT(residuals="fixed", loading_anchors={"a": 0.9, "b": 1.1}),
-        blocks=(fc.BlockSpec("three", model=fc.GTUM()), source.blocks[1]),
+        blocks={"three": {"model": fc.GTUM()}, "other": source.blocks["other"]},
         responses=replace(source.responses, frame=responses),
     )
     model = fc.Model(source)
@@ -1471,7 +1460,7 @@ def test_available_covariate_targets_follow_mixed_design_and_fixed_roles(formula
     source = replace(
         source,
         model=fc.TIRT(residuals="fixed", loading_anchors={"a": 0.9, "b": 1.1}),
-        blocks=(fc.BlockSpec("three", model=fc.GTUM()), source.blocks[1]),
+        blocks={"three": {"model": fc.GTUM()}, "other": source.blocks["other"]},
     )
     item = item_input(
         pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}),
@@ -1514,7 +1503,7 @@ def test_model_qualified_priors_share_one_formula_and_preserve_other_models(form
     source = replace(
         source,
         model=tirt,
-        blocks=(fc.BlockSpec("three", model=fc.GTUM()), source.blocks[1]),
+        blocks={"three": {"model": fc.GTUM()}, "other": source.blocks["other"]},
     )
     model = fc.Model(source)
     features = pd.DataFrame({"statement_id": list("abcdefgh"), "length": np.arange(8)})
@@ -1570,10 +1559,10 @@ def test_mixed_model_prior_replacement_compacts_middle_pool_and_preserves_labels
     source, features = threshold_input()
     source = replace(
         source,
-        blocks=(
-            fc.BlockSpec("two", model=fc.TIRT(loading_anchors={"c": 0.9, "d": 1.1})),
-            source.blocks[0],
-        ),
+        blocks={
+            "two": {"model": fc.TIRT(loading_anchors={"c": 0.9, "d": 1.1})},
+            "three": source.blocks["three"],
+        },
     )
     model = fc.Model(source)
     means = np.array([0.1, 0.4, 0.7])
@@ -1659,11 +1648,11 @@ def test_equal_model_qualified_array_priors_bind_their_own_pools(formulae):
     source = replace(
         source,
         model=fc.TIRT(loading_anchors={"a": 1, "b": 1}),
-        blocks=(
-            fc.BlockSpec("two", scale=fc.CategoryScale((0, 1, 2))),
-            fc.BlockSpec("three", model=fc.GTUM(), scale=fc.CategoryScale((0, 1, 2))),
-            fc.BlockSpec("other", model=fc.GTUM()),
-        ),
+        blocks={
+            "two": {"scale": fc.CategoryScale((0, 1, 2))},
+            "three": {"model": fc.GTUM(), "scale": fc.CategoryScale((0, 1, 2))},
+            "other": {"model": fc.GTUM()},
+        },
     )
     model = fc.Model(source)
     options = {
@@ -1857,7 +1846,7 @@ def test_native_conditional_density_gradients_and_fixed_slots(family):
 @pytest.mark.parametrize("noncentered", [False, True])
 def test_beta_and_B_use_centered_priors_unless_explicitly_noncentered(formulae, theta, noncentered):
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["a", "b"]}),
+        {"traits": {"A": ["a", "b"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -2257,10 +2246,10 @@ def test_intercept_pools_keep_rank_and_graded_prior_roles_separate(formulae):
     source = replace(
         source,
         responses=fc.ResponseTable(answers, format="block_long"),
-        blocks=(
-            *source.blocks,
-            fc.BlockSpec("pair", response_format=None, scale=fc.CategoryScale((0, 1))),
-        ),
+        blocks={
+            **source.blocks,
+            "pair": {"response_format": None, "scale": fc.CategoryScale((0, 1))},
+        },
     )
     spec = fc.Regression("1", pd.DataFrame({"id": list("abcdefghi")}), id="id")
     prepared = prepare_regressions(

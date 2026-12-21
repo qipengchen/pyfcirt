@@ -72,7 +72,7 @@ def test_scoring_evidence_distinguishes_changed_partial_ranking_constraints():
 
     import pyfcirt as fc
 
-    design = fc.FCDesignMapping(traits={"A": ["a", "c"], "B": ["b"]}, blocks={"B": ["a", "b", "c"]})
+    design = {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"B": ["a", "b", "c"]}}
 
     def prepare(other):
         responses = fc.ResponseTable(

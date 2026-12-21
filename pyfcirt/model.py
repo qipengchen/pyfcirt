@@ -34,11 +34,9 @@ from pyfcirt.analysis.output import (
 )
 from pyfcirt.covariates.specification import dif_declarations, regression_declarations
 from pyfcirt.data import generation, regressions
-from pyfcirt.data.design import (
+from pyfcirt.data.inputs import (
     ComparisonColumn,
-    FCDesignMapping,
     FCInput,
-    ItemDesignMapping,
     ItemInput,
     ResponseTable,
 )
@@ -223,7 +221,7 @@ class Model:
 
     def add_fc(
         self,
-        design: pd.DataFrame | str | FCDesignMapping | Mapping,
+        design: pd.DataFrame | str | Mapping,
         responses: pd.DataFrame,
         *,
         format: str,
@@ -271,7 +269,7 @@ class Model:
 
     def add_items(
         self,
-        design: pd.DataFrame | str | ItemDesignMapping | Mapping,
+        design: pd.DataFrame | str | Mapping,
         responses: pd.DataFrame,
         *,
         format: str,

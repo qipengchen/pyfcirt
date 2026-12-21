@@ -32,7 +32,7 @@ def test_mixed_asset_is_one_graded_comparison_input_and_requires_compatible_mode
     assert len(example.data.responses.frame) == 15
     assert example.data.responses.frame.response.tolist() == [1] * 15
     assert example.data.design.location_side.tolist() == [-1, 1, -1] * 5
-    assert {b.response_format for b in example.data.blocks} == {None}
+    assert {b["response_format"] for b in example.data.blocks.values()} == {None}
     state = fc.PreparedInputs.from_inputs(example.data)
     assert state.data["constant_data"].sizes["block"] == 5
     with pytest.raises(ValueError):
@@ -195,10 +195,16 @@ def test_item_and_continuous_resources_keep_declared_scales(name, model):
     example = fc.load_example(name, model=model, include_truth=True)
     if isinstance(example.data, fc.ItemInput):
         assert example.data.items
-        assert example.data.items[0].categories == example.data.categories
+        assert (
+            example.data.items[example.data.design.item_id.iloc[0]]["categories"]
+            == example.data.categories
+        )
         fc.PreparedInputs.from_inputs(example.data)
     else:
-        assert isinstance(example.data.blocks[0].scale, fc.UnitIntervalScale)
+        assert all(
+            isinstance(block["scale"], fc.UnitIntervalScale)
+            for block in example.data.blocks.values()
+        )
 
 
 @pytest.mark.parametrize(
@@ -287,7 +293,7 @@ def test_mixed_measurement_bundle_retains_aligned_channels_and_declared_scales()
     assert set(choices.responses.frame.person_id) == set(ratings.responses.frame.person_id)
     assert choices.design.statement_id.nunique() == 12
     assert choices.design.block_id.nunique() == 4
-    assert next(item for item in ratings.items if item.item_id == "I4").categories == (0, 1)
+    assert ratings.items["I4"]["categories"] == (0, 1)
     assert example.metadata["synthetic"] is True
     assert example.person_data is None and example.response_times is None
 

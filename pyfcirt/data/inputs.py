@@ -3,11 +3,10 @@
 import ast
 import re
 import tokenize
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from io import StringIO
-from types import EllipsisType
-from typing import Literal
+from typing import Any, Literal
 
 import pandas as pd
 
@@ -33,7 +32,6 @@ type LiteralOption = (
     | complex
     | bool
     | None
-    | EllipsisType
     | list[LiteralOption]
     | tuple[LiteralOption, ...]
     | dict[LiteralOption, LiteralOption]
@@ -80,55 +78,21 @@ class ResponseTable:
     comparison_columns: tuple[ComparisonColumn, ...] = field(default=(), kw_only=True)
 
 
-@dataclass(frozen=True, kw_only=True)
-class FCDesignMapping:
-    """Map traits and blocks to their ordered statement lists."""
-
-    traits: Mapping
-    blocks: Mapping
-    keying: Mapping | None = None
-
-
-@dataclass(frozen=True, kw_only=True)
-class ItemDesignMapping:
-    """Map traits to item lists; an item may load on more than one trait."""
-
-    traits: Mapping
-
-
-@dataclass(frozen=True)
-class BlockSpec:
-    """Override one block; omitted response_format inherits and explicit None clears it."""
-
-    block_id: str | int
-    model: FCMeasurement | str | None = field(default=None, kw_only=True)
-    response_format: str | None | EllipsisType = field(default=..., kw_only=True)
-    scale: CategoryScale | UnitIntervalScale | None = field(default=None, kw_only=True)
-
-
-@dataclass(frozen=True)
-class ItemOverride:
-    """Override the measurement law or complete category scale for one item."""
-
-    item_id: str | int
-    model: ItemMeasurement | str | None = field(default=None, kw_only=True)
-    categories: tuple | None = field(default=None, kw_only=True)
-
-
 @dataclass(frozen=True)
 class FCInput:
     """Declare a test and responses; discrete response_format=None defaults to binary 0/1.
 
     By default, higher values favor the first statement. Explicit scales override this;
     ordinal and continuous responses require their complete declared scales.
+    In a block override, omit response_format to inherit it or supply None to clear it.
     """
 
-    design: pd.DataFrame | str | FCDesignMapping | Mapping
+    design: pd.DataFrame | str | Mapping
     responses: ResponseTable
     model: FCMeasurement | str = field(default_factory=MGPPM, kw_only=True)
     response_format: Literal["rank", "pick", "mole"] | None = field(default="rank", kw_only=True)
     scale: CategoryScale | UnitIntervalScale | None = field(default=None, kw_only=True)
-    blocks: Sequence[BlockSpec] | Mapping = field(default=(), kw_only=True)
+    blocks: Mapping[str | int, Mapping[str, Any]] = field(default_factory=dict, kw_only=True)
     administration: pd.DataFrame | None = field(default=None, kw_only=True)
     statement_features: pd.DataFrame | None = field(default=None, kw_only=True)
 
@@ -137,20 +101,17 @@ class FCInput:
 class ItemInput:
     """Declare item-by-trait membership, response laws and recorded answers."""
 
-    design: pd.DataFrame | str | ItemDesignMapping | Mapping
+    design: pd.DataFrame | str | Mapping
     responses: ResponseTable
     model: ItemMeasurement | str = field(default_factory=DichotomousIRT, kw_only=True)
     categories: tuple = field(default=(0, 1), kw_only=True)
-    items: (
-        Mapping[str | int, Mapping[str, ItemMeasurement | str | Sequence[int] | None]]
-        | Sequence[ItemOverride]
-    ) = field(default=(), kw_only=True)
+    items: Mapping[str | int, Mapping[str, Any]] = field(default_factory=dict, kw_only=True)
     administration: pd.DataFrame | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
 class ModelDeclaration:
-    """Temporary constructor syntax; encoding owns the finite model mapping."""
+    """Literal constructor syntax resolved by normalization against the model declarations."""
 
     name: str
     options: dict[str, LiteralOption]

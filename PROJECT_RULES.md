@@ -41,7 +41,7 @@ changing a boundary. Update this map in the same change when responsibilities mo
 - `pyfcirt/data/prepare.py` owns `PreparedInputs`, candidate publication and shared
   respondent replay for scoring and generation. It combines the frozen design,
   compiled parameters and encoded batches and binds fixed covariance interventions.
-- `pyfcirt/data/design.py` owns input declarations and parses design notation.
+- `pyfcirt/data/inputs.py` owns input declarations and parses design notation.
 - `pyfcirt/data/normalization.py` validates raw channels, storage formats, response
   values, comparison direction and administration, publishing normalized rows.
 - `pyfcirt/data/encoding.py` encodes and decodes response events, category support

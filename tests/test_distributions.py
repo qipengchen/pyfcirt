@@ -176,7 +176,7 @@ def test_native_four_pl_builds_ordered_asymptotes_and_fixed_scoring_target(fixed
     model = fc.Model(
         fc.PreparedInputs.from_inputs(
             fc.ItemInput(
-                fc.ItemDesignMapping(traits={"A": ["a"]}),
+                {"traits": {"A": ["a"]}},
                 answers,
                 model=fc.DichotomousIRT(kind="4PL"),
             )
@@ -773,7 +773,7 @@ def test_canonical_parameter_scatter_preserves_precision_and_fixed_entries(preci
                 ),
                 format="item_long",
             ),
-            items=(fc.ItemOverride("a", model=common), fc.ItemOverride("b", model=common)),
+            items={"a": {"model": common}, "b": {"model": common}},
         )
         model = fc.Model(fc.PreparedInputs.from_inputs(source))
         graph = model.build()

@@ -62,8 +62,8 @@ for PyPI, conda, and container commands.
   then call `prepare()` once. Fit and analyze on that object.
 - Use `model`, `response_format` and `scale` for forced-choice inputs and
   `model` and `categories` for individual items.
-- Use `BlockSpec` and `ItemOverride` to set options for individual blocks and
-  items. `response_format` describes the questionnaire task, and
+- Set individual options with `blocks` and `items` dictionaries keyed by ID.
+  `response_format` describes the questionnaire task, and
   `ResponseTable.format` describes table storage.
 - Prepared event metadata and response support records use `response_format`.
   Data/coefficient summaries use `model_response_format` instead of `model_task`.

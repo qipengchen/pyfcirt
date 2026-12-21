@@ -35,7 +35,7 @@ def test_first_preparation_publishes_parameters_from_the_original_builder(monkey
 
 def test_canonical_one_pl_has_one_loading_and_many_item_uses_without_inactive_q_entries():
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["a", "b"], "B": ["c"]}),
+        {"traits": {"A": ["a", "b"], "B": ["c"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {"person_id": [101, 101, 101], "item_id": ["a", "b", "c"], "response": [1, 0, 1]}
@@ -126,19 +126,16 @@ def test_canonical_loading_catalogue_partitions_heterogeneous_native_priors_once
     source, items = mixed_inputs()
     source = replace(
         source,
-        blocks=(
-            fc.BlockSpec(
-                "pair", model=fc.MGPPM(priors={"loading_magnitude": pm.HalfNormal.dist(sigma=1)})
-            ),
-            fc.BlockSpec(
-                "7",
-                model=fc.TwoPLRank(
+        blocks={
+            "pair": {"model": fc.MGPPM(priors={"loading_magnitude": pm.HalfNormal.dist(sigma=1)})},
+            "7": {
+                "model": fc.TwoPLRank(
                     priors={"loading_magnitude": pm.LogNormal.dist(mu=0.1, sigma=0.2)}
                 ),
-                response_format="pick",
-            ),
-            *source.blocks[1:],
-        ),
+                "response_format": "pick",
+            },
+            "quad": source.blocks["quad"],
+        },
     )
     prepared = fc.PreparedInputs.from_inputs((source, items))
     loading = [layout for layout in prepared.parameters if layout.kind == "loading"]
@@ -587,15 +584,15 @@ def test_generation_schedule_detaches_borrowed_state(regression, same_people):
 
 def test_mixed_native_and_comparison_schedules_preserve_full_event_support():
     source = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": list("acegik"), "B": list("bdfhjl")},
-            blocks={
+        {
+            "traits": {"A": list("acegik"), "B": list("bdfhjl")},
+            "blocks": {
                 "rank": list("abc"),
                 "pick": list("def"),
                 "mole": list("ghij"),
                 "pair": list("kl"),
             },
-        ),
+        },
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -606,16 +603,15 @@ def test_mixed_native_and_comparison_schedules_preserve_full_event_support():
             ),
             format="block_long",
         ),
-        blocks=(
-            fc.BlockSpec("pick", response_format="pick"),
-            fc.BlockSpec("mole", response_format="mole"),
-            fc.BlockSpec(
-                "pair",
-                model=fc.TIRT(loading_anchors={"k": 1, "l": 1}),
-                response_format=None,
-                scale=fc.CategoryScale((0, 1)),
-            ),
-        ),
+        blocks={
+            "pick": {"response_format": "pick"},
+            "mole": {"response_format": "mole"},
+            "pair": {
+                "model": fc.TIRT(loading_anchors={"k": 1, "l": 1}),
+                "response_format": None,
+                "scale": fc.CategoryScale((0, 1)),
+            },
+        },
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
     state = prepare_generation(model.prepared, fc.generation_schedule(model, ["new", "new2"]))
@@ -893,13 +889,13 @@ def test_fixed_templates_keep_final_coordinates_and_readonly_index_views():
 def test_mixed_binary_graph_uses_canonical_bounds_without_reading_local_constraints(monkeypatch):
     items = ["a", "b", "c", "d"]
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": items}),
+        {"traits": {"A": items}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": [1] * 4, "item_id": items, "response": [0, 1, 1, 0]}),
             format="item_long",
         ),
         model=fc.DichotomousIRT(kind="2PL"),
-        items=[fc.ItemOverride(item, model=fc.DichotomousIRT(kind="4PL")) for item in ("b", "d")],
+        items={item: {"model": fc.DichotomousIRT(kind="4PL")} for item in ("b", "d")},
     )
     model = fc.Model(source)
 
@@ -1029,7 +1025,7 @@ def test_model_support_is_checked_even_without_graph_construction(source):
         (
             replace(
                 mixed_inputs()[1],
-                items=(),
+                items={},
                 design={"traits": {"A": ["pair"]}},
                 model=fc.DichotomousIRT(kind="4PL"),
                 responses=replace(
@@ -1042,7 +1038,7 @@ def test_model_support_is_checked_even_without_graph_construction(source):
         (
             replace(
                 mixed_inputs()[1],
-                items=(),
+                items={},
                 design={"traits": {"A": ["pair"]}},
                 model=fc.DichotomousIRT(kind="4PL"),
                 responses=replace(
@@ -1135,11 +1131,9 @@ def test_mixed_rank_and_graded_shared_statements_require_compatible_priors():
             ),
             format="block_long",
         ),
-        blocks=(
-            fc.BlockSpec(
-                "graded", response_format=None, scale=fc.CategoryScale(("low", "equal", "high"))
-            ),
-        ),
+        blocks={
+            "graded": {"response_format": None, "scale": fc.CategoryScale(("low", "equal", "high"))}
+        },
     )
     prepared = fc.PreparedInputs.from_inputs(source)
     (intercept,) = prepared.blocks_by_kind["statement_intercept"]
@@ -1312,7 +1306,7 @@ def test_fixed_one_pl_owner_does_not_block_other_item_loading_regressions():
         design,
         responses,
         model="DichotomousIRT",
-        items=(fc.ItemOverride("a", model=fc.DichotomousIRT(kind="1PL")),),
+        items={"a": {"model": fc.DichotomousIRT(kind="1PL")}},
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(inputs))
     model.add_regressions(
@@ -1699,7 +1693,7 @@ def test_disjoint_graded_statements_keep_their_own_intercept_prior():
             format="block_long",
         ),
         model=fc.MGPPM(priors={"ranking_intercept": pm.Normal.dist(mu=0, sigma=1)}),
-        blocks=(fc.BlockSpec("graded", response_format=None, scale=fc.CategoryScale((0, 1, 2))),),
+        blocks={"graded": {"response_format": None, "scale": fc.CategoryScale((0, 1, 2))}},
     )
     prepared = fc.PreparedInputs.from_inputs(source)
     intercept = prepared.blocks_by_kind["statement_intercept"][0]
@@ -1734,7 +1728,7 @@ def test_tirt_rank_supports_heterogeneous_fc_with_component_identification():
             format="block_long",
         ),
         model=fc.TIRTRank(loading_anchors={"a": 1}),
-        blocks=(fc.BlockSpec("other", model=fc.MGPPM()),),
+        blocks={"other": {"model": fc.MGPPM()}},
     )
     prepared = fc.PreparedInputs.from_inputs(source)
     assert [type(spec).__name__ for spec in prepared.measurement_specs] == [

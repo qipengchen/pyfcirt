@@ -12,18 +12,17 @@ import numpy as np
 import pandas as pd
 
 from pyfcirt.common.validation import identifier, identifiers, require_frame
-from pyfcirt.data.design import (
-    BlockSpec,
+from pyfcirt.data.inputs import (
     CategoryScale,
     ComparisonColumn,
-    FCDesignMapping,
     FCInput,
-    ItemDesignMapping,
     ItemInput,
-    ItemOverride,
+    ModelDeclaration,
     ResponseTable,
     UnitIntervalScale,
     fc_membership_table,
+    parse_design,
+    parse_item_design,
 )
 
 OBSERVED_STATUSES = frozenset({"answered", "missing", "refused", "not_administered"})
@@ -123,18 +122,16 @@ def _categories(values, context):
 
 
 def _mapping_design(value, *, fc):
-    expected = FCDesignMapping if fc else ItemDesignMapping
-    if not isinstance(value, (Mapping, expected)):
+    if not isinstance(value, Mapping):
         raise TypeError("design must be a canonical DataFrame, design string or design mapping")
-    if isinstance(value, Mapping):
-        allowed = {"traits", "blocks", "keying"} if fc else {"traits"}
-        if set(value) - allowed or not (allowed - {"keying"}) <= value.keys():
-            raise ValueError(f"design mapping fields must be {sorted(allowed)}")
-        value = expected(**value)
-    if not isinstance(value.traits, Mapping) or not value.traits:
+    allowed = {"traits", "blocks", "keying"} if fc else {"traits"}
+    if set(value) - allowed or not (allowed - {"keying"}) <= value.keys():
+        raise ValueError(f"design mapping fields must be {sorted(allowed)}")
+    traits = value["traits"]
+    if not isinstance(traits, Mapping) or not traits:
         raise TypeError("design.traits must be a nonempty mapping")
     assignments = {}
-    for raw_trait, raw_members in value.traits.items():
+    for raw_trait, raw_members in traits.items():
         trait = identifier(raw_trait, "trait")
         members = _sequence(raw_members, f"Trait {trait!r} members")
         if not members:
@@ -149,17 +146,20 @@ def _mapping_design(value, *, fc):
             [(item, trait) for item, values in assignments.items() for trait in values],
             ["item_id", "trait"],
         )
-    if not isinstance(value.blocks, Mapping) or not value.blocks:
+    declared_blocks = value["blocks"]
+    if not isinstance(declared_blocks, Mapping) or not declared_blocks:
         raise TypeError("design.blocks must be a nonempty mapping")
-    if value.keying is not None and not isinstance(value.keying, Mapping):
+    keying = value.get("keying")
+    if keying is None:
+        keying = {}
+    elif not isinstance(keying, Mapping):
         raise TypeError("design.keying must be a mapping")
-    keying = {} if value.keying is None else value.keying
     for statement in keying:
         identifier(statement, "keying statement_id")
     if set(keying) - set(assignments):
         raise ValueError("keying refers to unknown statements")
     blocks = {}
-    for raw_block, raw_members in value.blocks.items():
+    for raw_block, raw_members in declared_blocks.items():
         block = identifier(raw_block, "block_id")
         members = _sequence(raw_members, f"Block {block!r} members")
         if len(members) < 2:
@@ -181,8 +181,6 @@ def _design_table(source, *, fc):
         )
         table = _frame(value, required, "design")
     elif isinstance(value, str):
-        from pyfcirt.data.design import parse_design, parse_item_design
-
         if fc:
             table, declarations = parse_design(value)
             defaults, options = declarations["defaults"], declarations["blocks"]
@@ -260,7 +258,6 @@ def _scale_record(value, *, unit, required=False):
 
 def model_declaration(value, *, channel):
     """Accept only current declarations; scientific resolution belongs to layout."""
-    from pyfcirt.data.design import ModelDeclaration
     from pyfcirt.models.specification import MEASUREMENT_MODELS
 
     names = tuple(name for name, model in MEASUREMENT_MODELS.items() if model.channel == channel)
@@ -277,8 +274,6 @@ def model_declaration(value, *, channel):
 
 def _measurement_options(values, *, channel, context):
     """Normalize every declaration through the same constructors and response_format vocabulary."""
-    from pyfcirt.data.design import ModelDeclaration
-
     result = dict(values)
     if isinstance(result.get("model"), ModelDeclaration):
         context = f"{context}, line {result['model'].line}"
@@ -298,32 +293,6 @@ def _measurement_options(values, *, channel, context):
     return result
 
 
-def _unit_override(value, *, fc, context):
-    """Resolve the explicit fields of a block or item override."""
-    declaration, fields = (
-        (BlockSpec, ("model", "response_format", "scale"))
-        if fc
-        else (ItemOverride, ("model", "categories"))
-    )
-    if isinstance(value, declaration):
-        return {
-            field: option
-            for field in fields
-            if (option := getattr(value, field))
-            is not (Ellipsis if field == "response_format" else None)
-        }
-    if isinstance(value, Mapping):
-        if unknown := value.keys() - set(fields):
-            raise ValueError(f"{context}: unknown override fields {sorted(unknown, key=repr)!r}")
-        return dict(value)
-    if not fc:
-        raise TypeError(f"{context}: expected a model/categories mapping")
-    values = _sequence(value, f"{context} override")
-    if len(values) not in (1, 2):
-        raise ValueError(f"{context}: expected [model] or [model, response_format]")
-    return dict(zip(fields, values, strict=False))
-
-
 def _design_row_options(columns, positions, *, channel, context):
     """Require declarations repeated across the same unit to agree."""
     from pyfcirt.models.priors import PriorPreparation
@@ -332,8 +301,6 @@ def _design_row_options(columns, positions, *, channel, context):
     for field, values in columns.items():
         declared = []
         for value in values[positions]:
-            if value is Ellipsis:
-                continue
             if _missing(value) and not (field == "response_format" and value is None):
                 continue
             setting = _measurement_options({field: value}, channel=channel, context=context)
@@ -356,24 +323,20 @@ def _unit_overrides(declarations, groups, *, channel):
     """Validate override identities and normalize only explicitly supplied fields."""
     column = UNIT_COLUMNS[channel]
     fc = channel == "fc"
+    if not isinstance(declarations, Mapping):
+        raise TypeError(f"Unit overrides must be a mapping keyed by {column}")
+    fields = {"model", "response_format", "scale"} if fc else {"model", "categories"}
     overrides = {}
-    if isinstance(declarations, Mapping):
-        entries = declarations.items()
-    else:
-        declarations = _sequence(declarations, "Unit overrides")
-        if any(not isinstance(value, BlockSpec if fc else ItemOverride) for value in declarations):
-            raise TypeError("Unit overrides must be BlockSpec or ItemOverride declarations")
-        entries = ((getattr(value, column), value) for value in declarations)
-    for label, override in entries:
+    for label, override in declarations.items():
         unit = identifier(label, column)
         if unit not in groups:
             raise ValueError(f"Unknown {column} {unit!r} in overrides")
-        if unit in overrides:
-            raise ValueError(f"Duplicate override for {column} {unit!r}")
         context = f"{'Block' if fc else 'Item'} {unit!r}"
-        overrides[unit] = _measurement_options(
-            _unit_override(override, fc=fc, context=context), channel=channel, context=context
-        )
+        if not isinstance(override, Mapping):
+            raise TypeError(f"{context}: override must be a mapping")
+        if unknown := override.keys() - fields:
+            raise ValueError(f"{context}: unknown override fields {sorted(unknown, key=repr)!r}")
+        overrides[unit] = _measurement_options(override, channel=channel, context=context)
     return overrides
 
 

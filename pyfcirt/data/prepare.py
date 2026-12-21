@@ -29,7 +29,6 @@ from pyfcirt.data.coordinates import (
     PreparedRegression,
     prepare_layout,
 )
-from pyfcirt.data.design import FCInput, ItemInput, ResponseTable
 from pyfcirt.data.drafts import DesignDraft
 from pyfcirt.data.encoding import (
     encode_batches,
@@ -37,6 +36,7 @@ from pyfcirt.data.encoding import (
     response_category_count,
     warn_unobserved_statements,
 )
+from pyfcirt.data.inputs import FCInput, ItemInput, ResponseTable
 from pyfcirt.data.metadata import (
     calibration_identity,
     measurement_catalog,

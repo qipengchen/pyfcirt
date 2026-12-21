@@ -22,10 +22,13 @@ m$fit(..., var_names = NULL)
 ```
 
 - `model()` creates an empty analysis. `load_example()` returns a list with
-  `design` and `responses` data frames and the table `format`. It also supplies
-  the FC `response_format` and `scale` or the item `categories`. Mixed examples
-  put these fields under `fc` and `items`. `include_truth = TRUE` requests
-  generating parameters when available.
+  `design` and `responses` data frames, the table `format` and optional
+  `administration`. FC channels also supply `response_format`, `scale`,
+  `blocks` and optional `statement_features`. Item channels supply
+  `categories` and `items`. Mixed examples put these fields under `fc` and
+  `items`. Pass the returned `blocks` or `items` dictionary through unchanged
+  to keep the original ID types, scales and per-unit settings.
+  `include_truth = TRUE` requests generating parameters when available.
 - Pass a design data frame or string, a response data frame and a model name to
   `add_fc()` or `add_items()`. For example, `format = "comparison_long"` uses
   the columns `person_id`, `block_id`, `statement_1`, `statement_2` and
@@ -46,6 +49,19 @@ m$fit(..., var_names = NULL)
   Use `retain_calibration = TRUE` during fitting if you plan to use posterior
   calibration for scoring. The configuration and fitting methods return the
   same model invisibly.
+
+For a mixed example, pass each channel's settings to the matching method.
+Here I4 keeps its two categories while I1 through I3 each have five.
+
+```r
+example <- load_example("mixed_measurement", model = list(fc = "MGPPM", items = "GPCM"),
+                        n_persons = 3L)
+m <- model()
+do.call(m$add_fc, c(example$fc, list(model = "MGPPM")))
+do.call(m$add_items, c(example$items, list(model = "GPCM")))
+m$prepare()
+m$data_coverage()
+```
 
 ## Differential item functioning
 

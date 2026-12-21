@@ -9,10 +9,10 @@ import pyfcirt as fc
 
 def shared_input(spec=None):
     return fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a", "c"], "B": ["b", "d"]},
-            blocks={"left": ["a", "b"], "right": ["b", "c"], "last": ["c", "d"]},
-        ),
+        {
+            "traits": {"A": ["a", "c"], "B": ["b", "d"]},
+            "blocks": {"left": ["a", "b"], "right": ["b", "c"], "last": ["c", "d"]},
+        },
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -54,7 +54,7 @@ def test_ranking_reference_components_do_not_include_graded_bridges():
     source = replace(
         source,
         responses=fc.ResponseTable(answers, format="block_long"),
-        blocks=(fc.BlockSpec("right", response_format=None, scale=fc.CategoryScale((0, 1, 2))),),
+        blocks={"right": {"response_format": None, "scale": fc.CategoryScale((0, 1, 2))}},
     )
     prepared = fc.PreparedInputs.from_inputs(source)
     # The graded bridge joins parameter ownership but not ranking-offset invariance.
@@ -94,10 +94,10 @@ def test_distinct_block_identification_can_share_one_parameter_owner(kind):
         else (fc.MGPPM(reference_statements=("a",)), fc.MGPPM(reference_statements=("c",)))
     )
     source = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a", "c"], "B": ["b", "d"]},
-            blocks={"left": ["a", "b"], "right": ["c", "d"]},
-        ),
+        {
+            "traits": {"A": ["a", "c"], "B": ["b", "d"]},
+            "blocks": {"left": ["a", "b"], "right": ["c", "d"]},
+        },
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -108,7 +108,7 @@ def test_distinct_block_identification_can_share_one_parameter_owner(kind):
             ),
             format="block_long",
         ),
-        blocks=(fc.BlockSpec("left", model=first), fc.BlockSpec("right", model=second)),
+        blocks={"left": {"model": first}, "right": {"model": second}},
     )
     prepared = fc.PreparedInputs.from_inputs(source)
     assert len(prepared.blocks_by_kind["loading"]) == 1

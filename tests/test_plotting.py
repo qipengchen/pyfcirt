@@ -342,7 +342,7 @@ def test_ridge_bounds_lazy_reads_before_materializing_samples():
 def test_response_plot_preserves_distinct_typed_categories(statistic):
     sns = pytest.importorskip("seaborn")
     source = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["left", "right"]}, blocks={"block": ["left", "right"]}),
+        {"traits": {"A": ["left", "right"]}, "blocks": {"block": ["left", "right"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {

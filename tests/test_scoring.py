@@ -93,7 +93,7 @@ def test_conditional_joint_density_and_gradient_match_scalar_target():
     from numpy.testing import assert_allclose
 
     data = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["a"], "B": ["b"]}, blocks={"pair": ["a", "b"]}),
+        {"traits": {"A": ["a"], "B": ["b"]}, "blocks": {"pair": ["a", "b"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": ["new"], "block_id": ["pair"], "response": [[1, 2]]}),
             format="block_long",
@@ -137,10 +137,10 @@ def test_partial_scoring_density_and_gradient_match_enumerated_complete_orders(
     size = len(order)
     statements = [f"s{i}" for i in range(size)]
     data = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={f"T{i}": [statement] for i, statement in enumerate(statements)},
-            blocks={"block": statements},
-        ),
+        {
+            "traits": {f"T{i}": [statement] for i, statement in enumerate(statements)},
+            "blocks": {"block": statements},
+        },
         fc.ResponseTable(
             pd.DataFrame({"person_id": ["new"], "block_id": ["block"], "response": [order]}),
             format="block_long",
@@ -245,7 +245,7 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
         columns=["person_id", "item_id", "response"],
     )
     data = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"T": ["a", "b", "c"]}),
+        {"traits": {"T": ["a", "b", "c"]}},
         fc.ResponseTable(answers, format="item_long"),
         model=fc.DichotomousIRT(),
     )

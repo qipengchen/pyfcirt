@@ -304,7 +304,7 @@ def test_four_pl_priors_require_unit_support_and_nonempty_conditional_domain(low
     import pandas as pd
 
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["a"]}),
+        {"traits": {"A": ["a"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": [1, 2], "item_id": ["a", "a"], "response": [0, 1]}),
             format="item_long",

@@ -17,7 +17,7 @@ Declare a continuous preference score on the open interval (0, 1).
 
 UnitIntervalScale
 : Continuous pair scale for `FCInput(..., response_format=None, scale=scale)`
-  or `BlockSpec(..., scale=scale)`.
+  or for one block using `blocks={"B1": {"response_format": None, "scale": scale}}`.
 
 ## Notes
 

@@ -74,8 +74,8 @@ def test_dataframe_design_errors_have_no_automatic_repair(change):
         {"model": "unknown"},
         {"model": fc.GPCM()},
         {"blocks": ("pair",)},
-        {"blocks": (fc.BlockSpec("other"),)},
-        {"blocks": (fc.BlockSpec("pair"), fc.BlockSpec("pair"))},
+        {"blocks": {"other": {}}},
+        {"blocks": []},
         {"response_format": "graded"},
         {"scale": 3},
         {"scale": fc.CategoryScale((0, 1), higher_prefers="neither")},
@@ -181,7 +181,7 @@ def test_shared_design_values_must_be_consistent_across_blocks():
     items = mixed_inputs()[1]
     duplicate = pd.DataFrame({"item_id": [7, 7], "trait": ["A", "A"]})
     with pytest.raises(ValueError, match="Duplicate item/trait"):
-        fc.PreparedInputs.from_inputs(replace(items, design=duplicate, items=()))
+        fc.PreparedInputs.from_inputs(replace(items, design=duplicate, items={}))
 
 
 def test_item_fixed_loadings_reject_nonreal_values_and_one_pl_conflicts():
@@ -191,7 +191,7 @@ def test_item_fixed_loadings_reject_nonreal_values_and_one_pl_conflicts():
         source = replace(
             items,
             design=design,
-            items=(),
+            items={},
             model=fc.DichotomousIRT(kind="1PL"),
             responses=replace(items.responses, frame=items.responses.frame.iloc[:2]),
         )
@@ -220,7 +220,7 @@ def test_item_sides_can_be_declared_for_only_some_items():
         replace(
             source,
             design="[traits]\nA~ 7 ordinal\nside +~ 7",
-            items=(),
+            items={},
             responses=replace(
                 source.responses,
                 frame=pd.DataFrame({"person_id": ["p"], "item_id": ["7"], "response": [1]}),
@@ -308,7 +308,7 @@ def test_duplicate_answers_and_unknown_units_are_not_repaired():
 
 
 def graded_input(response, *, beta=False):
-    design = fc.FCDesignMapping(traits={"A": ["a"], "B": ["b"]}, blocks={"graded": ["a", "b"]})
+    design = {"traits": {"A": ["a"], "B": ["b"]}, "blocks": {"graded": ["a", "b"]}}
     scale = (
         fc.UnitIntervalScale(higher_prefers="second")
         if beta
@@ -406,7 +406,7 @@ def test_constraint_metadata_associates_ordered_rows_and_bounds_and_roundtrips(t
         scale=fc.CategoryScale((0, 1, 2, 3)),
     )
     item_source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["x", "y"]}),
+        {"traits": {"A": ["x", "y"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": ["p", "p"], "item_id": ["x", "y"], "response": [0, 1]}),
             format="item_long",
@@ -568,10 +568,10 @@ def test_fc_range_and_block_model_declarations_match_mapping_overrides():
     B2 ~ S02 S04
     * ~ [TwoPLRank]
     """
-    mapping = fc.FCDesignMapping(
-        traits={"first": ["S01", "S02"], "second": ["S03", "S04"]},
-        blocks={"B1": ["S01", "S03"], "B2": ["S02", "S04"]},
-    )
+    mapping = {
+        "traits": {"first": ["S01", "S02"], "second": ["S03", "S04"]},
+        "blocks": {"B1": ["S01", "S03"], "B2": ["S02", "S04"]},
+    }
     responses = fc.ResponseTable(
         pd.DataFrame(
             {"person_id": ["p", "p"], "block_id": ["B1", "B2"], "response": [[1, 2], [2, 1]]}
@@ -665,19 +665,16 @@ def test_csv_json_preference_orders_match_in_memory_orders(tmp_path):
     source.responses.frame["person_id"] = source.responses.frame.person_id.astype(str)
     source.responses.frame.loc[3, "person_id"] = "second"
     source.responses.frame["block_id"] = source.responses.frame.block_id.map(str)
-    design = fc.FCDesignMapping(
-        traits=source.design.traits,
-        blocks={"pair": ["a", "b"], "triple": ["c", "d", "e"], "quad": ["f", "g", "h", "i"]},
-        keying=source.design.keying,
-    )
+    design = {
+        "traits": source.design["traits"],
+        "blocks": {"pair": ["a", "b"], "triple": ["c", "d", "e"], "quad": ["f", "g", "h", "i"]},
+        "keying": source.design["keying"],
+    }
     source.responses.frame["block_id"] = source.responses.frame.block_id.replace({"7": "triple"})
     source = replace(
         source,
         design=design,
-        blocks=(
-            fc.BlockSpec("triple", response_format="pick"),
-            fc.BlockSpec("quad", response_format="mole"),
-        ),
+        blocks={"triple": {"response_format": "pick"}, "quad": {"response_format": "mole"}},
     )
     encoded = source.responses.frame.copy()
     encoded["response"] = encoded.response.map(json.dumps)
@@ -762,9 +759,10 @@ def test_item_dataframe_fixed_active_loadings_are_frozen():
 
 
 def test_two_trait_tirt_pair_error_names_documented_anchor_inputs():
-    design = fc.FCDesignMapping(
-        traits={"agency": ["left"], "communion": ["right"]}, blocks={"pair": ["left", "right"]}
-    )
+    design = {
+        "traits": {"agency": ["left"], "communion": ["right"]},
+        "blocks": {"pair": ["left", "right"]},
+    }
     responses = fc.ResponseTable(
         pd.DataFrame({"person_id": ["person"], "block_id": ["pair"], "response": [[1, 2]]}),
         format="block_long",
@@ -781,9 +779,7 @@ def test_two_trait_tirt_pair_error_names_documented_anchor_inputs():
     [
         {},
         {"pair": {}},
-        {"pair": ["MGPPM"]},
-        (fc.BlockSpec("pair"),),
-        (fc.BlockSpec("pair", response_format=...),),
+        {"pair": {"model": "MGPPM"}},
     ],
 )
 def test_omitted_block_fields_inherit_wildcard_response_format(override):
@@ -796,7 +792,6 @@ def test_omitted_block_fields_inherit_wildcard_response_format(override):
     unit = state.data["constant_data"].attrs["units"][0]
     assert unit["response_format"] == "pick"
     assert state.constant_data.unit_model.item() == "MGPPM"
-    assert fc.BlockSpec("pair").response_format is Ellipsis
 
 
 @pytest.mark.parametrize(
@@ -808,8 +803,8 @@ def test_omitted_block_fields_inherit_wildcard_response_format(override):
                 "scale": fc.CategoryScale(("low", "equal", "high"), higher_prefers="second"),
             }
         },
-        {"pair": ["MGPPM", None]},
-        (fc.BlockSpec("pair", response_format=None),),
+        {"pair": {"model": "MGPPM", "response_format": None}},
+        {"pair": {"response_format": None}},
     ],
 )
 def test_explicit_none_clears_inherited_response_format_fieldwise(override):
@@ -829,7 +824,7 @@ def test_explicit_none_clears_inherited_response_format_fieldwise(override):
 
 @pytest.mark.parametrize(
     "override",
-    [{"pair": ["MGPPM"]}, {"pair": {"model": fc.MGPPM()}}, (fc.BlockSpec("pair", model="MGPPM"),)],
+    [{"pair": {"model": "MGPPM"}}, {"pair": {"model": fc.MGPPM()}}],
 )
 def test_external_model_inline_response_format_and_wildcard_defaults_resolve_fieldwise(override):
     source = pair_input(model=fc.TwoPLRank(), response_format="mole")
@@ -920,14 +915,37 @@ def test_duplicate_declaration_tokens_are_not_silently_overwritten(extra):
     "override",
     [
         {"pair": {"unknown": 1}},
-        {"absent": ["MGPPM"]},
+        {"absent": {"model": "MGPPM"}},
+        {"pair": {"response_format": ...}},
         {"pair": []},
+        {"pair": ["MGPPM"]},
+        {"pair": ["MGPPM", "rank"]},
+        {"pair": ("MGPPM",)},
+        {"pair": ("MGPPM", "rank")},
         {"pair": ["MGPPM", "rank", None]},
     ],
 )
 def test_external_mapping_override_errors_name_the_block(override):
     with pytest.raises((TypeError, ValueError), match="pair|absent"):
         fc.PreparedInputs.from_inputs(pair_input(blocks=override))
+
+
+@pytest.mark.parametrize(
+    "overrides", [(), [], {"ordinal": ["GPCM"]}, {"ordinal": {"scale": (0, 1)}}]
+)
+def test_item_overrides_require_keyed_model_and_category_fields(overrides):
+    source = mixed_inputs()[1]
+    with pytest.raises((TypeError, ValueError), match="mapping|unknown override fields"):
+        fc.PreparedInputs.from_inputs(replace(source, items=overrides))
+
+
+def test_input_override_defaults_are_independent():
+    first, second = pair_input(), pair_input()
+    assert first.blocks == second.blocks == {} and first.blocks is not second.blocks
+    responses = fc.ResponseTable(pd.DataFrame({"a": [1]}, index=["p"]), format="item_wide")
+    items = fc.ItemInput({"traits": {"A": ["a"]}}, responses)
+    other = fc.ItemInput(items.design, items.responses)
+    assert items.items == other.items == {} and items.items is not other.items
 
 
 @pytest.mark.parametrize("response", [0, 1])
@@ -998,9 +1016,7 @@ def test_item_overrides_also_reject_text_category_declarations():
         fc.PreparedInputs.from_inputs(
             replace(
                 source,
-                items=(
-                    fc.ItemOverride("ordinal", model=fc.GPCM(), categories=("low", "mid", "high")),
-                ),
+                items={"ordinal": {"model": fc.GPCM(), "categories": ("low", "mid", "high")}},
             )
         )
 
@@ -1053,7 +1069,7 @@ def test_item_categories_allow_consecutive_integer_support_from_any_origin(
 @pytest.mark.parametrize("response", [0, None])
 def test_item_observation_source_columns_exist_even_without_answered_events(response):
     source = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["i"]}),
+        {"traits": {"A": ["i"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": [1], "item_id": ["i"], "response": [response]}),
             format="item_long",
@@ -1147,9 +1163,7 @@ def test_saved_partial_comparison_support_keeps_signature_pair_order(tmp_path):
 
     pytest.importorskip("h5netcdf")
     source = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a", "c"], "B": ["b", "d"]}, blocks={"partial": ["a", "b", "c", "d"]}
-        ),
+        {"traits": {"A": ["a", "c"], "B": ["b", "d"]}, "blocks": {"partial": ["a", "b", "c", "d"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {
@@ -1245,8 +1259,6 @@ def test_equivalent_native_inline_priors_are_compared_by_law_not_rv_identity():
 
 
 def test_old_task_keywords_are_rejected_without_a_compatibility_path():
-    with pytest.raises(TypeError, match="task"):
-        fc.BlockSpec("B1", task="pick")
     with pytest.raises(TypeError, match="default_task"):
         fc.FCInput("", None, default_task="pick")
     source = pair_input()

@@ -229,16 +229,15 @@ def test_pooled_likelihood_keeps_joint_comparison_and_beta_units_without_augment
     source = fc.FCInput(
         design,
         fc.ResponseTable(answers, format="comparison_long"),
-        blocks=(
-            fc.BlockSpec("joint", model=fc.TIRTRank(), response_format="rank"),
-            fc.BlockSpec("comparison", model=fc.TIRT(), response_format=None),
-            fc.BlockSpec(
-                "continuous",
-                model=getattr(fc, family)(**options),
-                response_format=None,
-                scale=fc.UnitIntervalScale(),
-            ),
-        ),
+        blocks={
+            "joint": {"model": fc.TIRTRank(), "response_format": "rank"},
+            "comparison": {"model": fc.TIRT(), "response_format": None},
+            "continuous": {
+                "model": getattr(fc, family)(**options),
+                "response_format": None,
+                "scale": fc.UnitIntervalScale(),
+            },
+        },
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(source))
     # Native prior values serve only as explicitly supplied final-array test inputs.
@@ -301,7 +300,7 @@ def test_native_partial_likelihood_retains_true_obs_labels_and_reuses_cached_bat
 
     forced_choice = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 1.1}))
     items = fc.ItemInput(
-        fc.ItemDesignMapping(traits={"A": ["item"]}),
+        {"traits": {"A": ["item"]}},
         fc.ResponseTable(
             pd.DataFrame({"person_id": ["p"], "item_id": ["item"], "response": [1]}),
             format="item_long",
@@ -387,9 +386,9 @@ def test_long_posterior_mean_keeps_structural_anchors_exact_for_new_person_scori
         }
     )
     inputs = fc.FCInput(
-        fc.FCDesignMapping(traits={"A": ["a", "b"]}, blocks={"pair": ["a", "b"]}),
+        {"traits": {"A": ["a", "b"]}, "blocks": {"pair": ["a", "b"]}},
         fc.ResponseTable(answers, format="comparison_long"),
-        blocks=(fc.BlockSpec("pair", model=fc.TIRT(loading_anchors={"a": 1.1, "b": 0.7})),),
+        blocks={"pair": {"model": fc.TIRT(loading_anchors={"a": 1.1, "b": 0.7})}},
     )
     model = fc.Model(fc.PreparedInputs.from_inputs(inputs))
     point = xr.Dataset(
@@ -601,9 +600,7 @@ def test_detached_prediction_preserves_recorded_obs_after_netcdf_roundtrip(
 def test_partial_ranking_with_different_pairs_has_distinct_predictive_support(tmp_path):
     pytest.importorskip("h5netcdf")
     source = fc.FCInput(
-        fc.FCDesignMapping(
-            traits={"A": ["a", "b"], "B": ["c"]}, blocks={"triplet": ["a", "b", "c"]}
-        ),
+        {"traits": {"A": ["a", "b"], "B": ["c"]}, "blocks": {"triplet": ["a", "b", "c"]}},
         fc.ResponseTable(
             pd.DataFrame(
                 {

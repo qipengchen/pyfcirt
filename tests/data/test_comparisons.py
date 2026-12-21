@@ -16,7 +16,7 @@ def test_wide_and_long_tables_encode_identical_events(channel, person_column):
 
     source = input_case() if channel == "fc" else mixed_inputs()[1]
     if channel == "items":
-        source = replace(source, items=(), design={"traits": {"A": [7]}})
+        source = replace(source, items={}, design={"traits": {"A": [7]}})
         long = pd.DataFrame({"person_id": [1, 2], "item_id": [7, 7], "response": [0, 1]})
         wide = pd.DataFrame({7: [0, 1]}, index=pd.Index([1, 2], dtype=object))
         long_format, wide_format = "item_long", "item_wide"
@@ -252,7 +252,7 @@ def test_nonleading_choices_keep_the_correct_known_pair_directions(response_form
 
 
 def input_case(response_format="rank", format="block_long"):
-    design = fc.FCDesignMapping(traits={"A": ["a", "c"], "B": ["b"]}, blocks={"b": ["a", "b", "c"]})
+    design = {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"b": ["a", "b", "c"]}}
     if format == "block_long":
         response = {"rank": [1, 2, 3], "pick": [1, None, None], "mole": [1, None, 3]}[
             response_format
@@ -541,7 +541,7 @@ def test_wide_integer_category_cells_survive_other_columns_with_missing_values(p
     )
     options = dict(
         design={"traits": {"A": ["large", "other"]}},
-        items=(fc.ItemOverride("large", categories=(large, large + 1)),),
+        items={"large": {"categories": (large, large + 1)}},
     )
     expected = fc.PreparedInputs.from_inputs(
         fc.ItemInput(responses=fc.ResponseTable(long, format="item_long"), **options)

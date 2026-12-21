@@ -139,7 +139,7 @@ def test_conditional_target_rejects_an_unanswered_non_gtum_unit():
             format="block_long",
         ),
         model=fc.GTUM(),
-        blocks=(fc.BlockSpec("unanswered", model=fc.TIRT()),),
+        blocks={"unanswered": {"model": fc.TIRT()}},
     )
     prepared = fc.PreparedInputs.from_inputs(inputs)
     assert tuple(type(spec) for spec in prepared.measurement_specs) == (fc.GTUM, fc.TIRT)

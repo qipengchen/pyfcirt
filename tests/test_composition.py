@@ -254,11 +254,11 @@ def test_heterogeneous_gaussian_rank_shares_theta_and_has_distinct_evaluation_ev
     rank_statements = ["rank_a", "rank_b", "rank_c"]
     forced_choice = replace(
         forced_choice,
-        design=fc.FCDesignMapping(
-            traits={**design.traits, "A": [*design.traits["A"], *rank_statements]},
-            blocks={**design.blocks, "gaussian_rank": rank_statements},
-            keying={**design.keying, "rank_b": -1},
-        ),
+        design={
+            "traits": {**design["traits"], "A": [*design["traits"]["A"], *rank_statements]},
+            "blocks": {**design["blocks"], "gaussian_rank": rank_statements},
+            "keying": {**design["keying"], "rank_b": -1},
+        },
         responses=fc.ResponseTable(
             pd.concat(
                 [
@@ -275,10 +275,10 @@ def test_heterogeneous_gaussian_rank_shares_theta_and_has_distinct_evaluation_ev
             ),
             format="block_long",
         ),
-        blocks=(
-            *forced_choice.blocks,
-            fc.BlockSpec("gaussian_rank", model=fc.TIRTRank(loading_anchors={"rank_a": 1.0})),
-        ),
+        blocks={
+            **forced_choice.blocks,
+            "gaussian_rank": {"model": fc.TIRTRank(loading_anchors={"rank_a": 1.0})},
+        },
     )
     model = fc.Model(fc.PreparedInputs.from_inputs((forced_choice, items)))
     calibration = model.build()

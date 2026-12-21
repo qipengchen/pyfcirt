@@ -17,6 +17,11 @@ For R, see the [R API reference](reference/r_api.md).
 | [`model.data_coverage()`](reference/generated/pyfcirt.data_coverage.md) | Check respondents, administrations, and missing responses, with link before category counts when shown. |
 | [`model.response_data()`](reference/generated/pyfcirt.response_data.md) | Inspect observed response records. |
 
+Use dictionaries keyed by block or item ID for per-unit options. See
+[`FCInput.blocks`](reference/generated/pyfcirt.FCInput.md) and
+[`ItemInput.items`](reference/generated/pyfcirt.ItemInput.md). A missing
+`response_format` inherits the block setting. An explicit `None` clears it.
+
 See [observed response distributions](reference/summaries.md#observed-response-distributions)
 for counts, proportions, and plots.
 

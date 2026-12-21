@@ -18,15 +18,18 @@ then call [`model.prepare()`](generated/pyfcirt.Model.md#prepare-data).
 
 ## Design and response options
 
+You can supply a design as a table, a design string or a dictionary. In an
+FC design dictionary, `blocks` lists the statements in presentation order.
+The separate `blocks=` argument to `add_fc()` or `FCInput()` sets options by
+block ID, for example `blocks={"B2": {"model": "TwoPLRank"}}`. For items,
+use `items={"I3": {"model": "GPCM", "categories": (0, 1, 2)}}`.
+Bracketed declarations such as `[TwoPLRank, pick]` belong inside design strings.
+
 ```{eval-rst}
 .. autosummary::
    :toctree: generated
    :nosignatures:
 
-   ~pyfcirt.FCDesignMapping
-   ~pyfcirt.ItemDesignMapping
-   ~pyfcirt.BlockSpec
-   ~pyfcirt.ItemOverride
    ~pyfcirt.CategoryScale
    ~pyfcirt.UnitIntervalScale
    ~pyfcirt.ComparisonColumn
