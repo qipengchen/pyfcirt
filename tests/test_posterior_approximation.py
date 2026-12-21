@@ -13,7 +13,7 @@ from scipy.special import expit
 from scipy.stats import multivariate_normal, norm
 
 import pyfcirt as fc
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 from tests.data.test_schema import pair_input
 
 
@@ -770,3 +770,111 @@ def test_calibration_reuse_checks_frozen_item_predictors():
     with pytest.raises(ValueError, match="different prepared response batch"):
         changed.attach_samples(training.idata)
     assert "posterior" not in changed.idata
+
+
+def test_restored_evidence_and_explicit_selection_across_three_batches(tmp_path, monkeypatch):
+    from pyfcirt.analysis.description import model_summary
+
+    source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
+    initial = fc.Model(source)
+    native = initial.build()
+    (intercept,) = [
+        rv.name for rv in native.free_RVs if rv in set(ancestors([native["statement_intercept"]]))
+    ]
+    groups = {"shared_intercept": (intercept,)}
+    transforms = {intercept: pm.distributions.transforms.Interval(lower=-100, upper=100)}
+    _attach_draws(initial, [intercept, "covariance"], seed=71)
+    prior = initial.posterior_approximation(var_names=groups, transforms=transforms, method="mvn")
+    second = initial.score_model(_responses("second"), calibration="posterior", approximation=prior)
+    _attach_draws(second, [intercept, "statement_intercept"], seed=72)
+    incoming = second.posterior_approximation(method="mvn")
+    assert incoming.groups == groups
+    third = second.score_model(_responses("third"), calibration="posterior", approximation=incoming)
+    assert "Calibration: posterior approximation" in model_summary(third.prepared)
+    assert third.summary() == model_summary(third.prepared)
+    original_history = third.idata.calibration_evidence.copy(deep=True)
+    third.idata.calibration_evidence.people.values[:] = "0" * 64
+    _attach_draws(third, [intercept, "statement_intercept"], seed=73)
+    xr.testing.assert_identical(third.idata.calibration_evidence, original_history)
+    posterior = third.idata.posterior.to_dataset()
+    third.idata.calibration_evidence.batches.values[:] = "0" * 64
+    monkeypatch.setattr(pm, "sample", lambda **kw: xr.DataTree.from_dict({"posterior": posterior}))
+    third.fit(overwrite=True)
+    xr.testing.assert_identical(third.idata.calibration_evidence, original_history)
+    path = tmp_path / "round-three.nc"
+    third.idata.to_netcdf(path, engine="h5netcdf")
+    with xr.open_datatree(path, engine="h5netcdf") as saved:
+        saved.load()
+    restored = fc.Model(third.prepared)
+    restored.attach_samples(saved)
+    original_tree = restored.idata
+    for damage in (
+        "missing",
+        "empty",
+        "partial",
+        "duplicate",
+        "duplicate_batch",
+        "malformed",
+        "replaced",
+        "replaced_batch",
+        "overlap",
+        "same_batch",
+        "other_prior",
+        "missing_id",
+        "mode",
+    ):
+        invalid = saved.copy(deep=True)
+        group = invalid.calibration_evidence
+        if damage == "missing":
+            invalid = invalid.drop_nodes("calibration_evidence")
+        elif damage in {"empty", "partial"}:
+            invalid["calibration_evidence"] = group.to_dataset().isel(
+                evidence_batch=[], evidence_person=[] if damage == "empty" else slice(None)
+            )
+        elif damage == "duplicate":
+            group.people.values[1] = group.people.values[0]
+        elif damage == "duplicate_batch":
+            group.batches.values[1] = group.batches.values[0]
+        elif damage == "malformed":
+            group.people.values[0] = "A" * 64
+        elif damage == "replaced":
+            group.people.values[0] = "a" * 64
+        elif damage == "replaced_batch":
+            group.batches.values[0] = "b" * 64
+        elif damage == "overlap":
+            group.people.values[0] = next(iter(third.prepared.observed_person_keys))
+        elif damage == "same_batch":
+            group.batches.values[0] = third.prepared.scoring_batch_identity
+        elif damage == "other_prior":
+            group.attrs["incoming_approximation_id"] = "c" * 32
+        elif damage == "missing_id":
+            del group.attrs["incoming_approximation_id"]
+        else:
+            invalid.attrs["calibration_uncertainty"] = "fixed_final_point"
+        fresh = fc.Model(third.prepared)
+        before = fresh.idata
+        for assume in (False, True):
+            with pytest.raises(ValueError, match="calibration|incoming"):
+                fresh.attach_samples(invalid, assume_same_batch=assume)
+            assert fresh.idata is before
+        for operation in (restored.coef, restored.trait_summary):
+            with pytest.raises(ValueError, match="calibration|incoming"):
+                operation(idata=invalid)
+        assert restored.idata is original_tree
+    saved.calibration_evidence.people.values[:] = "f" * 64
+    xr.testing.assert_identical(restored.idata.calibration_evidence, original_history)
+    with pytest.raises(ValueError, match="explicit var_names"):
+        restored.posterior_approximation()
+    with pytest.raises(ValueError, match="transforms"):
+        restored.posterior_approximation(var_names=groups)
+    rebuilt = restored.posterior_approximation(
+        var_names=groups, transforms=transforms, method="mvn"
+    )
+    assert rebuilt.groups == groups
+    assert rebuilt.evidence_people == incoming.evidence_people | third.prepared.observed_person_keys
+    assert rebuilt.evidence_batches == incoming.evidence_batches | {
+        third.prepared.scoring_batch_identity
+    }
+    reset = restored.posterior_approximation(var_names=groups, transforms={}, method="mvn")
+    assert reset.transforms[intercept] is None
+    assert rebuilt.transforms[intercept] is transforms[intercept]

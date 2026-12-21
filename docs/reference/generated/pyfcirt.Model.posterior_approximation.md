@@ -13,7 +13,9 @@ posterior scoring and recursive calibration.
 : Shared native PyMC RV names. A mapping gives explicit groups by parameter
   kind. On the first round, `None` selects all supported free shared RVs
   and pools them into one group by default. On later rounds, `None` reuses
-  the incoming approximation's selection. An explicit selection updates only the supplied RVs.
+  the live incoming approximation's selection. After restoring a scoring
+  round without that prior, supply `var_names` explicitly. Pass a mapping
+  to preserve named groups. An explicit selection updates only the supplied RVs.
 
 `joint` : bool or None
 : Default: `None` selects one group named `joint` on the first round with
@@ -35,8 +37,9 @@ posterior scoring and recursive calibration.
 
 `transforms` : mapping or None
 : Native transform overrides keyed by RV name. `None` uses native
-  defaults or inherits the previous round's overrides. `{}` restores
-  native defaults on a later round.
+  defaults or inherits overrides with the live automatic selection. After
+  restoration, supply previous custom overrides again or pass `{}` to
+  deliberately reset them to native defaults.
 
 ## Returns
 

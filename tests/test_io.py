@@ -8,7 +8,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 from tests.helpers import labelled_point
 
 
@@ -97,7 +97,7 @@ def test_ids_can_differ_between_entity_domains():
 @pytest.mark.parametrize("fc_integer", [False, True])
 @pytest.mark.parametrize("item_first", [False, True])
 def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
-    tmp_path, fc_integer, item_first
+    tmp_path, fc_integer, item_first, graph_builds
 ):
 
     pytest.importorskip("h5netcdf")
@@ -211,7 +211,7 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
     xr.testing.assert_equal(
         restored.idata["posterior"].to_dataset(), loaded["posterior"].to_dataset()
     )
-    assert model._built is None and restored._built is None
+    assert not graph_builds.called
 
 
 def test_native_roundtrip_requires_explicit_rebuild_and_attachment(tmp_path):
@@ -596,3 +596,99 @@ def test_integer_item_categories_roundtrip_attach_summary_and_scoring(tmp_path, 
     scored = fc.score_model(model, source.responses, parameters=point)
     assert list(scored.prepared.design.units[0].scale.categories) == [1, 2, 3]
     assert np.isfinite(fc.information(model, store=False).test_information).all()
+
+
+@pytest.mark.parametrize("backing", ["numpy", "loaded", "lazy"])
+def test_attachment_detaches_writable_samples(tmp_path, backing):
+    reference = fc.Model(inputs())
+    first, second = fc.Model(reference.prepared), fc.Model(reference.prepared)
+    source = samples(reference).copy(deep=True)
+    if backing != "numpy":
+        path = tmp_path / "detached.nc"
+        source.to_netcdf(path, engine="h5netcdf")
+        source = xr.open_datatree(path, engine="h5netcdf")
+        if backing == "loaded":
+            source.load()
+    try:
+        first.attach_samples(source)
+        second.attach_samples(source)
+        identity = "loading_trait_index"
+        assert np.shares_memory(
+            second.idata.posterior[identity].values,
+            reference.prepared.output_coords[identity].values,
+        )
+        assert not second.idata.posterior[identity].values.flags.writeable
+        run = second.idata.attrs["posterior_run_id"]
+        source.load()
+        before = second.idata.copy(deep=True)
+        source.posterior.theta.values[...] = 4.2
+        source.sample_stats.diverging.values[...] = True
+        assert first.idata.posterior.theta.values[0, 0, 0, 0] == 0.1
+        assert not first.idata.sample_stats.diverging.values.any()
+        first.idata.load()
+        first.idata.posterior.theta.values[...] = -5.2
+        first.idata.sample_stats.diverging.values[...] = True
+        xr.testing.assert_identical(second.idata, before)
+        assert second.idata.attrs["posterior_run_id"] == run
+    finally:
+        source.close()
+
+
+@pytest.mark.parametrize("name", ["theta", "covariance", "population_mean"])
+def test_attachment_rejects_multiaxis_parameters_as_coordinates(name):
+    model = fc.Model(inputs())
+    tree = samples(model)
+    before = model.idata
+    dataset = tree.posterior.to_dataset().copy(deep=True)
+    dataset[name].values.flat[0] = np.nan
+    tree["posterior"] = dataset.set_coords(name)
+    with pytest.raises(ValueError, match="data variables"):
+        model.attach_samples(tree)
+    assert model.idata is before
+
+
+@pytest.mark.parametrize(
+    "root,posterior,expected",
+    [
+        (None, None, "mcmc"),
+        ("mcmc", None, "mcmc"),
+        (None, "advi", "advi"),
+        ("fullrank_advi", "fullrank_advi", "fullrank_advi"),
+        ("map_laplace", None, "map_laplace"),
+        ("mcmc", "advi", None),
+    ],
+)
+def test_attachment_preserves_inference_provenance(root, posterior, expected):
+    model = fc.Model(inputs())
+    supplied = samples(model)
+    if root is not None:
+        supplied.attrs["inference_method"] = root
+    if posterior is not None:
+        supplied.posterior.attrs["inference_method"] = posterior
+        supplied.posterior.attrs["approximate"] = 0
+    before = model.idata
+    if expected is None:
+        with pytest.raises(ValueError, match="Conflicting.*inference_method"):
+            model.attach_samples(supplied)
+        assert model.idata is before
+        return
+    model.attach_samples(supplied)
+    assert model.idata.attrs["inference_method"] == expected
+    assert model.parameter_point().attrs["inference_method"] == expected
+    result = model.reliability()
+    assert result.attrs["inference_method"] == expected
+    assert bool(result.attrs["approximate"]) == (expected != "mcmc")
+
+
+def test_calibration_evidence_cannot_change_ordinary_model_mode():
+    model = fc.Model(inputs())
+    incoming = samples(model)
+    incoming["calibration_evidence"] = xr.Dataset(
+        {"people": ("evidence_person", ["a" * 64]), "batches": ("evidence_batch", ["b" * 64])},
+        attrs={"incoming_approximation_id": "c" * 32},
+    )
+    for assume in (False, True):
+        with pytest.raises(ValueError, match="posterior calibration"):
+            model.attach_samples(incoming, assume_same_batch=assume)
+        assert "posterior" not in model.idata
+        assert not model_runtime(model).posterior_calibrated

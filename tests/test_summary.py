@@ -6,7 +6,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 from tests.helpers import labelled_point, mixed_model, supplied_posterior
 
 
@@ -2189,3 +2189,24 @@ def test_point_scoring_summary_reports_fixed_but_applied_respondent_dif():
     assert "Reference levels: {'site': 'A'}" in text
     assert "Fixed coefficients applied to current respondent predictors" in text
     assert "regression_coefficient: supplied parameter values" in text
+
+
+@pytest.mark.parametrize(
+    "root,posterior",
+    [(None, "advi"), ("fullrank_advi", None), ("map_laplace", "map_laplace"), ("mcmc", "advi")],
+)
+def test_external_summary_provenance_agrees_across_consumers(supplied_model, root, posterior):
+    source = supplied_model.idata.copy(deep=True)
+    source.attrs.pop("inference_method")
+    if root:
+        source.attrs["inference_method"] = root
+    if posterior:
+        source.posterior.attrs["inference_method"] = posterior
+    conflict = root and posterior and root != posterior
+    for summary in (supplied_model.coef, supplied_model.trait_summary):
+        with pytest.raises(
+            ValueError if conflict else NotImplementedError,
+            match="inference_method" if conflict else "MCMC",
+        ):
+            summary(idata=source, kind="stats")
+    assert supplied_model.idata.attrs["inference_method"] == "mcmc"

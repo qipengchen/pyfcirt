@@ -49,7 +49,8 @@ m$fit(..., var_names = NULL)
   include `draws = 1000L`, `tune = 1000L`, `chains = NULL`,
   `target_accept = 0.8`, `nuts_sampler = "blackjax"` and `random_seed = NULL`.
   Use `retain_calibration = TRUE` during fitting if you plan to use posterior
-  calibration for scoring. The configuration and fitting methods return the
+  calibration for scoring. Use logical values for lifecycle flags and supply
+  the NUTS target only once. The configuration and fitting methods return the
   same model invisibly.
 
 For a mixed example, pass each channel's settings to the matching method.
@@ -256,7 +257,8 @@ m$attach_samples(samples, assume_same_batch = FALSE)
   from a fitted model, or `source = "fixed"` with explicit `parameters`.
 - `save_results()` writes NetCDF and invisibly returns the path. To restore,
   prepare a matching model and pass the file path to its `attach_samples()`
-  method. The method also accepts a native result tree.
+  method. The method also accepts a native result tree. Archive and posterior
+  inference methods must agree, as must any recorded calibration history.
 
 ### Mixed FC and ordinal scoring
 

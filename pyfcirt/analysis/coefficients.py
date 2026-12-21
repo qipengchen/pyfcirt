@@ -9,11 +9,18 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from pyfcirt.analysis.inputs import resolve_runtime, summary_source
+from pyfcirt.analysis.inputs import summary_source
 from pyfcirt.analysis.labels import entity_labels, measurement_entry_labels, model_response_format
-from pyfcirt.analysis.samples import SampleSource, compact_indexer, entries_by_kind, fixed_entries
+from pyfcirt.analysis.samples import (
+    SampleSource,
+    compact_indexer,
+    entries_by_kind,
+    fixed_entries,
+    require_mcmc,
+)
 from pyfcirt.analysis.summary import SummarySpec, format_table
 from pyfcirt.data.design import select_units
+from pyfcirt.runtime import model_runtime
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -104,8 +111,7 @@ def _canonical_statistics(source: SampleSource, spec: SummarySpec, entries):
     samples = {}
     for name, free in entries_by_kind(entries[entries.fixed_value.isna()]).items():
         layout = source.prepared.parameters.layouts[name]
-        if source.inference_method != "mcmc":
-            raise NotImplementedError("Coefficient summaries require MCMC posterior samples")
+        require_mcmc(source.inference_method)
         if name not in posterior:
             raise ValueError(f"Missing required final posterior variable: {name}")
         value = posterior[name].transpose("chain", "draw", *layout.dims)
@@ -227,7 +233,7 @@ def coef(
         TypeError: data or the supplied posterior has an invalid type.
         ValueError: The requested component, selections or samples are invalid.
     """
-    runtime = resolve_runtime(data)
+    runtime = model_runtime(data)
     if component not in {"measurement", "regression"}:
         raise ValueError("component must be measurement or regression")
     if component == "regression" and (blocks is not None or items is not None):

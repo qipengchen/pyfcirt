@@ -12,7 +12,8 @@ import xarray as xr
 from jax.scipy.special import polygamma
 from rich.progress import track
 
-from pyfcirt.analysis.inputs import read_parameter_point, resolve_runtime, sample_source
+from pyfcirt.analysis.inputs import read_parameter_point, sample_source
+from pyfcirt.runtime import model_runtime
 
 FISHER_BATCH_SIZE = 64
 
@@ -179,7 +180,7 @@ def information(
 
     if not isinstance(include_intermediates, bool) or not isinstance(store, bool):
         raise TypeError("include_intermediates and store must be boolean")
-    runtime = resolve_runtime(model)
+    runtime = model_runtime(model)
     point = parameter_point_for_information(model, runtime, parameters, draw, theta)
     built = runtime.bindings
     prepared = built.prepared
@@ -255,9 +256,7 @@ def information(
         else "posterior_mean"
         if draw is None
         else "joint_draw",
-        inference_method=point.attrs.get(
-            "inference_method", model.idata.attrs.get("inference_method", "external")
-        ),
+        inference_method=point.attrs.get("inference_method", "external"),
         numerical_checks=json.dumps(numerical_checks),
         scope="sum of fitted measurement factors; TIRT uses working pairwise independence",
     )

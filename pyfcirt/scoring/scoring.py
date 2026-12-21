@@ -9,15 +9,13 @@ import pandas as pd
 import xarray as xr
 
 from pyfcirt.analysis.inputs import read_parameter_point, sample_source
-from pyfcirt.data.prepare import Calibration, prepare_scoring
+from pyfcirt.data.prepare import Calibration, IncomingEvidence, prepare_scoring
 from pyfcirt.models.assembly import ModelGraph
+from pyfcirt.runtime import POSTERIOR_CALIBRATION, model_runtime
 from pyfcirt.scoring.approximation import PosteriorApproximation
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
-
-POSTERIOR_CALIBRATION = "parameter_kind_posterior_approximation"
-CALIBRATION_COORDINATES = "calibration_coordinate_identity"
 
 
 def posterior_approximation(
@@ -31,20 +29,25 @@ def posterior_approximation(
     transforms=None,
 ):
     """Fit a calibration prior, pooling the automatic selection by default."""
-    from pyfcirt.model import model_runtime
 
     if joint is not None and not isinstance(joint, bool):
         raise TypeError("joint must be a bool or None")
     if joint and var_names is not None:
         raise ValueError("joint=True requires automatic selection; omit var_names")
-    state = model_runtime(model).calibration_state()
+    runtime = model_runtime(model)
+    state = runtime.calibration_state()
+    if runtime.posterior_calibrated and state.incoming is None:
+        if var_names is None:
+            raise ValueError("Supply explicit var_names when continuing a restored scoring round")
+        if model.prepared.calibration.requires_transforms and transforms is None:
+            raise ValueError("Supply transforms again or pass {} to reset to native defaults")
     previous = state.incoming
     if joint is None:
         joint = var_names is None and previous is None
     if var_names is None and previous is not None:
         var_names = previous.groups
         if transforms is None:
-            transforms = previous.transforms
+            transforms = {name: previous.transforms[name] for name in previous.transform_overrides}
     bindings = state.bindings
     native, dependencies = bindings.calibration_source()
     source = sample_source(model, state.fixed)
@@ -111,7 +114,7 @@ def score_model(
     posterior means, in that order. Posterior mode supplies calibration priors
     estimated from the reference posterior by default.
     """
-    from pyfcirt.model import Model, model_runtime
+    from pyfcirt.model import Model
 
     if not isinstance(reference, Model):
         raise TypeError("The scoring reference must be a Model")
@@ -150,7 +153,14 @@ def score_model(
                 raise ValueError("Approximation requires matching native calibration coordinates")
             excluded_people = model_runtime(reference).scoring_exclusions(approximation)
         fixed = approximation.fixed_parameters
-        conditioning = Calibration(fixed, POSTERIOR_CALIBRATION)
+        conditioning = Calibration(
+            fixed,
+            POSTERIOR_CALIBRATION,
+            incoming=IncomingEvidence(
+                approximation.fit_id, excluded_people, approximation.evidence_batches
+            ),
+            requires_transforms=bool(approximation.transform_overrides),
+        )
     else:
         raise ValueError("calibration must be 'point' or 'posterior'")
     state = prepare_scoring(

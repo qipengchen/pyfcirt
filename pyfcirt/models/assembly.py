@@ -60,7 +60,8 @@ class ModelGraph:
         population = prepared.parameters.population
         if population.regression_by_group and population.regression_name is None:
             raise ValueError("regression_by_group requires a theta Regression")
-        with pm.Model(coords=prepared.coords) as model:
+        # Construction inside another model's sampling callback must start a fresh graph.
+        with pm.Model(coords=prepared.coords, model=None) as model:
             factory = ParameterFactory(prepared)
             factory.build(
                 kind
@@ -226,6 +227,13 @@ class ModelGraph:
         """Keep frozen label types at native PyMC conversion boundaries."""
         options = {} if options is None else dict(options)
         options["coords"] = {**(options.get("coords") or {}), **self.prepared.coords}
+        if options.get("dims") is not None:
+            # PyMC already supplies canonical axes. Only permit additional mappings.
+            options["dims"] = {
+                name: dims
+                for name, dims in options["dims"].items()
+                if name not in self.model.named_vars_to_dims
+            }
         return options
 
     def prior_draws(self, *, draws, random_seed):
@@ -247,7 +255,7 @@ class ModelGraph:
             compat="no_conflicts",
         )
 
-    def conditioned_names(self, outputs, values):
+    def conditioned_names(self, outputs, available):
         """Select sampled final nodes on the path to these outputs."""
         if self._stochastic_finals is None:
             free = set(self.model.free_RVs)
@@ -258,7 +266,7 @@ class ModelGraph:
             }
         needed = set(ancestors(outputs, blockers=self.parameters.values()))
         names = [name for name, node in self._stochastic_finals.items() if node in needed]
-        if missing := set(names) - values.data_vars.keys():
+        if missing := set(names).difference(available):
             raise ValueError(f"Missing required final posterior nodes: {sorted(missing)}")
         return names
 
@@ -267,7 +275,7 @@ class ModelGraph:
         if not isinstance(point, xr.Dataset) or {"chain", "draw"}.intersection(point.dims):
             raise ValueError("point must be a final-parameter Dataset without sample dimensions")
         outputs = tuple(outputs)
-        names = self.conditioned_names(outputs, point)
+        names = self.conditioned_names(outputs, point.data_vars)
         inputs, values = [], []
         for name in names:
             node = self.parameters[name]

@@ -23,9 +23,11 @@ changing a boundary. Update this map in the same change when responsibilities mo
 
 - `pyfcirt/__init__.py` exposes the public interface; it is not a second execution
   path. Subpackage initialization files provide package documentation/exports.
-- `pyfcirt/model.py` owns Model configuration, lazy graph lifetime, sample
-  attachment, verified recursive evidence, native fit orchestration and atomic
-  configuration/result replacement. Package consumers use `model_runtime(model)`
+- `pyfcirt/model.py` owns pending Model declarations, the public configuration
+  interface and native fit orchestration.
+- `pyfcirt/runtime.py` owns each model's prepared state, respondent snapshot,
+  lazy graph lifetime, calibration mode and verified incoming history, sample
+  attachment and atomic configuration/result replacement. Consumers use `model_runtime(model)`
   for lazy graph access, prior and fit guards, checked samples, calibration
   references and evidence, and atomic result publication. Posterior analysis
   can access the graph of a restored scoring round independently of prior
@@ -77,7 +79,7 @@ Construction consumes the parameter plan and bound batches. Analysis and
 publication use prepared identities and labelled projections. Prior and
 regression edits reuse the original observations. Respondent replay applies
 frozen encodings and recompiles only when person-dependent block sizes change.
-`model.py` publishes a validated candidate and replaces the model's graph and
+`runtime.py` installs a validated candidate and replaces the model's graph and
 results atomically.
 
 ### Model declarations, native construction and response laws
@@ -128,15 +130,16 @@ results atomically.
 
 ### Results and analysis
 
-- `pyfcirt/analysis/samples.py` owns model-independent posterior validation,
+- `pyfcirt/analysis/samples.py` owns inference-method resolution, posterior validation,
   labelled sample selection, provenance matching, final parameter sources and
   structural fixed entries. `SampleSource` carries the prepared layouts, draws,
   fixed reference and inference method for one operation.
 - `pyfcirt/analysis/publication.py` validates attached samples and result groups,
-  pools likelihood batches and constructs complete replacement trees.
+  pools likelihood batches, invalidates obsolete groups and constructs complete
+  replacement trees with authoritative calibration metadata.
   ModelRuntime publishes the validated tree.
-- `pyfcirt/analysis/inputs.py` is the sole runtime import boundary from analysis
-  to the model. It resolves prepared data, calibration references and current or
+- `pyfcirt/analysis/inputs.py` resolves analysis inputs using `runtime.py`.
+  It supplies prepared data, calibration references and current or
   external samples, and extracts labelled final parameter points.
 - `pyfcirt/analysis/labels.py` projects prepared measurement, response and entity
   identities into display labels and measurement overview tables.

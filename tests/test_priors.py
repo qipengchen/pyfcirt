@@ -427,14 +427,14 @@ def test_four_pl_prior_replacement_checks_the_complete_candidate_pair(updates, v
         assert model.prepared is previous
 
 
-def test_four_pl_unsupported_joint_prior_does_not_publish_a_candidate():
+def test_four_pl_unsupported_joint_prior_does_not_publish_a_candidate(graph_builds):
     source = fc.load_example("single_binary", model=fc.DichotomousIRT(kind="4PL")).data
     prepared = fc.PreparedData.from_inputs(source)
     count = len(prepared.parameters.layouts["upper_asymptote"].free_flat)
     model = fc.Model(prepared)
     with pytest.raises(ValueError, match=r"support inside \[0, 1\]"):
         model.set_priors({"items.upper_asymptote": pm.Dirichlet.dist(a=np.ones(count))})
-    assert model.prepared is prepared and model._built is None
+    assert model.prepared is prepared and not graph_builds.called
 
 
 @pytest.mark.parametrize(

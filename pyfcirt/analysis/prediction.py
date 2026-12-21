@@ -13,7 +13,6 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from pyfcirt.analysis.inputs import resolve_runtime
 from pyfcirt.analysis.publication import pool_log_likelihood, prepare_output
 from pyfcirt.analysis.samples import (
     matches_cached_samples,
@@ -23,6 +22,7 @@ from pyfcirt.analysis.samples import (
 )
 from pyfcirt.common.validation import has_labelled_axes, validate_seed
 from pyfcirt.data.design import select_units
+from pyfcirt.runtime import model_runtime
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -69,7 +69,7 @@ def native_forward(
     if names:
         bindings = bindings.evaluation(var_names=names)
         conditioned = bindings.conditioned_names(
-            [bindings.model[name] for name in names], posterior
+            [bindings.model[name] for name in names], posterior.data_vars
         )
     final = posterior[conditioned].assign_coords(
         {axis: posterior[axis] for axis in ("chain", "draw") if axis in posterior.coords}
@@ -171,7 +171,7 @@ def posterior_predictive(
         raise TypeError("include_probabilities and store must be boolean")
     seed = validate_seed(random_seed)
     posterior = posterior_samples(model.idata, mcmc=True)
-    runtime = resolve_runtime(model)
+    runtime = model_runtime(model)
     batches = model.prepared.batches
     optional = {}
     if include_probabilities:
@@ -208,7 +208,7 @@ def prior_predictive(
     if not isinstance(save_responses, bool) or not isinstance(store, bool):
         raise TypeError("save_responses and store must be boolean")
     seed = validate_seed(random_seed)
-    runtime = resolve_runtime(model)
+    runtime = model_runtime(model)
     conditioning = runtime.prior_conditioning()
     bindings = runtime.bindings.evaluation()
     response_names = [batch.response_name for batch in model.prepared.batches]
@@ -261,7 +261,7 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
     missing = [
         batch for batch in batches if positions is None or (positions[batch.obs_slice] < 0).any()
     ]
-    runtime = resolve_runtime(model)
+    runtime = model_runtime(model)
     values = (
         response_log_densities(runtime.bindings, posterior, missing, progressbar=progressbar)
         if missing

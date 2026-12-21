@@ -40,14 +40,33 @@ class SampleSource:
         return selected.reshape(states, *entries.shape)
 
 
+def inference_method(idata: xr.DataTree) -> str:
+    """Honor both provenance locations and retain the untagged archive default."""
+    root = idata.attrs
+    posterior = idata["posterior"].attrs if "posterior" in idata else {}
+    methods = [
+        attrs["inference_method"] for attrs in (root, posterior) if "inference_method" in attrs
+    ]
+    if any(not isinstance(method, str) or not method for method in methods):
+        raise ValueError("inference_method must be a nonempty string")
+    if len(set(methods)) > 1:
+        raise ValueError("Conflicting root and posterior inference_method declarations")
+    return methods[0] if methods else "mcmc"
+
+
+def require_mcmc(method: str) -> None:
+    if method != "mcmc":
+        raise NotImplementedError("This operation requires MCMC posterior samples")
+
+
 def posterior_samples(idata, *, mcmc=False):
     """Read the posterior with its original, unique chain and draw labels."""
     if not isinstance(idata, xr.DataTree):
         raise TypeError("idata must be a DataTree")
     if "posterior" not in idata:
         raise ValueError("This operation requires standard posterior samples")
-    if mcmc and idata.attrs.get("inference_method") != "mcmc":
-        raise NotImplementedError("This predictive operation currently supports MCMC samples")
+    if mcmc:
+        require_mcmc(inference_method(idata))
     posterior = idata["posterior"].to_dataset()
     if not has_labelled_axes(posterior, SAMPLE_AXES):
         raise ValueError("posterior requires nonempty unique chain/draw sample labels")

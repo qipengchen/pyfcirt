@@ -7,7 +7,7 @@ import xarray as xr
 from pytensor.graph.traversal import ancestors
 
 import pyfcirt as fc
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 from tests.helpers import (
     labelled_point,
     mixed_inputs,
@@ -404,7 +404,7 @@ def test_scoring_parameter_selection_prioritizes_explicit_then_fixed_then_poster
     assert scored.prepared.fixed_parameters.identical(fixed)
 
 
-def test_published_fixed_group_cannot_replace_runtime_calibration(monkeypatch):
+def test_published_fixed_group_cannot_replace_runtime_calibration(monkeypatch, tmp_path):
     import pymc as pm
 
     from pyfcirt.data import validation
@@ -426,6 +426,22 @@ def test_published_fixed_group_cannot_replace_runtime_calibration(monkeypatch):
         fc.parameter_point(scored, include_person=False).item_intercept, saved.item_intercept
     )
     np.testing.assert_array_equal(pm.draw(scored.build()["item_intercept"]), saved.item_intercept)
+
+    xr.testing.assert_identical(scored.idata.fixed_parameters.to_dataset(), saved)
+    path = tmp_path / "reconciled.nc"
+    scored.idata.to_netcdf(path, engine="h5netcdf")
+    restored = fc.Model(scored.prepared)
+    with xr.open_datatree(path, engine="h5netcdf") as archived:
+        restored.attach_samples(archived.load())
+    xr.testing.assert_identical(restored.idata.fixed_parameters.to_dataset(), saved)
+    xr.testing.assert_identical(
+        restored.parameter_point(include_person=False), scored.parameter_point(include_person=False)
+    )
+    np.testing.assert_array_equal(pm.draw(restored.build()["item_intercept"]), saved.item_intercept)
+    scored.idata["fixed_parameters"] = saved.assign(item_intercept=saved.item_intercept + 0.6)
+    monkeypatch.setattr(pm, "sample", lambda **kw: xr.DataTree.from_dict({"posterior": posterior}))
+    scored.fit(overwrite=True)
+    xr.testing.assert_identical(scored.idata.fixed_parameters.to_dataset(), saved)
 
     def duplicate_validation(*args, **kwargs):
         pytest.fail("The prepared fixed snapshot has already been validated")
@@ -701,4 +717,29 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     np.testing.assert_allclose(
         prior_graph.compile_logp(mode="JAX")({"theta": np.zeros((1, 2))}),
         -np.log(2 * np.pi) - log_det / 2,
+    )
+
+
+def test_tree_only_fixed_reference_is_cleared_only_by_successful_full_prior_fit(monkeypatch):
+    model = mixed_model()
+    point = workflow_point(model)
+    posterior = point.expand_dims(chain=[0], draw=[0, 1])
+    sample = xr.DataTree.from_dict({"posterior": model.prepared.annotate_coordinates(posterior)})
+    model.attach_samples(sample)
+    model.idata["fixed_parameters"] = point.drop_dims("person").assign(
+        item_intercept=point.item_intercept + 0.8
+    )
+    before = model.idata
+    xr.testing.assert_allclose(
+        model.parameter_point().item_intercept.reset_coords(drop=True), point.item_intercept + 0.8
+    )
+    monkeypatch.setattr(pm, "sample", lambda **kwargs: xr.DataTree())
+    with pytest.raises(ValueError, match="posterior"):
+        model.fit(overwrite=True)
+    assert model.idata is before and "fixed_parameters" in before
+    monkeypatch.setattr(pm, "sample", lambda **kwargs: sample)
+    model.fit(overwrite=True)
+    assert "fixed_parameters" not in model.idata
+    xr.testing.assert_allclose(
+        model.parameter_point().item_intercept.reset_coords(drop=True), point.item_intercept
     )

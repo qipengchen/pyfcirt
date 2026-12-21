@@ -16,9 +16,9 @@ from pyfcirt.analysis.information import (
     parameter_point_for_information,
     response_fisher,
 )
-from pyfcirt.analysis.inputs import resolve_runtime
-from pyfcirt.analysis.samples import APPROXIMATE_METHODS, posterior_samples
+from pyfcirt.analysis.samples import APPROXIMATE_METHODS, inference_method, posterior_samples
 from pyfcirt.common.validation import has_labelled_axes, identifier, validate_seed
+from pyfcirt.runtime import model_runtime
 
 if TYPE_CHECKING:
     from jax import Array
@@ -105,6 +105,7 @@ def empirical_reliability(
 def reliability(model: Model, *, method="ratio", person_ids: Sequence | None = None) -> xr.Dataset:
     """Summarize genuine theta samples, including explicitly sourced approximate samples."""
     posterior = posterior_samples(model.idata)
+    provenance = inference_method(model.idata)
     if "theta" not in posterior or set(posterior.theta.dims) != {
         "chain",
         "draw",
@@ -132,9 +133,11 @@ def reliability(model: Model, *, method="ratio", person_ids: Sequence | None = N
     source = {
         field: posterior.attrs.get(field, model.idata.attrs.get(field))
         for field in _SOURCE_FIELDS
-        if field in posterior.attrs or field in model.idata.attrs
+        if field not in {"inference_method", "approximate"}
+        and (field in posterior.attrs or field in model.idata.attrs)
     }
-    source.setdefault("approximate", source.get("inference_method") in APPROXIMATE_METHODS)
+    source["inference_method"] = provenance
+    source["approximate"] = provenance in APPROXIMATE_METHODS
     mean.attrs, variance.attrs = source, source.copy()
     return empirical_reliability(mean, variance, method=method)
 
@@ -338,7 +341,7 @@ def information_reliability(
         ArithmeticError: If the computed information covariance has invalid variances.
     """
     rule = _SobolRule.validated(points, refine_points, scrambles, random_seed, chunk_size)
-    runtime = resolve_runtime(model)
+    runtime = model_runtime(model)
     point = parameter_point_for_information(model, runtime, None, draw, None, mcmc=True)
     prepared = model.prepared
     theta_hat, covariance = _eligible_population(prepared, point)

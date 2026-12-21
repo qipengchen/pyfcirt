@@ -282,6 +282,7 @@ class PosteriorApproximation:
     diagnostics: Mapping
     transforms: Mapping
     shapes: Mapping
+    transform_overrides: frozenset[str] = field(default=frozenset(), kw_only=True)
     evidence_people: frozenset = frozenset()
     evidence_batches: frozenset = frozenset()
     design_identity: str | None = None
@@ -428,6 +429,7 @@ class PosteriorApproximation:
             {"requested_method": method, "kinds": diagnostics},
             MappingProxyType(resolved),
             MappingProxyType(native_shapes),
+            transform_overrides=frozenset(overrides),
         )
 
     def apply(self, model):

@@ -9,11 +9,12 @@ import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.inputs import resolve_runtime, summary_source
-from pyfcirt.analysis.samples import SAMPLE_AXES, SampleSource, fixed_entries
+from pyfcirt.analysis.inputs import summary_source
+from pyfcirt.analysis.samples import SAMPLE_AXES, SampleSource, fixed_entries, require_mcmc
 from pyfcirt.analysis.summary import SummarySpec
 from pyfcirt.covariates.model import indexed_mean
 from pyfcirt.models.population import PopulationFactory
+from pyfcirt.runtime import model_runtime
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -136,8 +137,8 @@ def _evaluate_moments(source: SampleSource, nodes, indices, selectors):
         and not nodes[key][1].all()
         and (key != "covariance" or free_positions.keys() != {"trait_mean"})
     ]
-    if stochastic and source.inference_method != "mcmc":
-        raise NotImplementedError("Trait summaries require MCMC posterior samples")
+    if stochastic:
+        require_mcmc(source.inference_method)
     for key in stochastic:
         if key not in posterior:
             raise ValueError(f"Missing required final posterior node: {key}")
@@ -264,7 +265,7 @@ def trait_summary(
     """
     if type(by_group) is not bool:
         raise TypeError("by_group must be a bool")
-    source = summary_source(data, resolve_runtime(data), idata)
+    source = summary_source(data, model_runtime(data), idata)
     prepared = source.prepared
     if not len(prepared.coords["person"]):
         raise ValueError("Marginal moments require at least one current person")

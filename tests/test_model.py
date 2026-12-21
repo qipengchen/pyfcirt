@@ -12,17 +12,17 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 from tests.helpers import mixed_inputs, mixed_model, runtime_snapshot, workflow_point
 
 
 @pytest.mark.parametrize("channels", ["fc", "items", "mixed"])
-def test_model_accepts_raw_declarations_and_reuses_prepared_inputs(channels):
+def test_model_accepts_raw_declarations_and_reuses_prepared_inputs(channels, graph_builds):
     forced_choice, items = mixed_inputs()
     data = {"fc": forced_choice, "items": items, "mixed": (forced_choice, items)}[channels]
     prepared = fc.PreparedData.from_inputs(data)
     actual = fc.Model(data)
-    assert actual._built is None
+    assert not graph_builds.called
     assert fc.Model(prepared=prepared).prepared is prepared
     xr.testing.assert_equal(actual.prepared.design_dataset, prepared.design_dataset)
     xr.testing.assert_identical(actual.prepared.observed_data, prepared.observed_data)
@@ -74,7 +74,7 @@ def test_models_share_read_only_metadata_and_isolate_edits():
     assert not next(iter(prediction["observed_data"].data_vars.values())).values.flags.writeable
 
 
-def test_prepare_updates_the_same_model_only_after_success():
+def test_prepare_updates_the_same_model_only_after_success(graph_builds):
     inputs = mixed_inputs()
     model = fc.Model()
     empty = model.idata
@@ -84,7 +84,7 @@ def test_prepare_updates_the_same_model_only_after_success():
         model.prepare(inputs, theta_parameterization="invalid")
     assert model.idata is empty and not empty.children
     assert model.prepare(inputs, theta_parameterization="noncentered") is model
-    assert model._built is None
+    assert not graph_builds.called
     assert model.prepared.parameters.population.theta_parameterization == "noncentered"
     assert model.data_coverage().equals(fc.data_coverage(model.prepared))
     assert isinstance(model.build(), pm.Model)
@@ -94,7 +94,7 @@ def test_prepare_updates_the_same_model_only_after_success():
     assert model.prepared is prepared and model.idata is results and model.build() is graph
 
 
-def test_add_items_keeps_local_item_declared_options():
+def test_add_items_keeps_local_item_declared_options(graph_builds):
     _, item_input = mixed_inputs()
     model = (
         fc.Model()
@@ -110,10 +110,10 @@ def test_add_items_keeps_local_item_declared_options():
     )
     reference = fc.Model(item_input)
     xr.testing.assert_identical(model.prepared.observed_data, reference.prepared.observed_data)
-    assert model._built is None
+    assert not graph_builds.called
 
 
-def test_add_fc_uses_declared_table_layout_and_response_format():
+def test_add_fc_uses_declared_table_layout_and_response_format(graph_builds):
     import pandas as pd
 
     design = "[traits]\nA ~ a\nB ~ b\n[blocks]\npair ~ a b"
@@ -140,7 +140,7 @@ def test_add_fc_uses_declared_table_layout_and_response_format():
         comparison_columns=columns,
     )
     expected = fc.Model(fc.FCInput(design, table, model=tirt, response_format=None))
-    assert actual._built is None
+    assert not graph_builds.called
     assert actual.prepared.design.units[0].response_format is None
     xr.testing.assert_identical(actual.prepared.observed_data, expected.prepared.observed_data)
 
@@ -229,21 +229,21 @@ def test_prepared_constructor_dif_requires_explicit_people():
 
 
 def test_model_coef_binds_current_results(supplied_model, monkeypatch):
-    from pyfcirt import model as model_module
+    from pyfcirt import runtime as runtime_module
 
     result = supplied_model.coef(blocks=["pair"], kind="stats")
     assert len(result) > 0
     assert result.equals(fc.coef(supplied_model, blocks=["pair"], kind="stats"))
 
     external = supplied_model.idata.copy(deep=False)
-    validate = model_module.validate_attached_samples
+    validate = runtime_module.validate_attached_samples
     checked = []
 
     def check(prepared, idata, **options):
         checked.append(idata)
         return validate(prepared, idata, **options)
 
-    monkeypatch.setattr(model_module, "validate_attached_samples", check)
+    monkeypatch.setattr(runtime_module, "validate_attached_samples", check)
     for idata in (supplied_model.idata, external):
         assert result.equals(supplied_model.coef(blocks=["pair"], kind="stats", idata=idata))
     assert len(checked) == 1 and checked[0] is external
@@ -384,7 +384,7 @@ def test_attachment_accepts_native_precision_roundoff_without_repair(
 
 @pytest.mark.parametrize("common", [1.2, -0.7])
 def test_attached_one_pl_samples_preserve_shared_identity_without_changing_prior_support(
-    common, monkeypatch
+    common, monkeypatch, graph_builds
 ):
     import pandas as pd
 
@@ -429,7 +429,7 @@ def test_attached_one_pl_samples_preserve_shared_identity_without_changing_prior
     conflict["loading"][..., 1] += 0.2
     with pytest.raises(ValueError, match="coordinate"):
         model.attach_samples(xr.DataTree.from_dict({"posterior": conflict}))
-    assert "posterior" not in model.idata and model._built is None
+    assert "posterior" not in model.idata and not graph_builds.called
     supplied = xr.DataTree.from_dict({"posterior": posterior})
     supplied.attrs.update(inference_method="supplied", test_provenance="final arrays; no inference")
     with monkeypatch.context() as patch:
@@ -444,7 +444,7 @@ def test_attached_one_pl_samples_preserve_shared_identity_without_changing_prior
         model.attach_samples(supplied)
     assert checks == [{"positions": {}, "require": True}]
     xr.testing.assert_equal(model.idata["posterior"].to_dataset(), posterior)
-    assert model._built is None
+    assert not graph_builds.called
     before = model.idata.copy(deep=True)
     point = fc.parameter_point(model)
     assert point.loading.item() == common
@@ -738,7 +738,7 @@ def test_platform_restores_jax_settings_if_pytensor_precision_fails(monkeypatch,
     assert pytensor.config.floatX == precision
 
 
-def test_build_is_lazy_cached_native_and_shares_one_theta(monkeypatch):
+def test_build_is_lazy_cached_native_and_shares_one_theta(monkeypatch, graph_builds):
     from pyfcirt.models import assembly
 
     def unexpected_graph_replace(*args, **kwargs):
@@ -746,7 +746,7 @@ def test_build_is_lazy_cached_native_and_shares_one_theta(monkeypatch):
 
     monkeypatch.setattr(assembly, "graph_replace", unexpected_graph_replace)
     model = mixed_model()
-    assert model._built is None
+    assert not graph_builds.called
     graph = model.build()
     assert isinstance(graph, pm.Model) and model.build() is graph
     assert [rv.name for rv in graph.free_RVs].count("theta") == 1
@@ -829,7 +829,7 @@ def test_model_rejects_old_or_incomplete_transport(invalid):
 
 
 @pytest.mark.parametrize("update", ["prior", "regression"])
-def test_successful_specification_change_invalidates_prior_results_atomically(update):
+def test_successful_specification_change_invalidates_prior_results_atomically(update, graph_builds):
     import pandas as pd
 
     model = mixed_model()
@@ -846,7 +846,7 @@ def test_successful_specification_change_invalidates_prior_results_atomically(up
         model.add_regressions(
             "theta ~ x", person_data=pd.DataFrame({"person_id": [1, 2], "x": [0.0, 1.0]})
         )
-    assert model.idata is not previous and model._built is None
+    assert model.idata is not previous and graph_builds.call_count == 1
     assert not {"prior", "prior_predictive"}.intersection(model.idata.children)
     assert {"prior", "prior_predictive"}.issubset(previous.children)
     xr.testing.assert_identical(previous, before)
@@ -1010,15 +1010,19 @@ def test_refit_replaces_optional_groups_and_rejects_late_coordinate_failures(mon
             "posterior": posterior,
             "sample_stats": xr.Dataset({"old": 1.0}),
             "warmup_posterior": posterior,
+            "log_prior": posterior[["theta"]],
+            "warmup_log_prior": posterior[["theta"]],
+            "warmup_log_likelihood": xr.Dataset({"old": 1.0}),
             "warmup_sample_stats": xr.Dataset({"old": 1.0}),
         }
     )
     monkeypatch.setattr(pm, "sample", lambda **kwargs: native)
     first = model.fit()
+    assert {"log_prior", "warmup_log_prior", "warmup_log_likelihood"} <= first.children.keys()
     assert "warmup_posterior" in first
     first_run = first.attrs["posterior_run_id"]
 
-    native = xr.DataTree.from_dict({"posterior": posterior})
+    native = xr.DataTree.from_dict({"posterior": posterior.assign_coords(draw=[4, 7])})
     second = model.fit(overwrite=True)
     assert set(second.children) == {"posterior", "prior"} | metadata_groups
     assert "warmup_posterior" in first
@@ -1076,6 +1080,19 @@ def test_fit_records_serializable_native_seed_configuration_and_log_units(monkey
     assert result["log_likelihood"].response.attrs["complete_observations"]
 
 
+def _theta_samples(model):
+    theta = xr.Dataset(
+        {"theta": (("chain", "draw", "person", "trait"), np.zeros((1, 2, 2, 2)))},
+        coords={
+            "chain": [0],
+            "draw": [3, 7],
+            "person": model.prepared.coords["person"],
+            "trait": model.prepared.coords["trait"],
+        },
+    )
+    return xr.DataTree.from_dict({"posterior": theta})
+
+
 @pytest.mark.parametrize("platform,expected", [("gpu", "vectorized"), ("cpu", "parallel")])
 @pytest.mark.parametrize("sampler", ["blackjax", "numpyro", "pymc", "nutpie", None])
 def test_fit_selects_only_jax_chain_defaults_and_preserves_core_detection(
@@ -1086,7 +1103,8 @@ def test_fit_selects_only_jax_chain_defaults_and_preserves_core_detection(
     model = mixed_model()
     calls = []
     monkeypatch.setattr(jax, "default_backend", lambda: platform)
-    monkeypatch.setattr(pm, "sample", lambda **kwargs: calls.append(kwargs) or xr.DataTree())
+    posterior = _theta_samples(model)
+    monkeypatch.setattr(pm, "sample", lambda **kwargs: calls.append(kwargs) or posterior)
     options = {"target_accept": 0.8}
     model.fit(nuts_sampler=sampler, nuts=options, nuts_sampler_kwargs=None)
     assert options == {"target_accept": 0.8}
@@ -1108,7 +1126,8 @@ def test_fit_preserves_native_legacy_sampler_options(monkeypatch, given):
     model = mixed_model()
     calls = []
     monkeypatch.setattr(jax, "default_backend", lambda: "cpu")
-    monkeypatch.setattr(pm, "sample", lambda **kwargs: calls.append(kwargs) or xr.DataTree())
+    posterior = _theta_samples(model)
+    monkeypatch.setattr(pm, "sample", lambda **kwargs: calls.append(kwargs) or posterior)
     original = dict(given)
     model.fit(nuts_sampler_kwargs=given, progressbar=True)
     assert given == original
@@ -1155,7 +1174,7 @@ def test_summary_explains_actual_regression_transforms_and_parameterizations(mon
     assert "::" not in text
 
 
-def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_success():
+def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_success(graph_builds):
     import pandas as pd
 
     prepared = fc.PreparedData.from_inputs(mixed_inputs())
@@ -1168,7 +1187,11 @@ def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_succ
             "theta ~ age",
             person_data=pd.DataFrame({"person_id": [1], "age": [20.0]}),
         )
-    assert model._built is bindings and model.build() is graph and model.prepared is prepared
+    assert (
+        model_runtime(model).bindings is bindings
+        and model.build() is graph
+        and model.prepared is prepared
+    )
     xr.testing.assert_identical(runtime_snapshot(prepared), original)
 
     assert (
@@ -1178,9 +1201,186 @@ def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_succ
         )
         is None
     )
-    assert model._built is None
+    assert graph_builds.call_count == 1
     assert "regression_coefficient" not in graph
     assert "regression_coefficient" in model.build()
     xr.testing.assert_identical(runtime_snapshot(prepared), original)
     with pytest.raises(TypeError, match="regressions"):
         fc.Model(prepared, regressions={})
+
+
+def test_runtime_is_persistent_and_owns_the_model_state():
+    from pyfcirt import model as facade
+
+    model = fc.Model()
+    runtime = model_runtime(model)
+    assert model_runtime(model) is runtime
+    assert not hasattr(facade, "model_runtime")
+    assert (
+        not {"_idata", "_prepared", "_built", "_calibration_prior", "_person_data"}
+        & vars(model).keys()
+    )
+    assert model.idata is runtime.idata
+    model.prepare(mixed_inputs())
+    assert model_runtime(model) is runtime
+    assert model.prepared is runtime.prepared and model.build() is runtime.bindings.model
+    with pytest.raises(AttributeError):
+        model.idata = xr.DataTree()
+    with pytest.raises(AttributeError):
+        model.prepared = model.prepared
+
+
+def test_person_data_snapshot_boundary():
+    people = pd.DataFrame({"person_id": [1, 2], "site": ["A", "B"], "language": ["en", "fr"]})
+    model = fc.Model().set_population(group="site", reference_group="A", person_data=people)
+    people["site"] = "unknown"
+    people["language"] = "changed"
+    model.prepare(mixed_inputs())
+    assert set(model.prepared.coords["population_group"]) == {"A", "B"}
+    people["language"] = "changed again"
+    model.add_dif_terms("items.intercept", formula="language")
+    (plan,) = model.prepared.parameters.person_effect_regressions
+    assert set(plan.feature_records[0].levels) == {"en", "fr"}
+
+
+def test_fit_rejects_foreign_native_model(monkeypatch):
+    from dataclasses import replace
+
+    fc_input, items = mixed_inputs()
+    answers = items.responses.frame.assign(response=[0, 1, 1])
+    other = fc.Model((fc_input, replace(items, responses=replace(items.responses, frame=answers))))
+    model = mixed_model()
+    graph, tree, prepared = model.build(), model.idata, model.prepared
+    assert other.prepared.scoring_batch_identity != prepared.scoring_batch_identity
+    calls = []
+
+    def sample(**kwargs):
+        calls.append(kwargs["model"])
+        return _theta_samples(model)
+
+    monkeypatch.setattr(pm, "sample", sample)
+    for options in ({"model": other.build()}, {"idata_kwargs": {"model": other.build()}}):
+        with pytest.raises(TypeError, match="native model"):
+            model.fit(**options)
+        assert not calls and model.idata is tree
+        assert model.prepared is prepared and model.build() is graph
+    model.fit(var_names=["theta"])
+    assert calls == [graph]
+
+
+@pytest.mark.parametrize(
+    "damage", ["missing", "empty", "chain", "draw", "duplicate", "unlabelled", "reversed"]
+)
+def test_fit_requires_a_valid_posterior_before_overwrite(monkeypatch, damage):
+    model = mixed_model()
+    native = _theta_samples(model)
+    monkeypatch.setattr(pm, "sample", lambda **kw: native)
+    previous = model.fit(var_names=["theta"])
+    assert set(previous.posterior.data_vars) == {"theta"}
+    before = previous.copy(deep=True)
+    dataset = native.posterior.to_dataset()
+    if damage == "missing":
+        native = xr.DataTree()
+    else:
+        if damage == "empty":
+            dataset = dataset.drop_vars("theta")
+        elif damage in ("chain", "draw"):
+            dataset = dataset.isel({damage: []})
+        elif damage == "duplicate":
+            dataset = dataset.assign_coords(draw=[3, 3])
+        elif damage == "unlabelled":
+            dataset = dataset.drop_vars("chain")
+        else:
+            dataset["theta"] = dataset.theta.transpose("chain", "draw", "trait", "person")
+        native = xr.DataTree.from_dict({"posterior": dataset})
+    with pytest.raises(ValueError, match="posterior|sample dimensions"):
+        model.fit(overwrite=True)
+    assert model.idata is previous
+    xr.testing.assert_identical(previous, before)
+
+
+def test_fit_protects_canonical_dimensions(monkeypatch):
+    model = mixed_model()
+    dims = {"theta": ["trait", "person"], "loading": ["person"], "custom": ["extra"]}
+
+    def sample(*, model, idata_kwargs, **kwargs):
+        effective = {**model.named_vars_to_dims, **idata_kwargs["dims"]}
+        assert tuple(effective["theta"]) == ("person", "trait")
+        assert tuple(effective["loading"]) == ("loading_id",)
+        assert effective["custom"] == ["extra"]
+        return partial
+
+    partial = _theta_samples(model)
+    monkeypatch.setattr(pm, "sample", sample)
+    model.fit(var_names=["theta"], idata_kwargs={"dims": dims})
+    assert dims["theta"] == ["trait", "person"]
+
+
+@pytest.mark.parametrize("sampler", ["pymc", "numpyro", "blackjax", "nutpie", None])
+@pytest.mark.parametrize("key", ["nuts", "nuts_sampler_kwargs"])
+@pytest.mark.parametrize(
+    "direct,nested,target", [(None, None, 0.8), (0.91, None, 0.91), (None, 0.96, 0.96)]
+)
+def test_fit_preserves_nested_sampler_options(monkeypatch, sampler, key, direct, nested, target):
+    model = mixed_model()
+    options = {} if nested is None else {"target_accept": nested}
+    original = options.copy()
+
+    def normalize(**kwargs):
+        nuts = kwargs[key]
+        assert nuts is not options
+        if "target_accept" in kwargs:
+            assert "target_accept" not in nuts
+            nuts["target_accept"] = kwargs.pop("target_accept")
+        assert nuts.pop("target_accept") == target
+        return _theta_samples(model)
+
+    monkeypatch.setattr(pm, "sample", normalize)
+    result = model.fit(nuts_sampler=sampler, target_accept=direct, **{key: options})
+    assert result.attrs["sampling_target_accept"] == target
+    assert options == original
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"nuts": {}, "nuts_sampler_kwargs": {}},
+        {"target_accept": 0.8, "nuts": {"target_accept": 0.95}},
+        {"target_accept": 0.9, "nuts_sampler_kwargs": {"target_accept": 0.9}},
+    ],
+)
+def test_fit_rejects_duplicate_native_options(options):
+    with pytest.raises(ValueError, match="both|defined twice"):
+        mixed_model().fit(**options)
+
+
+@pytest.mark.parametrize("flag", ["overwrite", "retain_calibration", "return_inferencedata"])
+@pytest.mark.parametrize("value", [0, 1, "False", np.bool_(True), None])
+def test_fit_rejects_invalid_lifecycle_flags(flag, value):
+    model = mixed_model()
+    before = model.idata
+    with pytest.raises(TypeError, match=flag):
+        model.fit(**{flag: value})
+    assert model.idata is before
+
+
+def test_fit_rejects_stale_configuration_candidate(monkeypatch):
+    model = mixed_model()
+    old = model.prepared
+    sampled = _theta_samples(model)
+    installed = []
+
+    def update():
+        model.set_priors({"items.intercept": pm.Normal.dist(mu=1.3, sigma=1)})
+        installed.append((model.prepared, model.idata, model.build()))
+
+    def sample(*, callback, **kwargs):
+        callback()
+        return sampled
+
+    monkeypatch.setattr(pm, "sample", sample)
+    with pytest.raises(ValueError, match="configuration changed"):
+        model.fit(callback=update)
+    prepared, tree, graph = installed[0]
+    assert model.prepared is prepared and model.prepared is not old
+    assert model.idata is tree and "posterior" not in tree and model.build() is graph

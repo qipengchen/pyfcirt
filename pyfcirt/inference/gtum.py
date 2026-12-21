@@ -10,6 +10,8 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
+from pyfcirt.runtime import RuntimeOwner, model_runtime
+
 
 def _require_gtum(bindings) -> None:
     """Check the actual supported target without rebuilding a comparison model."""
@@ -190,16 +192,16 @@ def sample_gtum(
     Warmup is ordinary full-parameter NUTS; extra moves adapt nothing.
     """
     from pyfcirt.inference.runner import sample_task
-    from pyfcirt.model import Model, model_runtime
 
-    if not isinstance(model, Model):
+    if not isinstance(model, RuntimeOwner):
         raise TypeError("sample_gtum requires a Model")
-    if not isinstance(overwrite, bool) or not isinstance(compute_convergence_checks, bool):
-        raise TypeError("overwrite and compute_convergence_checks must be booleans")
+    if not isinstance(compute_convergence_checks, bool):
+        raise TypeError("compute_convergence_checks must be boolean")
     if not jax.config.x64_enabled:
         raise ValueError("BlackJAX conditional MH requires JAX_ENABLE_X64")
     runtime = model_runtime(model)
     bindings = runtime.fit_bindings(overwrite)
+    candidate = bindings.prepared
     _require_gtum(bindings)
     selected = runtime.final_sampling_names(var_names)
     graph = _conditional_task(bindings)
@@ -224,6 +226,7 @@ def sample_gtum(
         log_warnings(run_convergence_checks(sampled, graph.model))
     return runtime.publish_samples(
         sampled,
+        candidate=candidate,
         sampling_attrs={
             "sampling": json.dumps(
                 dict(

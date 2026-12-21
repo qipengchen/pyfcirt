@@ -7,7 +7,7 @@ from numpy.testing import assert_allclose
 
 import pyfcirt as fc
 from pyfcirt.analysis.checks import _aggregate_pearson, _event_values, _pearson_terms
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 
 
 def test_chi_ppp_is_the_single_public_pearson_entry_point():
@@ -89,7 +89,7 @@ def test_check_rejects_non_mcmc_and_mismatched_prediction_states(supplied_model)
     ],
 )
 def test_selected_checks_reuse_saved_probabilities_and_store_frozen_subsets(
-    supplied_model, monkeypatch, groupby, selection, axis, labels, counts
+    supplied_model, monkeypatch, groupby, selection, axis, labels, counts, graph_builds
 ):
     predictions = fc.posterior_predictive(
         supplied_model, draws=1, random_seed=14, store=False, progressbar=False
@@ -102,7 +102,7 @@ def test_selected_checks_reuse_saved_probabilities_and_store_frozen_subsets(
     monkeypatch.setattr("pyfcirt.analysis.checks.take_states", repeated_evaluation)
     model = fc.Model(supplied_model.prepared)
     model.attach_samples(supplied_model.idata)
-    assert model._built is None
+    assert not graph_builds.called
     result = fc.chi_ppp(
         model,
         predictions=predictions,
@@ -114,7 +114,7 @@ def test_selected_checks_reuse_saved_probabilities_and_store_frozen_subsets(
     assert result.n_obs.values.tolist() == counts
     if axis is not None:
         assert result[axis].values.tolist() == labels
-    assert model._built is None
+    assert not graph_builds.called
     discrepancy = model.idata["discrepancy"]
     design = model.prepared.design_dataset
     positions = np.isin(design.obs_unit.values, result.attrs["selected_units"])

@@ -15,9 +15,9 @@ from scipy.special import expit, logsumexp
 from scipy.stats import beta, norm
 
 from pyfcirt.covariates.pairwise import PairwiseL1
-from pyfcirt.model import model_runtime
 from pyfcirt.models import dist, likert, mgppm, sequential
 from pyfcirt.models.thurstonian import gtum, rank, tirt
+from pyfcirt.runtime import model_runtime
 from tests.reference.likert import subjective_log_probs
 from tests.reference.rankings import order_arrays
 from tests.reference.sequential import scalar_odds, scalar_probabilities

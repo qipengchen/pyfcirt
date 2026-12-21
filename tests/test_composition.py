@@ -7,8 +7,8 @@ import pytest
 from numpy.testing import assert_allclose
 from scipy.stats import norm
 
-from pyfcirt.model import model_runtime
 from pyfcirt.models.thurstonian.tirt import TIRTDistribution
+from pyfcirt.runtime import model_runtime
 
 
 @pytest.mark.parametrize("law", ["1PL", "2PL", "3PL", "4PL", "GPCM", "GGUM"])

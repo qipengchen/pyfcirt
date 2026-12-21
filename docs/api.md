@@ -34,10 +34,10 @@ for counts, proportions, and plots.
 | [`model.set_priors()`](reference/generated/pyfcirt.Model.set_priors.md) | Override selected default priors within each parameter's support. |
 | [`model.available_covariate_targets()`](reference/generated/pyfcirt.Model.available_covariate_targets.md) | Find the parameters that can use covariates and the tables they need. |
 | [`model.add_regressions()`](reference/generated/pyfcirt.Model.add_regressions.md) | Add covariates to trait scores or measurement parameters. |
-| [`model.set_population()`](reference/population.md#register-a-grouped-population) | Register the person table and group-specific trait distributions. |
+| [`model.set_population()`](reference/population.md#register-a-grouped-population) | Snapshot the person table and register group-specific trait distributions. |
 | [`model.add_dif_terms()`](reference/dif.md#add-dif-terms) | Add respondent predictors to selected measurement parameters, with hierarchical or fixed-strength shrinkage, or a point-zero spike-and-slab prior (experimental). |
 | [`model.prior_predictive()`](reference/generated/pyfcirt.prior_predictive.md) | Check prior response patterns. Stored results change only after all returned groups pass validation. |
-| [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Fit the model and save posterior draws for the selected outputs. Request ordinary log likelihoods with `True` or a sequence of names. |
+| [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Sample the prepared graph and replace results after validation. Retain the final nodes for requested ordinary log likelihoods. |
 
 Ranking models with a `reference_statements` option accept tuples, sets and frozensets. See the [measurement model reference](reference/measurement.md).
 
@@ -86,7 +86,8 @@ likelihood is reused only for the posterior run that produced it.
 | [`model.reliability()`](reference/generated/pyfcirt.reliability.md) | Estimate score reliability from posterior trait scores and their uncertainty. |
 | [`model.information_reliability()`](reference/generated/pyfcirt.information_reliability.md) | Approximate reliability for a common form without active respondent DIF. |
 
-Analysis uses the prepared fixed values or the result tree's `fixed_parameters` group.
+Analysis uses prepared fixed values first. A tree-only `fixed_parameters` group
+is an analysis fallback that a successful full-prior fit clears.
 Empty spike-and-slab DIF summaries retain their Bayes factor status and posterior inclusion probability columns.
 
 The [R DIF interface](reference/r_api.md) supports the same Bayes factor options.
@@ -97,7 +98,7 @@ The [R DIF interface](reference/r_api.md) supports the same Bayes factor options
 | --- | --- |
 | [`model.score()`](reference/generated/pyfcirt.score.md) | Estimate trait scores for new respondents using an existing calibration. |
 | [`model.score_model()`](reference/generated/pyfcirt.score_model.md) | Build a new-respondent scoring model for inspection or a chosen estimator. |
-| [`model.posterior_approximation()`](reference/generated/pyfcirt.Model.posterior_approximation.md) | Fit a runtime calibration prior for experimental posterior scoring. |
+| [`model.posterior_approximation()`](reference/generated/pyfcirt.Model.posterior_approximation.md) | Fit a runtime calibration prior. Specify the selection and any custom transforms again after restoring a scoring round. |
 | [`model.generation_schedule()`](reference/generated/pyfcirt.generation_schedule.md) | Prepare administration and population inputs for simulating new respondents. |
 | [`model.simulate()`](reference/generated/pyfcirt.simulate.md) | Generate responses using the current design and specified parameter source. |
 
@@ -108,7 +109,7 @@ Posterior scoring retains reporting variables such as inferred DIF strengths. Se
 | API | Purpose |
 | --- | --- |
 | [`model.idata.to_netcdf()`](reference/results.md#save-and-restore-samples) | Save posterior draws and stored analysis outputs. |
-| [`model.attach_samples()`](reference/generated/pyfcirt.Model.attach_samples.md) | Attach saved posterior draws to a matching prepared model. |
+| [`model.attach_samples()`](reference/generated/pyfcirt.Model.attach_samples.md) | Check inference provenance and calibration history, then attach isolated draws to a matching prepared model. |
 
 ## Advanced modeling
 

@@ -13,6 +13,7 @@ from numpy.typing import ArrayLike
 
 from pyfcirt.analysis.inputs import read_parameter_point, sample_source
 from pyfcirt.analysis.prediction import jax_key, native_forward
+from pyfcirt.analysis.samples import inference_method
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.data.generation import (
     prepare_automatic_generation,
@@ -22,6 +23,7 @@ from pyfcirt.data.generation import (
 )
 from pyfcirt.data.validation import validate_parameters
 from pyfcirt.models.assembly import ModelGraph
+from pyfcirt.runtime import model_runtime
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -57,7 +59,7 @@ def simulate(
     Truth is stored under parameters/generation, never as a posterior or as the
     fixed conditions of the returned model. No posterior MCMC is performed.
     """
-    from pyfcirt.model import Model, model_runtime
+    from pyfcirt.model import Model
 
     automatic = not isinstance(model, Model)
     if source not in {"prior", "posterior", "fixed"}:
@@ -143,9 +145,7 @@ def simulate(
         "rng": "jax.random",
         "forward_seed": forward_seed,
         "source_inference_method": (
-            model.idata.attrs.get("inference_method", "external")
-            if source == "posterior"
-            else "none"
+            inference_method(model.idata) if source == "posterior" else "none"
         ),
         "person_parameters": "fresh population draw"
         if automatic or administration is not None

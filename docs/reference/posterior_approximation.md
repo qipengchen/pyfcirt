@@ -45,6 +45,10 @@ calibration RVs needed for the next update when saving samples. Because the
 fitted prior is a runtime object, save the posterior together with
 `fixed_parameters` and `calibration_evidence`, then restore compatible
 samples into a matching model for analysis or to fit the next approximation.
+Without the live incoming prior, pass the original groups as `var_names`
+and supply custom `transforms` again. Use `{}` for a deliberate reset.
+The saved history identifies covered respondents and batches. It cannot
+recreate a PyMC transform or determine which grouping to use next.
 
 Rebuilding a previous scoring graph for estimation or prior prediction
 requires that round's original incoming approximation. For an example

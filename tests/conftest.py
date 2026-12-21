@@ -19,3 +19,15 @@ def forbid_posterior_mcmc(monkeypatch):
 def supplied_model():
     model = mixed_model()
     return supplied_posterior(model, workflow_point(model), inference_method="mcmc")
+
+
+@pytest.fixture
+def graph_builds(monkeypatch):
+    """Observe lazy native construction without depending on the cache implementation."""
+    from unittest.mock import Mock
+
+    from pyfcirt.models.assembly import ModelGraph
+
+    build = Mock(wraps=ModelGraph.build)
+    monkeypatch.setattr(ModelGraph, "build", build)
+    return build

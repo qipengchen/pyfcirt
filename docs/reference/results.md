@@ -6,6 +6,9 @@ draws. Graph naming changes can affect explicit native variable selections.
 
 Analysis uses fixed parameters from the prepared model when available.
 Otherwise, it uses the `fixed_parameters` group on the result tree.
+This fallback affects analysis only. A successful full-prior fit removes it.
+Point and posterior scoring publish the prepared fixed snapshot and the
+incoming history applicable to their conditioning law on each fit or attachment.
 
 Save `model.idata` as NetCDF with xarray. It contains the fitted draws and
 any explicitly stored outputs. Keep the original input data and
@@ -44,6 +47,10 @@ print({axis: theta.sizes[axis] for axis in theta.dims})
 ```
 
 Attachment restores the posterior and available sampling statistics.
+Writable in-memory sample arrays are isolated from the source. Keep lazy
+backing stores available or load the tree first. A result with an explicit
+approximate inference method remains ineligible for MCMC-only operations
+even when the declaration appears only on the posterior.
 Reading the complete saved DataTree directly also gives access to stored
 predictions and check results. See [attach_samples()](generated/pyfcirt.Model.attach_samples.md)
 for required identities and constraints.

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Hashable
-from typing import TYPE_CHECKING
 
 import numpy as np
 import xarray as xr
@@ -12,47 +11,44 @@ from pyfcirt.analysis.samples import (
     APPROXIMATE_METHODS,
     SampleSource,
     final_parameter_sources,
+    inference_method,
     posterior_samples,
+    require_mcmc,
 )
 from pyfcirt.common.validation import fixed_values_match
 from pyfcirt.data.prepare import PreparedData
 from pyfcirt.data.validation import _require_finite_real, align_ability, align_point_axes
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model, ModelRuntime
-
-
-def resolve_runtime(model: Model) -> ModelRuntime:
-    """Defer the model import until its public analysis methods have been bound."""
-    from pyfcirt.model import Model, model_runtime
-
-    if not isinstance(model, Model):
-        raise TypeError("Analysis requires the matching Model and its prepared data")
-    return model_runtime(model)
+from pyfcirt.runtime import ModelRuntime, RuntimeOwner, model_runtime, posterior_calibrated
 
 
 def resolve_prepared_inputs(
-    data: Model | PreparedData,
+    data: RuntimeOwner | PreparedData,
 ) -> tuple[PreparedData, xr.Dataset | None, bool]:
     """Resolve the prepared design and calibration without requiring a graph or samples."""
     if isinstance(data, PreparedData):
-        return data, data.fixed_parameters, False
-    runtime = resolve_runtime(data)
+        return data, data.fixed_parameters, posterior_calibrated(data)
+    runtime = model_runtime(data)
     return data.prepared, runtime.fixed_reference, runtime.posterior_calibrated
 
 
-def sample_source(model: Model, fixed: xr.Dataset | None, *, mcmc: bool = False) -> SampleSource:
+def sample_source(
+    model: RuntimeOwner, fixed: xr.Dataset | None, *, mcmc: bool = False
+) -> SampleSource:
     """Read the current posterior with its resolved calibration and inference provenance."""
     idata = model.idata
-    posterior = posterior_samples(idata, mcmc=mcmc)
-    method = idata.attrs.get("inference_method", posterior.attrs.get("inference_method"))
+    posterior = posterior_samples(idata)
+    method = inference_method(idata)
+    if mcmc:
+        require_mcmc(method)
     return SampleSource(model.prepared, posterior, fixed, method)
 
 
-def summary_source(model: Model, runtime: ModelRuntime, idata: xr.DataTree | None) -> SampleSource:
+def summary_source(
+    model: RuntimeOwner, runtime: ModelRuntime, idata: xr.DataTree | None
+) -> SampleSource:
     """Check external samples once and allow fixed-only summaries without a fitted posterior."""
     if idata is not None:
-        posterior = runtime.checked_samples(idata)
+        posterior, _ = runtime.checked_samples(idata)
     else:
         idata = model.idata
         posterior = posterior_samples(idata) if "posterior" in idata else xr.Dataset()
@@ -60,12 +56,15 @@ def summary_source(model: Model, runtime: ModelRuntime, idata: xr.DataTree | Non
         model.prepared,
         posterior,
         runtime.fixed_reference,
-        idata.attrs.get("inference_method", "mcmc"),
+        inference_method(idata),
     )
 
 
 def parameter_point(
-    model: Model, *, draw: tuple[Hashable, Hashable] | None = None, include_person: bool = True
+    model: RuntimeOwner,
+    *,
+    draw: tuple[Hashable, Hashable] | None = None,
+    include_person: bool = True,
 ) -> xr.Dataset:
     """Read canonical final parameter values.
 
@@ -84,7 +83,7 @@ def parameter_point(
     """
     if not isinstance(include_person, bool):
         raise TypeError("include_person must be boolean")
-    source = sample_source(model, resolve_runtime(model).fixed_reference)
+    source = sample_source(model, model_runtime(model).fixed_reference)
     return read_parameter_point(source, draw=draw, include_person=include_person)
 
 

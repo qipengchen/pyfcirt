@@ -168,10 +168,20 @@ and model declarations, then use [attach_samples()](generated/pyfcirt.Model.atta
 The result contains metadata and samples, while native priors, fitted formula
 encoders and a live PyMC graph remain in memory. Attachment checks the supplied
 sample axes, parameter identities, constraints and observation batch.
+Canonical posterior variables are data variables with dimensions
+`(chain, draw, *prepared_axes)` in that order. Both sample axes require
+nonempty, unique, explicit labels. Partial native output selection is valid.
 
 For recursive scoring, preserve `calibration_evidence` along with the
 posterior. It records the respondents and batches covered by the incoming
 approximation. Scoring checks new respondents against the verified history.
+The two nonempty collections contain distinct lowercase 64-digit hexadecimal
+identities. The group attribute `incoming_approximation_id` identifies the
+original fit with 32 lowercase hexadecimal digits. The prepared scoring
+calibration retains the incoming ID and history independently of the current
+response batch. Attachment and external summaries reject conflicts with
+that history, repeated respondents and contradictory calibration modes.
+A saved tree alone cannot establish the historical truth of its contents.
 Reusable native calibration draws also carry a coordinate identity for the
 shared parameterization and native bounds. When attaching untagged draws with
 `assume_same_batch=True`, verify that their native calibration coordinates match

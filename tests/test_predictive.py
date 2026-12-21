@@ -7,7 +7,7 @@ import xarray as xr
 from numpy.testing import assert_allclose
 
 import pyfcirt as fc
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 from tests.helpers import mixed_model
 
 
@@ -692,7 +692,9 @@ def test_fixed_graph_roots_cannot_be_overridden_by_extra_posterior_values(suppli
 
 
 @pytest.mark.parametrize("fixed_analysis", [False, True])
-def test_attachment_rejects_conflicting_fixed_entries_atomically(supplied_model, fixed_analysis):
+def test_attachment_rejects_conflicting_fixed_entries_atomically(
+    supplied_model, fixed_analysis, graph_builds
+):
     from tests.helpers import mixed_inputs
 
     point = fc.parameter_point(supplied_model)
@@ -708,11 +710,11 @@ def test_attachment_rejects_conflicting_fixed_entries_atomically(supplied_model,
     with pytest.raises(ValueError, match="fixed|conflict"):
         model.attach_samples(xr.DataTree.from_dict({"posterior": posterior}))
     xr.testing.assert_identical(model.idata, before)
-    assert model._built is None
+    assert not graph_builds.called
 
 
 def test_attachment_checks_full_calibration_conditions_as_well_as_structural_entries(
-    supplied_model,
+    supplied_model, graph_builds
 ):
     from tests.helpers import mixed_inputs
 
@@ -726,7 +728,7 @@ def test_attachment_checks_full_calibration_conditions_as_well_as_structural_ent
     assert "posterior" not in model.idata
     model.attach_samples(xr.DataTree.from_dict({"posterior": posterior}))
     xr.testing.assert_equal(model.idata["posterior"].to_dataset(), posterior)
-    assert model._built is None
+    assert not graph_builds.called
 
 
 @pytest.mark.parametrize(
@@ -859,6 +861,23 @@ def test_log_likelihood_requires_matching_posterior_run(supplied_model, run):
         xr.testing.assert_identical(actual, expected)
 
 
+def test_attached_draws_keep_their_likelihood_cache_when_the_source_changes(
+    supplied_model, monkeypatch
+):
+    model = fc.Model(supplied_model.prepared)
+    source = supplied_model.idata.copy(deep=True)
+    model.attach_samples(source)
+    expected = model.log_likelihood(progressbar=False)
+    theta = model.idata.posterior.theta.copy(deep=True)
+    source.posterior.theta.values[:] += 10
+    xr.testing.assert_identical(model.idata.posterior.theta, theta)
+    monkeypatch.setattr(
+        "pyfcirt.analysis.prediction.response_log_densities",
+        lambda *a, **kw: pytest.fail("A matching cached likelihood should be reused"),
+    )
+    xr.testing.assert_identical(model.log_likelihood(progressbar=False), expected)
+
+
 @pytest.mark.parametrize("include_raw", [False, True])
 def test_log_likelihood_uses_final_nodes_with_extra_raw_and_partial_cache(
     supplied_model, include_raw
@@ -879,3 +898,34 @@ def test_log_likelihood_uses_final_nodes_with_extra_raw_and_partial_cache(
     assert result.sizes["obs"] == 7 and result.attrs["complete_observations"]
     xr.testing.assert_allclose(result, expected)
     assert model.idata["log_likelihood"].sizes["obs"] == 1
+
+
+@pytest.mark.parametrize("method", ["advi", "fullrank_advi", "map_laplace"])
+def test_posterior_only_provenance_controls_prediction_and_information(supplied_model, method):
+    tree = supplied_model.idata
+    del tree.attrs["inference_method"]
+    tree.posterior.attrs["inference_method"] = method
+    for operation in (supplied_model.posterior_predictive, supplied_model.log_likelihood):
+        with pytest.raises(NotImplementedError, match="MCMC"):
+            operation(progressbar=False)
+    info = supplied_model.information(progressbar=False, store=False)
+    assert info.attrs["inference_method"] == method
+    tree.attrs["inference_method"] = "mcmc"
+    for operation in (
+        supplied_model.posterior_predictive,
+        supplied_model.log_likelihood,
+        supplied_model.information,
+        supplied_model.reliability,
+    ):
+        with pytest.raises(ValueError, match="Conflicting.*inference_method"):
+            operation()
+
+
+@pytest.mark.parametrize("all_factors", [False, True])
+def test_fit_checks_final_likelihood_dependencies_before_sampling(all_factors):
+    model = mixed_model()
+    before = model.idata
+    requested = True if all_factors else [model.prepared.batches[0].response_name]
+    with pytest.raises(ValueError, match="Missing required final posterior nodes"):
+        model.fit(var_names=["theta"], idata_kwargs={"log_likelihood": requested})
+    assert model.idata is before

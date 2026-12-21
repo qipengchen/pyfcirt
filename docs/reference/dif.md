@@ -25,7 +25,9 @@ Use [available_covariate_targets(kind="dif")](generated/pyfcirt.Model.available_
 to see the eligible targets for the prepared design.
 
 - **person_data, id** identify the respondent feature table and its ID column.
-  Omit the table to use the person data registered before preparation.
+  Omit the table to use the snapshot from `set_population()` or `prepare()`.
+  Edits to the caller's columns after registration do not affect this snapshot.
+  Pass the table explicitly when starting from `Model(prepared)`.
   Supply one row per respondent. Use string, boolean, or pandas categorical
   columns for groups.
 - **formula** is a Formulae right-hand side, such as `site`, `site * language`,

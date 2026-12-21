@@ -8,7 +8,7 @@ import pytest
 import xarray as xr
 from numpy.testing import assert_allclose
 
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 
 
 def gtum_model(*, block_effect=False, fixed_parameters=None):
@@ -221,6 +221,10 @@ def test_shared_runner_result_publication_is_atomic_and_preserves_native_outputs
 
     model = gtum_model()
     model.idata["information"] = xr.Dataset({"old": 1})
+    model.idata["log_prior"] = xr.Dataset({"old": 1})
+    model.idata["warmup_log_likelihood"] = xr.Dataset({"old": 1})
+    model.idata["parameters/generation"] = xr.Dataset({"truth": 0.3})
+    model.idata["notes"] = xr.Dataset({"keep": 1})
     model.idata.attrs.update(study="kept", sampling_nuts_sampler="old")
     calls = []
     posterior = xr.Dataset(
@@ -237,6 +241,8 @@ def test_shared_runner_result_publication_is_atomic_and_preserves_native_outputs
         model, draws=2, tune=1, chains=1, random_seed=7, compute_convergence_checks=False
     )
     assert result is model.idata and "information" not in result
+    assert "log_prior" not in result and "warmup_log_likelihood" not in result
+    assert result["parameters/generation"].truth.item() == 0.3 and result.notes.keep.item() == 1
     assert result.attrs["study"] == "kept" and "sampling_nuts_sampler" not in result.attrs
     assert json.loads(result.attrs["sampling"])["controlled_run"]
     assert calls[0][1]["target_accept"] == 0.8 and calls[0][1]["random_seed"] == 7
@@ -294,3 +300,29 @@ def test_required_final_storage_policy_is_owned_by_model():
     with pytest.raises(ValueError, match="required final"):
         model_runtime(model).final_sampling_names(["theta"])
     assert "theta" in model_runtime(model).final_sampling_names()
+
+
+@pytest.mark.parametrize("invalid", [0, 1, "False", np.bool_(False), None])
+def test_gtum_requires_boolean_overwrite(monkeypatch, invalid):
+    from pyfcirt.inference import gtum, runner
+
+    monkeypatch.setattr(runner, "sample_task", lambda *a, **kw: pytest.fail("unexpected sampling"))
+    with pytest.raises(TypeError, match="overwrite"):
+        gtum.sample_gtum(gtum_model(), overwrite=invalid)
+
+
+def test_gtum_and_native_fit_share_invalid_result_rejection(monkeypatch):
+    import pymc as pm
+
+    from pyfcirt.inference import gtum, runner
+
+    model = gtum_model()
+    previous = model.idata
+    before = previous.copy(deep=True)
+    monkeypatch.setattr(pm, "sample", lambda **kwargs: xr.DataTree())
+    monkeypatch.setattr(runner, "sample_task", lambda *a, **kw: (xr.DataTree(), {}))
+    for fit in (model.fit, lambda: gtum.sample_gtum(model, compute_convergence_checks=False)):
+        with pytest.raises(ValueError, match="posterior"):
+            fit()
+        assert model.idata is previous
+        xr.testing.assert_identical(previous, before)

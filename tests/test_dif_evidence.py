@@ -13,7 +13,7 @@ from scipy.stats import norm
 
 import pyfcirt as fc
 from pyfcirt.analysis.dif import _bf_fields, _spike_evidence
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 
 
 def _tirt(prior, *, prior_options=None, sites=("A", "B")):

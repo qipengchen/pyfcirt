@@ -17,8 +17,10 @@ Fit a prepared measurement model using PyMC's native sampler.
 `chains` : int or None
 : Number of chains. `None` delegates to PyMC.
 
-`target_accept` : float
-: Target NUTS acceptance. Default: 0.8.
+`target_accept` : float or None
+: Set the NUTS target here or in one of `nuts` and `nuts_sampler_kwargs`.
+  The effective default is 0.8. Supplying both mappings or specifying the
+  target twice raises an error. The caller's mappings are preserved.
 
 `nuts_sampler` : str or None
 : Default: `"blackjax"`. Select another installed sampler such as
@@ -45,6 +47,10 @@ Fit a prepared measurement model using PyMC's native sampler.
   `True` to save all ordinary response factors or pass a sequence of response
   variable names to select factors. A bare string, including an empty string,
   raises `TypeError`. Use `log_likelihood()` for marginal TIRTRank probabilities.
+  Include every final node needed by the requested factors in `var_names`.
+  The model owns the native graph and canonical dimensions. Passing `model`
+  to sampling or conversion is invalid. Use Python booleans for `overwrite`
+  and `retain_calibration`. If supplied, `return_inferencedata` must be `True`.
 
 ## Returns
 
@@ -54,6 +60,11 @@ xarray.DataTree
   `sample_stats` contains available sampling diagnostics.
 
 ## Notes
+
+Publication requires a nonempty labelled posterior for the same prepared
+configuration. An update during sampling invalidates the pending fit. A
+successful refit replaces sampler outputs and derived results together,
+including optional log densities, while keeping unrelated groups and generation truth.
 
 BlackJAX and NumPyro default to parallel CPU chains and vectorized GPU chains.
 Explicit native options override these choices. PyFCIRT defaults

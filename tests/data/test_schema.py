@@ -8,7 +8,7 @@ import pytest
 import xarray as xr
 
 import pyfcirt as fc
-from pyfcirt.model import model_runtime
+from pyfcirt.runtime import model_runtime
 from tests.helpers import assert_same_preparation, mixed_inputs, mixed_model, runtime_snapshot
 
 

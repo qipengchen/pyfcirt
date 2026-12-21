@@ -59,12 +59,23 @@ from pyfcirt.models.specification import PopulationSpec
 
 
 @dataclass(frozen=True)
+class IncomingEvidence:
+    """History bound to the incoming prior independently of the new response batch."""
+
+    fit_id: str
+    people: frozenset[str]
+    batches: frozenset[str]
+
+
+@dataclass(frozen=True)
 class Calibration:
     """Fixed final parameters and the provenance of their conditioning law."""
 
     fixed_parameters: xr.Dataset
     uncertainty: str | None = None
     point_source: str | None = None
+    incoming: IncomingEvidence | None = None
+    requires_transforms: bool = False
 
 
 @dataclass(frozen=True)

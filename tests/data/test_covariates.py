@@ -22,9 +22,9 @@ from pyfcirt.covariates.specification import DifDeclaration, DifPairwiseSettings
 from pyfcirt.data.parameters import ParameterBlock
 from pyfcirt.data.prepare import prepare_regressions
 from pyfcirt.data.regressions import _coefficient_law
-from pyfcirt.model import model_runtime
 from pyfcirt.models.graph import ParameterFactory
 from pyfcirt.models.priors import same_prior
+from pyfcirt.runtime import model_runtime
 from tests.helpers import replay_design, runtime_snapshot, supplied_posterior
 
 
@@ -43,7 +43,9 @@ def _normal_arguments(prior):
         (fc.DichotomousIRT(kind="1PL"), "loading_magnitude"),
     ],
 )
-def test_model_declarations_keep_unavailable_regression_targets_rejected(model, target):
+def test_model_declarations_keep_unavailable_regression_targets_rejected(
+    model, target, graph_builds
+):
     source = item_input(
         pd.DataFrame(dict(item_id=list("abc"), trait=["A"] * 3, location_side=[1] * 3)),
         model=model,
@@ -55,10 +57,10 @@ def test_model_declarations_keep_unavailable_regression_targets_rejected(model, 
         analysis.add_regressions(
             f"items.{target} ~ 1", item_data=pd.DataFrame({"item_id": list("abc")})
         )
-    assert analysis.prepared is prepared and analysis._built is None
+    assert analysis.prepared is prepared and not graph_builds.called
 
 
-def test_scaled_statement_effect_keeps_its_original_regression_exclusion():
+def test_scaled_statement_effect_keeps_its_original_regression_exclusion(graph_builds):
     from tests.helpers import mixed_inputs
 
     source = replace(mixed_inputs()[0], model=fc.TIRT())
@@ -67,7 +69,7 @@ def test_scaled_statement_effect_keeps_its_original_regression_exclusion():
     features = pd.DataFrame({"statement_id": prepared.design.statement_labels})
     with pytest.raises(ValueError, match="Unsupported parameter target"):
         analysis.add_regressions("fc.statement_effect ~ 1", statement_data=features)
-    assert analysis.prepared is prepared and analysis._built is None
+    assert analysis.prepared is prepared and not graph_builds.called
 
 
 @pytest.fixture
@@ -711,7 +713,9 @@ def test_person_threshold_effect_uses_tirt_pair_rows_and_preserves_order(formula
     effect = fc.Regression("site", people, id="person_id", parameter_residual_sd=0.5)
 
     def add_effect(spec):
-        model._update_parameters(prepare_regressions, [(target, spec)], person_effects=True)
+        model_runtime(model).update_parameters(
+            prepare_regressions, [(target, spec)], person_effects=True
+        )
 
     def add_baseline():
         model.add_regressions(
@@ -823,7 +827,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     target = ("fc", "thresholds")
     term = fc.Regression("site", people, id="person_id")
     options = DifDeclaration(pairwise=DifPairwiseSettings(strength=1.5, cutoff=cutoff))
-    model._update_parameters(
+    model_runtime(model).update_parameters(
         prepare_regressions,
         [(target, term)],
         person_effects=True,
@@ -862,7 +866,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
     reordered = people.copy()
     reordered["site"] = reordered["site"].cat.reorder_categories(["west", "north", "east"])
     incompatible = fc.Model(source)
-    incompatible._update_parameters(
+    model_runtime(incompatible).update_parameters(
         prepare_regressions,
         [(target, replace(term, data=reordered))],
         person_effects=True,
@@ -877,7 +881,7 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
 
     # A more specific replacement keeps complete events in the original pools.
     tirt = ("fc", "TIRT", "thresholds")
-    model._update_parameters(prepare_regressions, [(tirt, term)], person_effects=True)
+    model_runtime(model).update_parameters(prepare_regressions, [(tirt, term)], person_effects=True)
     retained, replaced = model.prepared.parameters.person_effect_regressions
     (retained_block,) = retained.blocks
     assert retained_block.prior_shapes["prior_0"] == (3, 2)
@@ -903,7 +907,7 @@ def test_dif_summary_uses_common_baseline_and_held_predictor_on_parameter_scale(
         (target, fc.Regression(name, people, id="person_id", priors={"common": pm.Normal.dist()}))
         for name in ("site", "x")
     ]
-    model._update_parameters(prepare_regressions, terms, person_effects=True)
+    model_runtime(model).update_parameters(prepare_regressions, terms, person_effects=True)
     assert "regression_sd" not in model.prepared.parameters.layouts
     original = fc.prior_predictive(model, draws=1, random_seed=49, store=False)
     point = original.prior.dataset.isel(chain=0, draw=0, drop=True)

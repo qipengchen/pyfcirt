@@ -39,6 +39,11 @@ declaration, pass it directly instead. Options such as `person_data`
 and `population` go to `prepare()`. See
 [preparation options](pyfcirt.PreparedData.from_inputs.md).
 
+`set_population(person_data=...)` takes a pandas deep copy at registration.
+Preparation snapshots the effective table for later DIF declarations. To change
+the registered table, register it again before preparation. A model created from
+`PreparedData` needs explicit person data for new DIF terms.
+
 For example, prepare the design and answers from a bundled dataset.
 This returns the prepared `Model`. Call `data_coverage()` to check the
 numbers of respondents and recorded answers.

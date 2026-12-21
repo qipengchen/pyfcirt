@@ -9,8 +9,8 @@ import xarray as xr
 from numpy.testing import assert_allclose
 
 from pyfcirt.analysis.information import _aggregate_information, _batch_fisher, categorical_fisher
-from pyfcirt.model import model_runtime
 from pyfcirt.models.likert import DichotomousIRTDistribution
+from pyfcirt.runtime import model_runtime
 
 
 def test_logistic_fisher_outer_product_and_missing_observation_aggregation():

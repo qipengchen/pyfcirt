@@ -11,7 +11,6 @@ import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.inputs import resolve_runtime
 from pyfcirt.analysis.prediction import native_forward, sample_responses
 from pyfcirt.analysis.publication import prepare_output
 from pyfcirt.analysis.samples import (
@@ -24,6 +23,7 @@ from pyfcirt.analysis.samples import (
     take_states,
 )
 from pyfcirt.common.validation import validate_seed
+from pyfcirt.runtime import model_runtime
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,7 +254,7 @@ def chi_ppp(
         raise ValueError("draws cannot select states again when predictions are supplied")
     if predictions is None and draws is None and "posterior_predictive" in model.idata:
         predictions = model.idata
-    runtime = resolve_runtime(model)
+    runtime = model_runtime(model)
     if predictions is None:
         seed = validate_seed(random_seed)
         posterior = posterior_samples(model.idata, mcmc=True)
@@ -428,7 +428,7 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
     if missing := [name for name in expected if name not in evaluated]:
         evaluated.update(
             native_forward(
-                resolve_runtime(model).bindings, posterior, missing, progressbar=progressbar
+                model_runtime(model).bindings, posterior, missing, progressbar=progressbar
             ).data_vars
         )
     result = {}

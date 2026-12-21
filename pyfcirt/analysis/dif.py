@@ -14,13 +14,14 @@ import xarray as xr
 from arviz_stats import bayes_factor as arviz_bayes_factor
 from arviz_stats import eti
 
-from pyfcirt.analysis.inputs import resolve_runtime, sample_source
+from pyfcirt.analysis.inputs import sample_source
 from pyfcirt.analysis.labels import measurement_entry_labels
 from pyfcirt.analysis.samples import SampleSource
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design
 from pyfcirt.covariates.model import effective_coefficients, offset_parameter
 from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
+from pyfcirt.runtime import model_runtime
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -304,7 +305,7 @@ def summarize_dif(
     pairs, encode = _profiles(
         plans, {} if at is None else at, {} if contrasts is None else contrasts
     )
-    runtime = resolve_runtime(model)
+    runtime = model_runtime(model)
     fixed = runtime.fixed_reference
     prior_reader = None
     if bayes_factor:

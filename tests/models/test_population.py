@@ -9,8 +9,8 @@ import pyfcirt as fc
 from pyfcirt.common.validation import align_rows
 from pyfcirt.covariates.design import fit_design
 from pyfcirt.data.design import apply_groups, fit_groups
-from pyfcirt.model import model_runtime
 from pyfcirt.models.population import PopulationFactory
+from pyfcirt.runtime import model_runtime
 from tests.helpers import mixed_inputs, replay_design
 
 
