@@ -11,6 +11,9 @@ from numpy.testing import assert_allclose
 from pyfcirt.analysis.information import _aggregate_information, _batch_fisher, categorical_fisher
 from pyfcirt.models.likert import DichotomousIRTDistribution
 from pyfcirt.runtime import model_runtime
+from tests.factories.information import rank_triad, record_fisher_batches
+from tests.factories.inputs import mixed_model
+from tests.factories.samples import labelled_point, supplied_posterior, workflow_point
 
 
 def test_logistic_fisher_outer_product_and_missing_observation_aggregation():
@@ -35,7 +38,6 @@ def test_logistic_fisher_outer_product_and_missing_observation_aggregation():
 
 def test_current_mixed_model_explicit_point_draws_and_stored_information_contract():
     from pyfcirt.analysis.information import information
-    from tests.helpers import labelled_point, mixed_model, supplied_posterior
 
     model = mixed_model()
     point = labelled_point(
@@ -109,7 +111,6 @@ def test_loaded_double_precision_point_uses_float32_graph_inputs(tmp_path, reque
     import pytensor
 
     import pyfcirt as fc
-    from tests.helpers import mixed_model, supplied_posterior, workflow_point
 
     enabled = jax.config.jax_enable_x64
     request.addfinalizer(lambda: jax.config.update("jax_enable_x64", enabled))
@@ -336,46 +337,15 @@ def test_native_gaussian_rank_information_retains_refinement_diagnostics():
 
 
 def test_rank_information_short_tail_matches_full_batch(monkeypatch):
-    from importlib import import_module
-
-    import pandas as pd
-
     import pyfcirt as fc
 
     rows = 67
-    source = fc.FCInput(
-        {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"triad": ["a", "b", "c"]}},
-        fc.ResponseTable(
-            pd.DataFrame(
-                {"person_id": np.arange(rows), "block_id": "triad", "response": [[1, 2, 3]] * rows}
-            ),
-            format="block_long",
-        ),
-        model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}),
-        response_format="rank",
-    )
-    model = fc.Model(fc.PreparedData.from_inputs(source))
-    prior = fc.prior_predictive(model, draws=1, random_seed=16, store=False)
-    point = prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
-    point = point.assign(
-        theta=point.theta.copy(
-            data=np.linspace(-0.5, 0.5, point.theta.size).reshape(point.theta.shape)
-        ),
-        statement_intercept=xr.zeros_like(point.statement_intercept),
-    )
-    module = import_module("pyfcirt.analysis.information")
-    original = module._batch_fisher
-    sizes = []
-
-    def record(ability, *args, **kwargs):
-        sizes.append(len(ability))
-        return original(ability, *args, **kwargs)
-
-    monkeypatch.setattr(module, "_batch_fisher", record)
+    model, point = rank_triad(rows)
+    sizes = record_fisher_batches(monkeypatch)
     options = dict(parameters=point, include_intermediates=True, store=False, progressbar=False)
     chunked = fc.information(model, **options)
     assert sizes == [64, 3, 64, 3]
-    monkeypatch.setattr(module, "FISHER_BATCH_SIZE", rows)
+    monkeypatch.setattr("pyfcirt.analysis.information.FISHER_BATCH_SIZE", rows)
     full = fc.information(model, **options)
     xr.testing.assert_identical(
         xr.Dataset(coords=dict(chunked.coords)), xr.Dataset(coords=dict(full.coords))

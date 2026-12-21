@@ -9,18 +9,15 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.helpers import assert_same_preparation, mixed_inputs, mixed_model, runtime_snapshot
-
-
-def pair_input(**options):
-    return fc.FCInput(
-        {"traits": {"A": ["a"], "B": ["b"]}, "blocks": {"pair": ["a", "b"]}},
-        fc.ResponseTable(
-            pd.DataFrame({"person_id": ["p"], "block_id": ["pair"], "response": [[1, 2]]}),
-            format="block_long",
-        ),
-        **options,
-    )
+from tests.assertions import assert_same_preparation, runtime_snapshot
+from tests.factories.inputs import (
+    fixed_tirt_design,
+    graded_input,
+    mixed_inputs,
+    mixed_model,
+    pair_input,
+)
+from tests.factories.samples import labelled_point, supplied_posterior
 
 
 @pytest.mark.parametrize(
@@ -305,30 +302,6 @@ def test_duplicate_answers_and_unknown_units_are_not_repaired():
             )
 
 
-def graded_input(response, *, beta=False):
-    design = {"traits": {"A": ["a"], "B": ["b"]}, "blocks": {"graded": ["a", "b"]}}
-    scale = (
-        fc.UnitIntervalScale(higher_prefers="second")
-        if beta
-        else fc.CategoryScale(("low", "equal", "high"), higher_prefers="second")
-    )
-    model = (
-        fc.GTUM(link="beta_logit", priors={"response_precision": pm.Gamma.dist(alpha=2, beta=1)})
-        if beta
-        else fc.MGPPM()
-    )
-    return fc.FCInput(
-        design,
-        fc.ResponseTable(
-            pd.DataFrame({"person_id": ["p"], "block_id": ["graded"], "response": [response]}),
-            format="block_long",
-        ),
-        model=model,
-        response_format=None,
-        scale=scale,
-    )
-
-
 @pytest.mark.parametrize("response", [0.0, 1.0, -0.1, 1.1])
 def test_beta_data_rejects_endpoints_and_outside_support(response):
     with pytest.raises(ValueError):
@@ -452,7 +425,6 @@ def test_reversed_graded_scale_uses_declared_order_for_density_and_scores():
     from scipy.special import log_softmax
 
     from pyfcirt.analysis.information import categorical_fisher
-    from tests.helpers import labelled_point
 
     model = fc.Model(fc.PreparedData.from_inputs(graded_input("high")))
     (response,) = model_runtime(model).bindings.responses
@@ -499,8 +471,6 @@ def test_invalid_declared_item_support(categories):
 
 
 def test_supplied_final_arrays_preserve_mixed_coordinate_types():
-    from tests.helpers import labelled_point, supplied_posterior
-
     model = mixed_model()
     point = labelled_point(model, {"theta": [[0.1, 0.2], [0.3, 0.4]]})
     assert point.person.values.tolist() == [1, 2]
@@ -691,20 +661,6 @@ def test_csv_json_preference_orders_match_in_memory_orders(tmp_path):
         fc.PreparedData.from_inputs(
             replace(source, responses=fc.ResponseTable(loaded, format="block_long"))
         )
-
-
-def fixed_tirt_design():
-    return pd.DataFrame(
-        {
-            "block_id": ["b", "b"],
-            "position": [1, 2],
-            "statement_id": ["a", "c"],
-            "trait": ["A", "B"],
-            "keying": [1, -1],
-            "fix_loading": [1.0, 1.2],
-            "fix_var": [0.5, 0.8],
-        }
-    )
 
 
 def test_dataframe_fixed_loading_and_residual_declarations_are_frozen():

@@ -15,14 +15,16 @@ from pyfcirt.data.encoding import generated_rows
 from pyfcirt.data.generation import prepare_generated, prepare_generation
 from pyfcirt.data.prepare import prepare_scoring
 from pyfcirt.data.validation import validate_parameters
-from tests.data.test_schema import fixed_tirt_design, graded_input, pair_input
-from tests.helpers import (
+from tests.assertions import runtime_snapshot
+from tests.factories.inputs import (
+    fixed_tirt_design,
     generated_pair_frame,
+    graded_input,
     mixed_inputs,
     mixed_model,
-    runtime_snapshot,
-    workflow_point,
+    pair_input,
 )
+from tests.factories.samples import workflow_point
 
 
 def test_first_preparation_compiles_once_and_publishes_the_encoded_plan(monkeypatch):
@@ -180,15 +182,9 @@ def test_canonical_loading_catalogue_partitions_heterogeneous_native_priors_once
     assert set(prepared.parameters.uses.kind.values) >= {"loading", "statement_intercept"}
 
 
-@pytest.mark.parametrize(
-    "family,link", [("TIRT", "beta_probit"), ("TIRT", "beta_logit"), ("GTUM", "beta_logit")]
-)
-@pytest.mark.parametrize("size", [2, 3, 4])
-def test_canonical_beta_block_has_pair_offsets_and_one_shared_precision(family, link, size):
-    from itertools import combinations
-
-    statements = list(range(11, 11 + size))
-    design = pd.DataFrame(
+def _alternating_trait_design(statements):
+    size = len(statements)
+    return pd.DataFrame(
         {
             "block_id": ["block"] * size,
             "position": range(1, size + 1),
@@ -198,6 +194,17 @@ def test_canonical_beta_block_has_pair_offsets_and_one_shared_precision(family, 
             "keying": [1] * size,
         }
     )
+
+
+@pytest.mark.parametrize(
+    "family,link", [("TIRT", "beta_probit"), ("TIRT", "beta_logit"), ("GTUM", "beta_logit")]
+)
+@pytest.mark.parametrize("size", [2, 3, 4])
+def test_canonical_beta_block_has_pair_offsets_and_one_shared_precision(family, link, size):
+    from itertools import combinations
+
+    statements = list(range(11, 11 + size))
+    design = _alternating_trait_design(statements)
     pairs = list(combinations(statements, 2))
     answers = pd.DataFrame(
         [(101, "block", first, second, 0.4) for first, second in pairs],
@@ -247,16 +254,7 @@ def test_canonical_graded_block_keeps_pair_and_threshold_positions(
             lambda values, count: reversed(list(combinations(values, count))),
         )
     statements = [11, 37, 83, 109][:size]
-    design = pd.DataFrame(
-        {
-            "block_id": ["block"] * size,
-            "position": range(1, size + 1),
-            "statement_id": statements,
-            "trait": ["A" if i % 2 == 0 else "B" for i in range(size)],
-            "location_side": [1 if i % 2 == 0 else -1 for i in range(size)],
-            "keying": [1] * size,
-        }
-    )
+    design = _alternating_trait_design(statements)
     pairs = list(combinations(statements, 2))
     answers = pd.DataFrame(
         [(101, "block", first, second, 1) for first, second in pairs],
@@ -302,7 +300,7 @@ def test_canonical_graded_block_keeps_pair_and_threshold_positions(
     )
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture
 def reference():
     model = mixed_model()
     return model, workflow_point(model)

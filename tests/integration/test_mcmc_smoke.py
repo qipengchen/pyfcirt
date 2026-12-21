@@ -8,7 +8,7 @@ import pytest
 
 import pyfcirt as fc
 
-pytestmark = pytest.mark.slow
+pytestmark = [pytest.mark.slow, pytest.mark.mcmc]
 
 N_PEOPLE = 12
 PAIR_DESIGN = {"traits": {"A": ["a", "b"]}, "blocks": {"pair": ["a", "b"]}}
@@ -20,11 +20,6 @@ SAMPLE = dict(
     nuts={"chain_method": "vectorized"},
     progressbar=False,
 )
-
-
-@pytest.fixture
-def forbid_posterior_mcmc():
-    """Allow real sampling in this module alone."""
 
 
 @pytest.fixture

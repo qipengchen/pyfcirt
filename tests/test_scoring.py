@@ -8,11 +8,13 @@ from pytensor.graph.traversal import ancestors
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.helpers import (
-    labelled_point,
-    mixed_inputs,
-    mixed_model,
-    workflow_point,
+from tests.factories.inputs import mixed_inputs, mixed_model, pair_input
+from tests.factories.samples import labelled_point, supplied_posterior, workflow_point
+from tests.factories.scoring import (
+    attach_prior_draws,
+    gtum_block_effect_model,
+    gtum_fixed_point,
+    pair_responses,
 )
 
 
@@ -132,7 +134,7 @@ def test_partial_scoring_density_and_gradient_match_enumerated_complete_orders(
     import pandas as pd
     from numpy.testing import assert_allclose
 
-    from tests._reference_mgppm import partial_logp
+    from tests.reference.mgppm import partial_logp
 
     size = len(order)
     statements = [f"s{i}" for i in range(size)]
@@ -369,8 +371,6 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
 
 
 def test_scoring_parameter_selection_prioritizes_explicit_then_fixed_then_posterior():
-    from tests.helpers import supplied_posterior
-
     reference = mixed_model()
     responses = {
         name: data.responses for name, data in zip(("fc", "items"), mixed_inputs(), strict=True)
@@ -479,8 +479,6 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     from pytensor.graph.replace import graph_replace
     from pytensor.graph.traversal import ancestors
 
-    from tests.helpers import supplied_posterior
-
     reference = fc.Model(
         fc.PreparedData.from_inputs(mixed_inputs(), theta_parameterization="noncentered")
     )
@@ -505,8 +503,11 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     reference.idata.to_netcdf(tmp_path / "optional-noncentered.nc", engine="h5netcdf")
     restored = fc.Model(reference.prepared)
     with xr.open_datatree(tmp_path / "optional-noncentered.nc", engine="h5netcdf") as stored:
-        if "posterior" in stored:
-            restored.attach_samples(stored.load())
+        assert set(stored.groups) == set(restored.idata.groups) | {"/posterior"}
+        xr.testing.assert_identical(
+            stored.posterior.to_dataset(), reference.idata.posterior.to_dataset()
+        )
+        restored.attach_samples(stored.load())
     assert restored.prepared.parameters.population.theta_parameterization == "noncentered"
     assert restored.build()["theta_raw"] in restored.build().free_RVs
     xr.testing.assert_allclose(fc.parameter_point(restored).theta, point.theta)
@@ -542,16 +543,19 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     with xr.open_datatree(
         tmp_path / "optional-noncentered-scoring.nc", engine="h5netcdf"
     ) as stored:
-        if "posterior" in stored:
-            rescored.attach_samples(stored.load())
+        assert set(stored.groups) == set(rescored.idata.groups)
+        assert "posterior" not in stored
+        xr.testing.assert_identical(
+            stored.fixed_parameters.to_dataset(),
+            scored.prepared.result_metadata["fixed_parameters"],
+        )
+        xr.testing.assert_identical(stored.design.to_dataset(), scored.prepared.design_dataset)
     assert rescored.prepared.parameters.population.theta_parameterization == "noncentered"
     assert {rv.name for rv in rescored.build().free_RVs} == {"theta_raw"}
 
 
 def test_new_person_gtum_scoring_preserves_native_person_effect_shape(tmp_path):
     import pandas as pd
-
-    from tests.test_simulation import gtum_block_effect_model, gtum_fixed_point
 
     model = gtum_block_effect_model()
     parameters = gtum_fixed_point(model)
@@ -585,8 +589,13 @@ def test_new_person_gtum_scoring_preserves_native_person_effect_shape(tmp_path):
     scored.idata.to_netcdf(tmp_path / "gtum-person-effect.nc", engine="h5netcdf")
     restored = fc.Model(scored.prepared)
     with xr.open_datatree(tmp_path / "gtum-person-effect.nc", engine="h5netcdf") as stored:
-        if "posterior" in stored:
-            restored.attach_samples(stored.load())
+        assert set(stored.groups) == set(restored.idata.groups)
+        assert "posterior" not in stored
+        xr.testing.assert_identical(
+            stored.fixed_parameters.to_dataset(),
+            scored.prepared.result_metadata["fixed_parameters"],
+        )
+        xr.testing.assert_identical(stored.design.to_dataset(), scored.prepared.design_dataset)
     assert restored.prepared.cohort.people.tolist() == [7, 8]
     assert restored.build()["person_block_effect"].type.shape == (2,)
 
@@ -596,7 +605,6 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     from pytensor.graph.traversal import ancestors
 
     from pyfcirt.data import prepare
-    from tests.data.test_schema import pair_input
 
     source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
     reference = fc.Model(fc.PreparedData.from_inputs(source))
@@ -821,19 +829,18 @@ def test_shared_correlation_mean_requires_admissible_joint_point():
 
 
 def test_failed_approximation_application_preserves_reference(monkeypatch):
-    from tests.data.test_schema import pair_input
-    from tests.test_posterior_approximation import _attach_draws, _responses
-
     source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
     reference = fc.Model(source)
     graph = reference.build()
     (intercept,) = set(graph.free_RVs).intersection(ancestors([graph["statement_intercept"]]))
-    _attach_draws(reference, [intercept.name, "covariance"], seed=61)
+    attach_prior_draws(reference, [intercept.name, "covariance"], seed=61)
     prior = reference.posterior_approximation(var_names=[intercept.name], random_seed=62)
     before = reference.idata.copy(deep=True)
     fixed = prior.fixed_parameters.copy(deep=True)
     nodes = dict(graph.named_vars)
-    scored = reference.score_model(_responses("new"), calibration="posterior", approximation=prior)
+    scored = reference.score_model(
+        pair_responses("new"), calibration="posterior", approximation=prior
+    )
 
     def fail(self, candidate, fixed):
         assert candidate is not graph

@@ -26,7 +26,15 @@ from pyfcirt.models.graph import ParameterFactory
 from pyfcirt.models.priors import same_prior
 from pyfcirt.models.specification import regression_defaults
 from pyfcirt.runtime import model_runtime
-from tests.helpers import replay_design, runtime_snapshot, supplied_posterior
+from tests.assertions import assert_same_preparation, runtime_snapshot
+from tests.factories.inputs import (
+    expand_responses,
+    item_design,
+    mixed_inputs,
+    mixed_model,
+    replay_design,
+)
+from tests.factories.samples import supplied_posterior, workflow_point
 
 
 def _normal_arguments(prior):
@@ -62,8 +70,6 @@ def test_model_declarations_keep_unavailable_regression_targets_rejected(
 
 
 def test_scaled_statement_effect_keeps_its_original_regression_exclusion(graph_builds):
-    from tests.helpers import mixed_inputs
-
     source = replace(mixed_inputs()[0], model=fc.TIRT())
     analysis = fc.Model(fc.PreparedData.from_inputs(source))
     prepared = analysis.prepared
@@ -454,8 +460,6 @@ def test_item_trait_pools_exclude_fixed_and_inactive_slots(formulae):
 def test_loading_slope_defaults_follow_target_role_and_explicit_priors_take_precedence(
     formulae, channel, family, standardize
 ):
-    from tests.helpers import mixed_inputs
-
     base = getattr(pm, family).dist(
         mu=0.4, sigma=0.8, **{"lower": 0} if family == "TruncatedNormal" else {}
     )
@@ -584,7 +588,7 @@ def test_mixed_location_sides_resolve_noncentering_per_role(formulae, noncentere
 @pytest.mark.parametrize("key", ["loading_magnitude", "intercept"])
 def test_residual_priors_and_fixed_values_apply_to_all_pools(formulae, residual_sd, key):
     source = item_input(
-        pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}),
+        item_design("abc"),
         model=fc.DichotomousIRT(priors={key: pm.Normal.dist(mu=0, sigma=1)}),
     )
     source = replace(
@@ -873,17 +877,13 @@ def test_pairwise_dif_keeps_joint_pools_and_replays_category_labels(formulae, cu
 
 def test_dif_summary_uses_common_baseline_and_held_predictor_on_parameter_scale(formulae):
     from pyfcirt.analysis.dif import summarize_dif
-    from tests.helpers import supplied_posterior
 
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame(
         {"person_id": ["p1", "p2", "p3", "p4"], "site": ["A", "A", "B", "B"], "x": [0, 1, 0, 1]}
     )
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    source = expand_responses(source, people.person_id)
+    model = fc.Model(source)
     target = ("items", "loading_magnitude")
     terms = [
         (target, fc.Regression(name, people, id="person_id", priors={"common": pm.Normal.dist()}))
@@ -928,15 +928,12 @@ def test_dif_terms_bind_independent_native_coefficients_from_one_template(
 ):
     from pyfcirt.covariates import spike_slab
 
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame(
         {"person_id": list("pqrs"), "site": ["A", "A", "B", "B"], "language": ["en", "fr"] * 2}
     )
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    source = expand_responses(source, people.person_id)
+    model = fc.Model(source)
     templates = []
     owner, attribute = (pm.Laplace, "dist") if law == "laplace" else (spike_slab, "spike_and_slab")
     original = getattr(owner, attribute)
@@ -981,7 +978,6 @@ def test_dif_alignment_validates_each_source_once_and_reuses_equal_ids(formulae,
     from unittest.mock import Mock
 
     from pyfcirt.data import regressions
-    from tests.helpers import mixed_model
 
     prepared = mixed_model().prepared
     people = pd.DataFrame(dict(person_id=[2, 1], x=[1, 0]))
@@ -1013,7 +1009,7 @@ def test_dif_alignment_validates_each_source_once_and_reuses_equal_ids(formulae,
 
 
 def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame(
         {
             "person_id": [f"p{i}" for i in range(8)],
@@ -1022,11 +1018,8 @@ def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
             "age": [25, 44, 21, 35, 40, 30, 19, 56],
         }
     )
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    source = expand_responses(source, people.person_id)
+    model = fc.Model(source)
     with pytest.raises(ValueError, match="base model provides the intercept"):
         model.add_dif_terms(
             "items.intercept",
@@ -1082,6 +1075,7 @@ def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
     assert np.isfinite(result["mean"]).all()
 
     new_features = people.iloc[[2, 4]].assign(person_id=["new-zh", "new-en"])
+    responses = source.responses.frame
     new_responses = responses.loc[responses.person_id.isin(["p2", "p4"])].assign(
         person_id=lambda frame: frame.person_id.map({"p2": "new-zh", "p4": "new-en"})
     )
@@ -1098,7 +1092,7 @@ def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
 
 
 def test_dif_summary_encodes_only_profiles_used_by_each_target(formulae, monkeypatch):
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame(
         {
             "person_id": list("abcdef"),
@@ -1106,11 +1100,8 @@ def test_dif_summary_encodes_only_profiles_used_by_each_target(formulae, monkeyp
             "language": ["en", "en", "zh", "zh", "zh", "zh"],
         }
     )
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    source = expand_responses(source, people.person_id)
+    model = fc.Model(source)
     model.add_dif_terms(
         "items.loading_magnitude", person_data=people, groups=[("site", "language")]
     )
@@ -1248,11 +1239,8 @@ def test_tirt_dif_formula_anchors_and_population_registration(formulae):
 def test_dif_pairwise_formula_and_invalid_anchors_are_atomic(formulae):
     people = pd.DataFrame({"person_id": [1, 2, 3], "site": ["A", "B", "C"]})
     source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["T"] * 2}))
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    source = expand_responses(source, people.person_id)
+    model = fc.Model(source)
     model.add_dif_terms(
         "items.intercept",
         person_data=people,
@@ -1270,13 +1258,10 @@ def test_dif_pairwise_formula_and_invalid_anchors_are_atomic(formulae):
 
 
 def test_dif_rank_check_respects_disjoint_anchors(formulae):
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame({"person_id": [1, 2], "site": ["A", "B"]})
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    source = expand_responses(source, people.person_id)
+    model = fc.Model(source)
     for formula, anchor in (("site", "a"), ("1 + site", "b")):
         model.add_dif_terms(
             {"items.intercept": {"anchors": [anchor]}}, person_data=people, formula=formula
@@ -1293,17 +1278,13 @@ def test_dif_rank_check_respects_disjoint_anchors(formulae):
 
 @pytest.mark.parametrize("categorical", [False, True])
 def test_dif_reference_and_prior_use_fitted_predictor_type(formulae, categorical):
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame(
         {"person_id": [1, 2, 3, 4], "site": [1, 1, 0, 0], "language": ["en", "fr"] * 2}
     )
     if categorical:
         people["site"] = pd.Categorical(people.site, categories=[1, 0])
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    source = replace(source, responses=replace(source.responses, frame=responses))
+    source = expand_responses(source, people.person_id)
     model = fc.Model().set_population(group="site", reference_group=0, person_data=people)
     model.prepare(source)
     formula = "1 + (site)"
@@ -1332,18 +1313,16 @@ def test_dif_reference_and_prior_use_fitted_predictor_type(formulae, categorical
     ("n_people", "n_groups", "expected"), [(8, 2, 0.30), (8, 4, 0.15), (32, 2, 0.60)]
 )
 def test_truncated_dif_loading_strength_uses_fitted_design(formulae, n_people, n_groups, expected):
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     ids = np.arange(1, n_people + 1)
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in ids], ignore_index=True
-    )
+    source = expand_responses(source, ids)
     people = pd.DataFrame(
         {
             "person_id": np.arange(1, n_people + 2),
             "site": pd.Categorical([*(f"G{i % n_groups}" for i in ids), "unused"]),
         }
     )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    model = fc.Model(source)
     loading, intercept = "items.loading_magnitude", "items.intercept"
 
     def strengths():
@@ -1396,13 +1375,10 @@ def test_dif_partial_replacement_removes_only_replaced_anchors(formulae, all_tir
 
 
 def test_dif_default_contrasts_respect_each_targets_fitted_levels(formulae):
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame({"person_id": list("abcdef"), "site": list("AABBCC")})
-    responses = pd.concat(
-        [source.responses.frame.assign(person_id=person) for person in people.person_id],
-        ignore_index=True,
-    )
-    model = fc.Model(replace(source, responses=replace(source.responses, frame=responses)))
+    source = expand_responses(source, people.person_id)
+    model = fc.Model(source)
     model.add_dif_terms("items.loading_magnitude", person_data=people, groups="site")
     model.add_dif_terms("items.intercept", person_data=people.replace({"C": "B"}), groups="site")
     prior = fc.prior_predictive(model, draws=3, random_seed=19, store=False)
@@ -1424,8 +1400,6 @@ def test_dif_default_contrasts_respect_each_targets_fitted_levels(formulae):
 
 
 def test_mixed_measurement_dif_can_share_covariates_with_theta(formulae):
-    from tests.helpers import mixed_inputs
-
     people = pd.DataFrame(
         {
             "person_id": np.arange(1, 9),
@@ -1508,7 +1482,7 @@ def test_available_covariate_targets_follow_mixed_design_and_fixed_roles(formula
         blocks={"three": {"model": fc.GTUM()}, "other": source.blocks["other"]},
     )
     item = item_input(
-        pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}),
+        item_design("ab"),
         model=fc.DichotomousIRT(kind="1PL"),
     )
     model = fc.Model().prepare((source, item))
@@ -1781,7 +1755,7 @@ def test_reversed_pair_ids_preserve_features_and_duplicate_pairs_fail(formulae, 
 
 
 def test_rank_deficient_design_and_unknown_coefficient_prior_fail_before_graph(formulae):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     features = pd.DataFrame({"item": list("abc"), "x": [-1.0, 0.0, 1.0], "twice": [-2.0, 0.0, 2.0]})
     state = fc.PreparedData.from_inputs(source)
     with pytest.raises(ValueError, match="linearly dependent"):
@@ -2094,7 +2068,7 @@ def test_design_requires_training_dataset_and_valid_intercept_spec(interaction_d
     ],
 )
 def test_target_specific_regression_contracts_fail_before_build(formulae, target, options, error):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     features = pd.DataFrame({"item": list("abc"), "other": list("abc"), "x": [-1.0, 0.0, 1.0]})
     spec = fc.Regression("x", features, **({"id": "item"} | options))
     with pytest.raises(error):
@@ -2102,7 +2076,7 @@ def test_target_specific_regression_contracts_fail_before_build(formulae, target
 
 
 def test_parameter_updates_share_frozen_response_and_batch_arrays(formulae, monkeypatch):
-    source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
+    source = item_input(item_design("ab"))
     people = pd.DataFrame({"person_id": ["p1", "p2"], "site": ["A", "B"]})
     answers = pd.concat(
         [source.responses.frame.assign(person_id=person) for person in people.person_id],
@@ -2138,7 +2112,7 @@ def test_parameter_updates_share_frozen_response_and_batch_arrays(formulae, monk
 
 
 def test_regression_preparation_appends_without_refitting_existing_records(formulae, monkeypatch):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     state = fc.PreparedData.from_inputs(source)
     features = pd.DataFrame({"item": list("abc"), "x": [-1.0, 0.0, 1.0]})
     spec = fc.Regression("x", features, id="item")
@@ -2197,8 +2171,6 @@ def test_regression_preparation_appends_without_refitting_existing_records(formu
 
 @pytest.mark.parametrize("result_group", ["posterior", "estimates", "fixed_parameters"])
 def test_regression_binder_rejects_fitted_or_fixed_states(formulae, result_group):
-    from tests.helpers import mixed_inputs, mixed_model, workflow_point
-
     model = mixed_model()
     point = workflow_point(model)
     if result_group == "fixed_parameters":
@@ -2225,7 +2197,7 @@ def test_regression_binder_rejects_fitted_or_fixed_states(formulae, result_group
 
 
 def test_regression_binder_failed_batch_leaves_all_prior_records_unchanged(formulae):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     spec = fc.Regression("1", pd.DataFrame({"id": list("abc")}), id="id")
     frozen = prepare_regressions(
         fc.PreparedData.from_inputs(source), {("items", "intercept"): spec}
@@ -2242,7 +2214,7 @@ def test_regression_binder_failed_batch_leaves_all_prior_records_unchanged(formu
 @pytest.mark.parametrize("prior", [pm.StudentT.dist(nu=5), pm.Normal.dist(tau=1)])
 def test_item_regression_replaces_arbitrary_ordinary_native_law(formulae, prior):
     source = item_input(
-        pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}),
+        item_design("abc"),
         model=fc.DichotomousIRT(priors={"intercept": prior}),
     )
     spec = fc.Regression("1", pd.DataFrame({"item": list("abc")}), id="item")
@@ -2312,8 +2284,6 @@ def test_native_residual_prior_and_shared_item_entities_are_retained(formulae):
 
 
 def test_intercept_pools_keep_rank_and_graded_prior_roles_separate(formulae):
-    from tests.helpers import mixed_inputs
-
     source = mixed_inputs()[0]
     answers = source.responses.frame.copy(deep=True)
     pair = answers.block_id.eq("pair")
@@ -2338,7 +2308,7 @@ def test_intercept_pools_keep_rank_and_graded_prior_roles_separate(formulae):
 
 @pytest.mark.parametrize("custom_ids", [False, True])
 def test_public_regression_strings_and_mapping_share_frozen_designs(formulae, custom_ids):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     source = replace(
         source,
         responses=fc.ResponseTable(
@@ -2383,7 +2353,6 @@ def test_public_regression_strings_and_mapping_share_frozen_designs(formulae, cu
         id_columns={"person": person_id, "item": item_id},
         regression_options={"items.loading_magnitude": settings},
     )
-    from tests.helpers import assert_same_preparation
 
     assert_same_preparation(prepared, string_model.prepared)
     for actual, expected in zip(
@@ -2439,7 +2408,7 @@ def test_public_threshold_regression_uses_default_ordered_pair_columns(formulae)
     ],
 )
 def test_public_regression_declaration_rejects_mixed_or_invalid_inputs(formulae, problem, error):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     items = pd.DataFrame({"item_id": list("abc"), "x": [-1.0, 0.0, 1.0]})
     model = fc.Model(fc.PreparedData.from_inputs(source))
     formula = "items.intercept ~ x"
@@ -2676,8 +2645,6 @@ def test_model_update_transaction_preserves_cache_and_outputs_on_failure(formula
 
 
 def test_replacing_regressions_keeps_other_owned_axes_in_a_mixed_grouped_model(formulae):
-    from tests.helpers import mixed_inputs
-
     inputs = tuple(
         replace(
             source,
@@ -2845,7 +2812,6 @@ def test_removed_ambiguous_regression_names_are_rejected(old_name):
 
 def test_first_regression_preparation_compiles_and_publishes_once(formulae, monkeypatch):
     from pyfcirt.data import prepare
-    from tests.helpers import mixed_inputs
 
     constructed, compiled = [], []
     post_init = fc.PreparedData.__post_init__
@@ -2874,8 +2840,6 @@ def test_first_regression_preparation_compiles_and_publishes_once(formulae, monk
 
 
 def test_factory_mapping_retains_population_groups_and_final_fixed_coefficients(formulae):
-    from tests.helpers import mixed_inputs, workflow_point
-
     people = pd.DataFrame({"person_id": [1, 2], "age": [10.0, 30.0]})
     regressions = {"theta": fc.Regression("age", people, id="person_id")}
     inputs = mixed_inputs()
@@ -3058,7 +3022,7 @@ def test_factory_person_id_forms_retain_group_and_formula_alignment(
     monkeypatch.setattr(design, "align_rows", count_alignment)
     monkeypatch.setattr(covariate_design, "align_rows", count_alignment)
     monkeypatch.setattr(regressions, "match_rows", count_match)
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     source = replace(
         source,
         responses=replace(
@@ -3105,7 +3069,7 @@ def test_factory_person_id_forms_retain_group_and_formula_alignment(
 
 
 def test_generation_factory_binds_regressions_simulates_and_validates_final_point(formulae):
-    source = item_input(pd.DataFrame({"item_id": list("abc"), "trait": ["A"] * 3}))
+    source = item_input(item_design("abc"))
     source = replace(
         source,
         responses=fc.ResponseTable(
@@ -3226,8 +3190,6 @@ def test_all_feature_tables_align_by_typed_entity_identity(formulae):
 
 @pytest.mark.parametrize("first", ["baseline", "dif", "prior"])
 def test_incremental_baseline_dif_replacement_matrix(formulae, first):
-    from tests.helpers import mixed_model
-
     model = mixed_model()
     items = pd.DataFrame({"item_id": ["pair", "ordinal"]})
     people = pd.DataFrame(dict(person_id=[1, 2], site=["A", "B"]))
@@ -3256,8 +3218,6 @@ def test_incremental_baseline_dif_replacement_matrix(formulae, first):
 
 
 def test_reserved_intercept_feature_never_disappears(formulae):
-    from tests.helpers import mixed_model
-
     model = mixed_model()
     people = pd.DataFrame(dict(person_id=[1, 2], Intercept=[0, 1], x=[2, 3]))
     items = pd.DataFrame(dict(item_id=["a", "b", "c"], Intercept=[3, 5, 9], x=[1, 3, 8]))
@@ -3312,8 +3272,6 @@ def test_constant_numeric_reference_rejected_despite_roundoff(formulae, center, 
 
 @pytest.mark.parametrize("mode", ["centered", "noncentered", "hierarchical"])
 def test_residual_sd_prior_requires_positive_support(formulae, mode):
-    from tests.helpers import mixed_model
-
     model = mixed_model()
     people = pd.DataFrame(dict(person_id=[1, 2], site=["A", "B"]))
     items = pd.DataFrame(dict(item_id=["pair", "ordinal"]))
@@ -3362,8 +3320,6 @@ def test_residual_sd_prior_requires_positive_support(formulae, mode):
 
 @pytest.mark.parametrize("law", ["pairwise_l1", "truncated_l1"])
 def test_numeric_pairwise_fallback_handles_explicit_options(formulae, law):
-    from tests.helpers import mixed_model
-
     people = pd.DataFrame(dict(person_id=[1, 2], x=[1, 5], site=["A", "B"]))
     model = mixed_model()
 
@@ -3442,8 +3398,6 @@ def test_partial_replacement_preserves_multidimensional_prior_batch(formulae):
 
 
 def test_shared_dif_cross_trait_pool_has_truthful_metadata(formulae):
-    from tests.helpers import mixed_model
-
     model = mixed_model()
     people = pd.DataFrame(dict(person_id=[1, 2], site=["A", "B"]))
     model.add_dif_terms(
@@ -3467,8 +3421,6 @@ def test_shared_dif_cross_trait_pool_has_truthful_metadata(formulae):
 
 
 def test_marginal_toggle_reuses_unchanged_preparation(formulae):
-    from tests.helpers import mixed_model
-
     model = mixed_model()
     people = pd.DataFrame(dict(person_id=[1, 2], x=[0, 2]))
     model.add_regressions("theta ~ x", person_data=people)
@@ -3490,8 +3442,6 @@ def test_marginal_toggle_reuses_unchanged_preparation(formulae):
     "sigma", [-1.0, 0.0, np.inf, np.nan, [1.0, 0.0], [1.0, np.inf], [0.6, 1.5]]
 )
 def test_noncentered_normal_rejects_invalid_native_scale(formulae, sigma):
-    from tests.helpers import mixed_inputs
-
     state = fc.PreparedData.from_inputs(mixed_inputs()[1])
     spec = fc.Regression(
         "x",

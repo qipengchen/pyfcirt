@@ -45,19 +45,35 @@ response unit, category law, parameter scale and nuisance conditioning.
   new reference execution, rather than historical Stan output or a posterior
   comparison. It follows the [GTUM article](https://doi.org/10.1177/10944281231210481).
   Native tests compare every probability, all graded log values and binary log
-  values with reference probabilities in `[1e-6, 1-1e-6]`. Full strict-log failure
-  diagnostics remain separate: the original binary source uses subtractive
-  complements that can lose tail-log precision. A stable scalar logistic-interval
-  equation supplies an additional independent log-value check. The two cases in
-  `test_gtum.py` record diagnostic counts and any strict-log failures in JUnit;
-  ordinary tests neither install nor execute Stan.
+  values with reference probabilities in `[1e-6, 1-1e-6]`. The original binary
+  source uses subtractive complements that can lose tail-log precision. A stable
+  scalar logistic-interval equation independently checks all 504 log values in
+  `test_conditional_mode.py`. Ordinary tests read the frozen outputs without Stan.
 
-External conditional information checks live in `test_information_references.py`.
-Native analytic/derivative/missingness checks remain in `test_information.py`;
-the standalone joint Gaussian ranking calculation has `test_tirt_information.py`.
+External conditional and joint Gaussian ranking information checks live in
+`test_information_references.py`. Native analytic, derivative and missingness
+checks live in `test_information.py` and Gaussian order-region checks in
+`models/test_tirt_rank.py`.
 
 - `betareg_information.json`: original pinned betareg expected mean-coefficient
   information from unmodified R fitfun/hessfun expressions evaluated at fixed
   coefficients. Covers logit/probit links and three fixed precision values;
   retains per-response and summed matrices. Precision is conditioned on, not
   eliminated through a nuisance-parameter inverse. No optimization or MCMC.
+
+## Independent equations and archives
+
+The scalar MGPPM reference in `mgppm.py` enumerates compatible one-based orders.
+The enumeration and gradient checks in `models/test_event_probabilities.py`
+cover the linear, GGUM and partial-event equations formerly in `composition.py`.
+`sequential.py` also computes the successive-choice products independently.
+
+`rankings.py` retains `normal_ranking_event` from revision `a09ff20` as an archived
+derivation. It obtains iid Gaussian event probabilities by symmetry and mean
+derivatives by quadrature of normal order statistics. The active regional
+integration checks use different methods. Only `order_arrays` from that module
+is used by the current suite.
+
+`legacy_shared_mixed.json`, `lkj_pymc632.json`, `r2jags_source.json` and
+`r2jags_dic.R` preserve historical mixed-model outputs, LKJ cases and R2jags
+source and post-processing provenance. They have no active ordinary test consumer.

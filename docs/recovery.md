@@ -3,10 +3,9 @@
 Population parameter recovery is separate statistical validation that must be
 requested explicitly. It does not run in ordinary pytest or CI. The default suite
 retains fixed-parameter probability/gradient checks, observable-design checks and
-labelled summary checks without
-fitting a population model. Enable
-long tests explicitly using `--run-recovery -m recovery`; see the
-[testing guide](testing.md) for their exact scope and limits.
+labelled summary checks without fitting a population model. The `recovery` marker
+is reserved. See the [testing guide](testing.md) for how to plan a separate
+recovery investigation.
 
 Defined or collected conditions are not completed runs. Check the saved sampling,
 diagnostic and recovery reports before claiming a condition passed. Run each

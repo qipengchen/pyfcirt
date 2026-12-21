@@ -8,7 +8,8 @@ from numpy.testing import assert_allclose
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.helpers import mixed_model
+from tests.factories.inputs import mixed_inputs, mixed_model, pair_input
+from tests.factories.samples import supplied_posterior, workflow_point
 
 
 def test_native_prediction_same_cached_graph_and_stored_probabilities(supplied_model):
@@ -116,8 +117,6 @@ def test_covariate_ancestors_do_not_change_forward_likelihood_given_final_nodes(
 ):
     import pymc as pm
 
-    from tests.helpers import mixed_inputs, supplied_posterior, workflow_point
-
     model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()))
     model.add_regressions(
         {
@@ -164,11 +163,11 @@ def test_covariate_ancestors_do_not_change_forward_likelihood_given_final_nodes(
 
 
 @pytest.mark.parametrize("draws", [0, -1, True, 1.5])
-def test_prior_draw_count_rejected_before_graph(draws, monkeypatch):
+def test_prior_draw_count_rejected_before_graph(draws, graph_builds):
     model = mixed_model()
-    monkeypatch.setattr(model, "build", lambda: pytest.fail("invalid input built graph"))
     with pytest.raises(ValueError, match="positive integer"):
         fc.prior_predictive(model, draws=draws)
+    graph_builds.assert_not_called()
 
 
 def test_log_likelihood_matches_direct_native_event_logp(supplied_model):
@@ -223,8 +222,6 @@ def test_pooled_likelihood_keeps_joint_comparison_and_beta_units_without_augment
     import pandas as pd
     import pymc as pm
     from scipy.stats import beta
-
-    from tests.helpers import supplied_posterior
 
     groups = {"joint": [11, 12, 13], "comparison": [21, 22, 23], "continuous": [31, 32]}
     design = pd.DataFrame(
@@ -317,9 +314,6 @@ def test_native_partial_likelihood_retains_true_obs_labels_and_reuses_cached_bat
     import pandas as pd
     import pymc as pm
 
-    from tests.data.test_schema import pair_input
-    from tests.helpers import supplied_posterior
-
     forced_choice = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 1.1}))
     items = fc.ItemInput(
         {"traits": {"A": ["item"]}},
@@ -395,8 +389,6 @@ def test_parameter_point_averages_final_covariance_and_selects_labelled_joint_dr
 
 def test_long_posterior_mean_keeps_structural_anchors_exact_for_new_person_scoring():
     import pandas as pd
-
-    from tests.helpers import supplied_posterior
 
     answers = pd.DataFrame(
         {
@@ -649,8 +641,6 @@ def test_partial_ranking_with_different_pairs_has_distinct_predictive_support(tm
 
 
 def test_parameter_point_reads_fixed_global_parameters_without_reconstructing_draws(supplied_model):
-    from tests.helpers import mixed_inputs, supplied_posterior
-
     point = fc.parameter_point(supplied_model)
     fixed = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
     supplied_posterior(fixed, point[["theta"]], inference_method="mcmc")
@@ -663,7 +653,6 @@ def test_parameter_point_reads_fixed_global_parameters_without_reconstructing_dr
 
 def test_fixed_graph_roots_cannot_be_overridden_by_extra_posterior_values(supplied_model):
     from pyfcirt.analysis.prediction import native_forward
-    from tests.helpers import mixed_inputs, supplied_posterior
 
     point = fc.parameter_point(supplied_model)
     fixed = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
@@ -695,8 +684,6 @@ def test_fixed_graph_roots_cannot_be_overridden_by_extra_posterior_values(suppli
 def test_attachment_rejects_conflicting_fixed_entries_atomically(
     supplied_model, fixed_analysis, graph_builds
 ):
-    from tests.helpers import mixed_inputs
-
     point = fc.parameter_point(supplied_model)
     model = fc.Model(
         fc.PreparedData.from_inputs(
@@ -716,8 +703,6 @@ def test_attachment_rejects_conflicting_fixed_entries_atomically(
 def test_attachment_checks_full_calibration_conditions_as_well_as_structural_entries(
     supplied_model, graph_builds
 ):
-    from tests.helpers import mixed_inputs
-
     point = fc.parameter_point(supplied_model)
     model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
     posterior = point.expand_dims(chain=[0], draw=[0, 1])

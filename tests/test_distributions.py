@@ -18,6 +18,7 @@ from pyfcirt.covariates.pairwise import PairwiseL1
 from pyfcirt.models import dist, likert, mgppm, sequential
 from pyfcirt.models.thurstonian import gtum, rank, tirt
 from pyfcirt.runtime import model_runtime
+from tests.factories.samples import labelled_point
 from tests.reference.likert import subjective_log_probs
 from tests.reference.rankings import order_arrays
 from tests.reference.sequential import scalar_odds, scalar_probabilities
@@ -167,7 +168,6 @@ def test_native_four_pl_builds_ordered_asymptotes_and_fixed_scoring_target(fixed
     import pandas as pd
 
     import pyfcirt as fc
-    from tests.helpers import labelled_point
 
     answers = fc.ResponseTable(
         pd.DataFrame({"person_id": [1, 2], "item_id": ["a", "a"], "response": [0, 1]}),
@@ -196,12 +196,13 @@ def test_native_four_pl_builds_ordered_asymptotes_and_fixed_scoring_target(fixed
         )
         model = fc.score_model(model, answers, parameters=point)
     graph = model.build()
-    assert np.isfinite(graph.compile_logp(mode="JAX")(graph.initial_point(random_seed=91)))
+    logp = graph.compile_logp(mode="JAX")
+    assert np.isfinite(logp(graph.initial_point(random_seed=91)))
     blocks = {block.kind: block for block in model.prepared.parameters.blocks}
     upper_rv = graph.named_vars.get(f"_parameter_{blocks['upper_asymptote'].binding_id}_raw")
     assert (upper_rv in graph.free_RVs) is not fixed
     if not fixed:
-        logp, gradient = graph.compile_logp(mode="JAX"), graph.compile_dlogp(mode="JAX")
+        gradient = graph.compile_dlogp(mode="JAX")
         for lower, upper in ((0.6, 0.9), (0.05, 0.3)):
             point = graph.initial_point(random_seed=91)
             lower_rv = graph[f"_parameter_{blocks['lower_asymptote'].binding_id}_raw"]

@@ -131,16 +131,13 @@ def test_valid_outside_support_proposals_and_numeric_failures_are_distinct(inval
 
 
 def test_original_executed_stan_binary_and_graded_likelihood_values():
-    import json
-    from pathlib import Path
+    from tests.reference import load_reference_json
+    from tests.reference.thurstonian import gtum_log_probs
 
-    reference = json.loads(
-        (Path(__file__).parent / "reference/gtum_stan_likelihood.json").read_text()
-    )
+    reference = load_reference_json("gtum_stan_likelihood.json")
     groups = {group["name"]: group for group in reference["groups"]}
     pairs = reference["conventions"]["pairs_zero_based"]
     contract = reference["numerical_contract"]
-    from tests.reference.thurstonian import gtum_log_probs
 
     for row in reference["results"]:
         group = groups[row["group"].removesuffix("_whole")]

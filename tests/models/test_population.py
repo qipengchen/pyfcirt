@@ -11,7 +11,8 @@ from pyfcirt.covariates.design import fit_design
 from pyfcirt.data.design import apply_groups, fit_groups
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.runtime import model_runtime
-from tests.helpers import mixed_inputs, replay_design
+from tests.factories.inputs import mixed_inputs, replay_design
+from tests.factories.samples import labelled_point, supplied_posterior, workflow_point
 
 
 def test_person_predictors_align_by_typed_id_and_center_from_training_data():
@@ -252,7 +253,6 @@ def test_frozen_person_recipe_reuses_training_scale_and_rejects_new_levels():
 def test_group_scale_defaults_and_only_nonreference_sd_is_free(
     theta_residual_scale, theta_correlation
 ):
-
     people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
     options = {}
     options["theta_residual_scale"] = theta_residual_scale
@@ -295,8 +295,6 @@ def test_group_scale_defaults_and_only_nonreference_sd_is_free(
 
 def test_fixed_scoring_binds_population_reports_from_shared_correlation():
     from pytensor.tensor import TensorConstant
-
-    from tests.helpers import labelled_point, supplied_posterior
 
     source = mixed_inputs()[1]
     people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
@@ -545,8 +543,6 @@ def test_group_regression_requires_theta_without_repeating_group_indicators(case
 
 @pytest.mark.parametrize("centered", [[], ["A"], ["B"], ["B", "A"]])
 def test_explicit_trait_partition_builds_and_survives_scoring_and_generation(centered):
-    from tests.helpers import workflow_point
-
     inputs = mixed_inputs()
     model = fc.Model(
         fc.PreparedData.from_inputs(

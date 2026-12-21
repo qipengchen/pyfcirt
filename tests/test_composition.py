@@ -9,6 +9,8 @@ from scipy.stats import norm
 
 from pyfcirt.models.thurstonian.tirt import TIRTDistribution
 from pyfcirt.runtime import model_runtime
+from tests.factories.inputs import graded_input, mixed_inputs, mixed_model, pair_input
+from tests.factories.samples import labelled_point, supplied_posterior, workflow_point
 
 
 @pytest.mark.parametrize("law", ["1PL", "2PL", "3PL", "4PL", "GPCM", "GGUM"])
@@ -21,7 +23,6 @@ def test_item_graph_prunes_zero_q_inputs_preserving_dense_values_and_gradients(l
     import xarray as xr
 
     import pyfcirt as fc
-    from tests.helpers import labelled_point
 
     spec = fc.DichotomousIRT(kind=law) if law.endswith("PL") else getattr(fc, law)()
     source = fc.ItemInput(
@@ -177,8 +178,6 @@ def test_ordinary_parameter_extension_reuses_preparation_graph_summary_and_scori
     import pyfcirt as fc
     from pyfcirt.models.mgppm import MGPPMDistribution
     from pyfcirt.models.specification import _normal_role, _Parameter
-    from tests.data.test_schema import pair_input
-    from tests.helpers import labelled_point, supplied_posterior
 
     monkeypatch.setattr(
         fc.MGPPM,
@@ -247,7 +246,6 @@ def test_heterogeneous_gaussian_rank_shares_theta_and_has_distinct_evaluation_ev
     from pytensor.graph.traversal import ancestors
 
     import pyfcirt as fc
-    from tests.helpers import mixed_inputs
 
     forced_choice, items = mixed_inputs()
     design = forced_choice.design
@@ -332,8 +330,6 @@ def test_gaussian_rank_build_and_fit_keep_marginal_integration_out_of_calibratio
 
     import pyfcirt as fc
     from pyfcirt.models.thurstonian import rank
-    from tests.data.test_schema import pair_input
-    from tests.helpers import labelled_point
 
     def forbidden(*args, **kwargs):
         raise AssertionError("Marginal integration entered calibration build or fit")
@@ -412,8 +408,6 @@ def test_point_cache_precision_and_shared_graph_isolation(monkeypatch):
 
     import pytensor
 
-    from tests.helpers import mixed_model, workflow_point
-
     model = mixed_model()
     point = workflow_point(model)
     graph = model_runtime(model).bindings
@@ -439,8 +433,6 @@ def test_failed_evaluation_output_registration_is_atomic():
     from dataclasses import replace
 
     import pyfcirt as fc
-    from tests.data.test_schema import graded_input
-    from tests.helpers import mixed_inputs
 
     beta = replace(
         graded_input(0.5, beta=True),

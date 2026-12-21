@@ -29,8 +29,8 @@ python -m pytest -m reference
 ```
 
 Ordinary tests never run posterior MCMC. Sampler forwarding uses mocks; result
-checks reuse fixed arrays or supplied saved traces. Long recovery runs require
-the recovery marker and explicit `--run-recovery` opt-in, outside ordinary CI.
+checks reuse fixed arrays or supplied saved traces. Real sampling smoke tests
+require `PYFCIRT_RUN_MCMC_SMOKE=1` and carry both `slow` and `mcmc` markers.
 Use existing sampling evidence rather than repeat a fit for every downstream
 change. Full empirical notebook execution and multi-seed recovery are optional
 manual investigations, not v0.1 acceptance gates.
@@ -57,8 +57,8 @@ the same contract test for every future model, reproducing dependency test suite
 or testing implementation details without a public behavior or statistical invariant.
 Retain independent FC likelihood, normalization, gradient and encoding checks:
 these cover mathematics implemented here. Long recovery is excluded from ordinary
-tests and CI. Use a bounded manual script or the explicit `--run-recovery` opt-in
-with the intended condition selector; a full simulation grid is not required.
+tests and CI. Use a bounded manual script for the explicitly authorized recovery
+condition. The `recovery` marker is reserved for future tests.
 
 Reference: [Bambi tests](https://github.com/bambinos/bambi/tree/main/tests).
 Adopt its testing patterns rather than matching file names or test counts.

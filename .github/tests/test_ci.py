@@ -30,7 +30,11 @@ class CITests(unittest.TestCase):
             ("tests/integration/test_mcmc_smoke.py", [], False),
             ("scripts/ci.py", [], False),
             (".github/workflows/docs.yml", [], False),
-            ("tests/helpers.py", ["tests"], True),
+            ("tests/factories/inputs.py", ["tests"], True),
+            ("tests/factories/__init__.py", ["tests"], True),
+            ("tests/assertions.py", ["tests"], True),
+            ("tests/reference/mgppm.py", ["tests"], True),
+            ("tests/reference/mirt_information.json", ["tests"], True),
             ("tests/conftest.py", ["tests"], True),
             ("pyfcirt/unknown.py", ["tests"], True),
             ("pyfcirt/common/posterior.py", ["tests"], True),
@@ -457,12 +461,20 @@ class CITests(unittest.TestCase):
             "github.event_name == 'push'",
             "--cov-branch",
             "not slow and not reference and not recovery",
+            "cast_policy=numpy+floatX",
+            "cast_policy=custom",
+            "python -m pytest tests/data/test_redesign_golden.py",
             "needs.plan.outputs.run_r == 'true'",
             "PYFCIRT_R_INTEGRATION: 'true'",
             "PYFCIRT_R_SAMPLE: 'false'",
             "github.event_name == 'workflow_dispatch' && inputs.mcmc_smoke",
         ):
             self.assertIn(required, text)
+        smoke = text.split("  mcmc-smoke:", 1)[1].split("  quality:", 1)[0]
+        self.assertIn("if: github.event_name == 'workflow_dispatch' && inputs.mcmc_smoke", smoke)
+        self.assertIn("PYFCIRT_RUN_MCMC_SMOKE: '1'", smoke)
+        self.assertEqual(text.count("PYFCIRT_RUN_MCMC_SMOKE"), 1)
+        self.assertIn('tests/integration/test_mcmc_smoke.py -m "slow and mcmc"', smoke)
         self.assertNotIn("pull_request_target", text)
         self.assertNotIn("--run-recovery", text)
         self.assertNotIn("sphinx -", text)

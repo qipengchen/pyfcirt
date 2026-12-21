@@ -13,7 +13,9 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.helpers import mixed_inputs, mixed_model, runtime_snapshot, workflow_point
+from tests.assertions import runtime_snapshot
+from tests.factories.inputs import mixed_inputs, mixed_model, pair_input
+from tests.factories.samples import workflow_point
 
 
 @pytest.mark.parametrize("channels", ["fc", "items", "mixed"])
@@ -314,6 +316,16 @@ def _subprocess_pythonpath():
     return os.pathsep.join(dict.fromkeys([root, *(entry for entry in entries if entry)]))
 
 
+def _backend_environment():
+    return dict(
+        os.environ,
+        PYTHONPATH=_subprocess_pythonpath(),
+        JAX_PLATFORMS="",
+        JAX_PLATFORM_NAME="",
+        PYTENSOR_FLAGS="cxx=,mode=FAST_COMPILE",
+    )
+
+
 @pytest.mark.parametrize("precision", ["float32", "float64"])
 @pytest.mark.parametrize("offset", [-8, -2, 2, 8])
 @pytest.mark.parametrize("point_scoring", [False, True], ids=["structural", "point"])
@@ -325,8 +337,6 @@ def test_attachment_accepts_native_precision_roundoff_without_repair(
     import jax
     import pandas as pd
     import pytensor
-
-    from tests.data.test_schema import pair_input
 
     source = replace(
         pair_input(),
@@ -560,13 +570,7 @@ def test_platform_preserves_native_device_selection_and_keeps_cpu_for_accelerato
     ],
 )
 def test_platform_native_backend_initialization_and_parallel_devices(tmp_path, platform, available):
-    environment = dict(
-        os.environ,
-        PYTHONPATH=_subprocess_pythonpath(),
-        JAX_PLATFORMS="",
-        JAX_PLATFORM_NAME="",
-        PYTENSOR_FLAGS="cxx=,mode=FAST_COMPILE",
-    )
+    environment = _backend_environment()
     code = f"""
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -650,13 +654,7 @@ with patch.dict(xb._backend_factories, {{}}, clear=True), patch.object(
 
 
 def test_platform_validates_cuda_with_native_hardware_visibility(tmp_path):
-    environment = dict(
-        os.environ,
-        PYTHONPATH=_subprocess_pythonpath(),
-        JAX_PLATFORMS="",
-        JAX_PLATFORM_NAME="",
-        PYTENSOR_FLAGS="cxx=,mode=FAST_COMPILE",
-    )
+    environment = _backend_environment()
     code = """
 import jax
 import pyfcirt as fc
@@ -1138,10 +1136,8 @@ def test_fit_preserves_native_legacy_sampler_options(monkeypatch, given):
     }
 
 
-def test_summary_explains_actual_regression_transforms_and_parameterizations(monkeypatch):
+def test_summary_explains_actual_regression_transforms_and_parameterizations(graph_builds):
     import pandas as pd
-
-    from tests.helpers import mixed_inputs
 
     model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()))
     model.add_regressions(
@@ -1165,13 +1161,13 @@ def test_summary_explains_actual_regression_transforms_and_parameterizations(mon
             ),
         }
     )
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary built a graph"))
     text = model.summary(details=True)
     assert "theta ~ age" in text and "coefficient_noncentered=True" in text
     assert "conditional LogNormal" in text and "noncentered=True" in text
     assert "log scale" in text and "theta_residual_scale='unit'" in text
     assert "loading ~ length + family" in text and "log-loading" in text
     assert "::" not in text
+    graph_builds.assert_not_called()
 
 
 def test_add_regressions_preserves_cache_on_failure_and_replaces_only_after_success(graph_builds):

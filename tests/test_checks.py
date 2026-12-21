@@ -8,6 +8,9 @@ from numpy.testing import assert_allclose
 import pyfcirt as fc
 from pyfcirt.analysis.checks import _aggregate_pearson, _event_values, _pearson_terms
 from pyfcirt.runtime import model_runtime
+from tests.factories.information import fixed_information_model
+from tests.factories.inputs import graded_input, mixed_inputs
+from tests.factories.samples import supplied_posterior, workflow_point
 
 
 def test_chi_ppp_is_the_single_public_pearson_entry_point():
@@ -470,9 +473,6 @@ def test_beta_response_prediction_residual_and_information_share_native_shape_la
 
     import pandas as pd
 
-    from tests.data.test_schema import graded_input
-    from tests.helpers import supplied_posterior
-
     source = graded_input(0.4, beta=True)
     design = pd.DataFrame(
         [("graded", 1, "a", "A", 1, 1), ("graded", 2, "b", "B", -1, 1)],
@@ -551,7 +551,6 @@ def test_response_checks_reject_generation_schedules_and_empty_actual_forms(monk
     from dataclasses import replace
 
     from pyfcirt.analysis.publication import pool_log_likelihood
-    from tests.helpers import mixed_inputs, supplied_posterior, workflow_point
 
     sources = mixed_inputs()
     schedules = tuple(
@@ -602,9 +601,7 @@ def test_response_checks_reject_generation_schedules_and_empty_actual_forms(monk
 
 
 def test_public_pearson_keeps_tail_log_discrepancy_when_raw_values_overflow():
-    from tests.test_reliability import _fixed_information_reliability_case
-
-    model = _fixed_information_reliability_case()
+    model = fixed_information_model()
     posterior = model.idata["posterior"].to_dataset().copy(deep=True)
     posterior["theta"].values[..., 1, 0] = -1000
     model.idata["posterior"] = posterior

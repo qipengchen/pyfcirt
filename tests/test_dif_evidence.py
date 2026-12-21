@@ -14,51 +14,9 @@ from scipy.stats import norm
 import pyfcirt as fc
 from pyfcirt.analysis.dif import _bf_fields, _spike_evidence
 from pyfcirt.runtime import model_runtime
-
-
-def _tirt(prior, *, prior_options=None, sites=("A", "B")):
-    pytest.importorskip("formulae")
-    blocks = ["B1", "B2", "B3"]
-    traits = [("One", "Two"), ("One", "Three"), ("Two", "Three")]
-    design = pd.DataFrame(
-        [
-            (block, pos, f"{block}_{pos}", pair[pos - 1], key)
-            for block, pair in zip(blocks, traits, strict=True)
-            for pos, key in ((1, 1), (2, -1))
-        ],
-        columns=["block_id", "position", "statement_id", "trait", "keying"],
-    )
-    people = pd.DataFrame({"person_id": np.arange(12), "site": np.repeat(sites, 12 // len(sites))})
-    responses = pd.DataFrame(
-        {
-            "person_id": people.person_id.repeat(len(blocks)).to_numpy(),
-            "block_id": blocks * len(people),
-            "response": [
-                1 if (person >= 6 and block == "B3") or (person % 2 == 0 and block != "B3") else 0
-                for person in people.person_id
-                for block in blocks
-            ],
-        }
-    )
-    model = fc.Model().add_fc(
-        design,
-        responses,
-        model=fc.TIRT(residuals="fixed"),
-        format="block_long",
-        response_format=None,
-    )
-    model.prepare()
-    model.add_dif_terms(
-        {
-            "fc.loading_magnitude": {"anchors": ["B1_1", "B1_2", "B2_1", "B2_2"]},
-            "fc.thresholds": {"anchors": [("B1", "B1_1", "B1_2"), ("B2", "B2_1", "B2_2")]},
-        },
-        formula="site",
-        person_data=people,
-        prior=prior,
-        prior_options=prior_options,
-    )
-    return model
+from tests.factories.inputs import mixed_model
+from tests.factories.regressions import tirt_dif_model
+from tests.factories.samples import supplied_posterior, workflow_point
 
 
 def _prior_as_samples(model, *, draws=1500):
@@ -94,7 +52,7 @@ def test_dif_summary_is_model_only_and_preserves_signature():
 
 
 def test_unsupported_coefficient_law_keeps_contrasts_but_rejects_evidence():
-    model = _tirt(pm.StudentT.dist(nu=5))
+    model = tirt_dif_model(pm.StudentT.dist(nu=5))
     for plan in model.prepared.parameters.person_effect_regressions:
         (prior,) = plan.dif_priors.values()
         assert not prior.supports_evidence
@@ -105,7 +63,7 @@ def test_unsupported_coefficient_law_keeps_contrasts_but_rejects_evidence():
 
 
 def test_dif_summary_accepts_positional_or_keyword_contrasts():
-    model = _tirt("laplace")
+    model = tirt_dif_model("laplace")
     model.attach_samples(_prior_as_samples(model, draws=20))
     contrasts = {"site": ("A", "B")}
 
@@ -129,7 +87,7 @@ def test_dif_summary_accepts_positional_or_keyword_contrasts():
 @pytest.mark.parametrize("law", ["normal", "laplace", "pairwise_l1", "truncated_l1"])
 def test_bayes_factor_reuses_fitted_groups_and_prior(law):
     prior = pm.Normal.dist(0.12, 0.4) if law == "normal" else law
-    model = _tirt(prior)
+    model = tirt_dif_model(prior)
     params = model.prepared.parameters
     for plan, fitted in zip(params.regressions, params.spec_state.regressions, strict=True):
         assert plan.priors is plan.blocks[0].priors is fitted.law.priors
@@ -165,7 +123,7 @@ def test_bayes_factor_reuses_fitted_groups_and_prior(law):
 
 @pytest.mark.parametrize("law", ["laplace", "pairwise_l1", "truncated_l1"])
 def test_dif_shared_strength_and_fixed_override(law):
-    model = _tirt(law)
+    model = tirt_dif_model(law)
     native = model.build()
     strength_nodes = [
         name
@@ -182,10 +140,10 @@ def test_dif_shared_strength_and_fixed_override(law):
     fixed = {"b": 0.3} if law == "laplace" else {"strength": 3.0}
     assert all(
         plan.dif_strength is None
-        for plan in _tirt(law, prior_options=fixed).prepared.parameters.regressions
+        for plan in tirt_dif_model(law, prior_options=fixed).prepared.parameters.regressions
     )
     user = {"strength_prior": pm.Uniform.dist(1, 3)}
-    custom = _tirt(law, prior_options=user).build()
+    custom = tirt_dif_model(law, prior_options=user).build()
     explicit = [node for node in custom.free_RVs if node.name.startswith("dif_strength_")]
     vals = pm.draw(explicit, draws=50, random_seed=273)
     assert len(vals) == 2
@@ -193,7 +151,7 @@ def test_dif_shared_strength_and_fixed_override(law):
 
 
 def test_posterior_scoring_retains_reported_squared_dif_strength():
-    reference = _tirt("laplace")
+    reference = tirt_dif_model("laplace")
     native = reference.build()
     raw_names = [rv.name for rv in native.free_RVs if rv.name.startswith("dif_strength_")]
     names = set(model_runtime(reference).bindings.sampling_names()) | {
@@ -228,7 +186,7 @@ def test_posterior_scoring_retains_reported_squared_dif_strength():
 
 
 def test_dif_evidence_validates_seed_and_scale_and_preserves_empty_columns(monkeypatch):
-    model = _tirt("laplace")
+    model = tirt_dif_model("laplace")
     model.attach_samples(_prior_as_samples(model, draws=80))
     options = dict(contrasts={"site": ("A", "B")}, bayes_factor=True, prior_draws=80)
     with pytest.raises(ValueError, match="random_seed"):
@@ -258,13 +216,13 @@ def test_dif_evidence_validates_seed_and_scale_and_preserves_empty_columns(monke
 
 @pytest.mark.parametrize("endpoint", [np.nan, np.array(["A", "B"]), ["A"], None])
 def test_dif_rejects_malformed_endpoints_before_comparing(endpoint):
-    model = _tirt("laplace")
+    model = tirt_dif_model("laplace")
     with pytest.raises(ValueError, match="contrast endpoints must be nonmissing predictor values"):
         model.dif_summary(contrasts={"site": (endpoint, "B")})
 
 
 def test_bayes_factor_rejects_a_single_comparison_from_three_groups():
-    model = _tirt("laplace", sites=("A", "B", "C"))
+    model = tirt_dif_model("laplace", sites=("A", "B", "C"))
     model.attach_samples(_prior_as_samples(model, draws=80))
     contrast = {"site": ("A", "B")}
     assert len(model.dif_summary(contrast)) == 3
@@ -313,7 +271,7 @@ def test_continuous_bayes_factor_matches_normal_marginal_likelihood():
 
 
 def test_spike_and_slab_native_prior_and_posterior_odds(monkeypatch):
-    model = _tirt("spike_and_slab", prior_options={"inclusion_prob": 0.25, "slab_sd": 0.4})
+    model = tirt_dif_model("spike_and_slab", prior_options={"inclusion_prob": 0.25, "slab_sd": 0.4})
     for plan in model.prepared.parameters.person_effect_regressions:
         (metadata,) = plan.dif_priors.values()
         assert metadata.family == "spike_and_slab" and metadata.inclusion_probability == 0.25
@@ -357,7 +315,7 @@ def test_spike_and_slab_native_prior_and_posterior_odds(monkeypatch):
 @pytest.mark.parametrize("dtype", [np.int64, np.float32])
 @pytest.mark.parametrize("fixed", [False, True])
 def test_integer_baseline_dif_preserves_fractional_offsets(dtype, fixed):
-    model = _tirt("laplace", prior_options={"b": 0.4})
+    model = tirt_dif_model("laplace", prior_options={"b": 0.4})
     people = pd.DataFrame(dict(person_id=range(12), x=[-1, 1] * 6))
     model.add_dif_terms(
         ["fc.loading_magnitude", "fc.thresholds"],
@@ -405,8 +363,6 @@ def test_integer_baseline_dif_preserves_fractional_offsets(dtype, fixed):
 
 @pytest.mark.parametrize("crossed", [False, True])
 def test_dif_profiles_keep_boolean_and_integer_levels_distinct(crossed):
-    from tests.helpers import mixed_model, supplied_posterior, workflow_point
-
     model = mixed_model()
     people = pd.DataFrame(dict(person_id=[1, 2], site=[False, True], language=["en", "fr"]))
     groups = [("site", "language")] if crossed else "site"
@@ -432,7 +388,7 @@ def test_dif_profiles_keep_boolean_and_integer_levels_distinct(crossed):
 @pytest.mark.parametrize("law", ["laplace", "pairwise_l1"])
 def test_bf_rejects_divergent_marginal_density_at_zero(law):
     for prior in (pm.HalfCauchy.dist(1), pm.InverseGamma.dist(alpha=0.75, beta=2)):
-        model = _tirt(law, prior_options={"strength_prior": prior})
+        model = tirt_dif_model(law, prior_options={"strength_prior": prior})
         assert all(
             not plan.dif_strength.finite_mean for plan in model.prepared.parameters.regressions
         )
@@ -441,7 +397,7 @@ def test_bf_rejects_divergent_marginal_density_at_zero(law):
         with pytest.raises(ValueError, match="finite.*density"):
             model.dif_summary(bayes_factor=True, prior_draws=100, random_seed=8)
     # For two groups both difference laws have density E[lambda]/2 at zero.
-    model = _tirt(law, prior_options={"strength_prior": pm.Gamma.dist(alpha=4, beta=2)})
+    model = tirt_dif_model(law, prior_options={"strength_prior": pm.Gamma.dist(alpha=4, beta=2)})
     model.attach_samples(_prior_as_samples(model, draws=400))
     evidence = model.dif_summary(bayes_factor=True, prior_draws=800, random_seed=8)
     assert np.isfinite(evidence.BF10).all()

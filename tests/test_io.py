@@ -9,7 +9,8 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.helpers import labelled_point
+from tests.factories.inputs import replay_design
+from tests.factories.samples import labelled_point
 
 
 def inputs(model="TIRT", people=(101, 102)):
@@ -99,7 +100,6 @@ def test_ids_can_differ_between_entity_domains():
 def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
     tmp_path, fc_integer, item_first, graph_builds
 ):
-
     pytest.importorskip("h5netcdf")
     statements = [11, 12, 13] if fc_integer else ["s1", "s2", "s3"]
     block, item = (17, "ordinal") if fc_integer else ("B1", 29)
@@ -438,8 +438,6 @@ def test_rebuilt_model_scores_new_people_with_fixed_final_parameters():
 
 
 def test_runtime_covariate_encoder_is_reused_for_scoring(monkeypatch):
-    from tests.helpers import replay_design
-
     model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     people = pd.DataFrame({"person_id": [101, 102], "age": [20.0, 40.0]})
     model.add_regressions("theta ~ age", person_data=people)
@@ -472,7 +470,6 @@ def test_native_prediction_and_likelihood_outputs_can_be_saved(tmp_path):
 
 @pytest.mark.parametrize("family", ["MGPPM", "TwoPLRank", "GGUMRank", "TIRT", "TIRTRank", "GTUM"])
 def test_fc_families_build_from_native_runtime_declarations(family):
-
     source = inputs(model=family)
     design = pd.DataFrame(
         {
@@ -553,7 +550,17 @@ def test_native_results_include_checks_and_information_without_attribute_codec(t
         predictions = fc.posterior_predictive(model, progressbar=False)
         fc.chi_ppp(model, predictions=predictions)
         fc.information(model, progressbar=False)
-    model.idata.to_netcdf(tmp_path / "analysis.nc", engine="h5netcdf")
+    path = tmp_path / "analysis.nc"
+    model.idata.to_netcdf(path, engine="h5netcdf")
+    with xr.open_datatree(path, engine="h5netcdf") as stored:
+        assert set(stored.groups) == set(model.idata.groups)
+        checks = stored.posterior_predictive_checks.to_dataset()
+        expected = model.idata.posterior_predictive_checks.to_dataset()
+        # NetCDF reads a single-element numeric attribute as a scalar.
+        units = np.atleast_1d(checks.attrs["selected_units"]).tolist()
+        xr.testing.assert_identical(checks.assign_attrs(selected_units=units), expected)
+        for group in ("information", "information/parameters"):
+            xr.testing.assert_identical(stored[group].to_dataset(), model.idata[group].to_dataset())
 
 
 def test_native_sampler_output_does_not_become_preparation(monkeypatch):

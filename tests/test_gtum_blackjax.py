@@ -9,46 +9,8 @@ import xarray as xr
 from numpy.testing import assert_allclose
 
 from pyfcirt.runtime import model_runtime
-
-
-@pytest.fixture(autouse=True)
-def forbid_gtum_sampling(monkeypatch):
-    """Stop before adaptation even if a call bypasses a test's sample_task replacement."""
-    from pyfcirt.inference import runner
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("GTUM sampling is forbidden in ordinary tests")
-
-    monkeypatch.setattr(runner, "warmup", forbidden)
-
-
-def gtum_model(*, block_effect=False, fixed_parameters=None):
-    import pandas as pd
-
-    import pyfcirt as fc
-
-    rows = [("block", 1, "a", "A", 1, 1), ("block", 2, "b", "B", -1, 1)]
-    if block_effect:
-        rows.append(("block", 3, "c", "A", 1, 1))
-    design = pd.DataFrame(
-        rows,
-        columns=["block_id", "position", "statement_id", "trait", "location_side", "keying"],
-    )
-    source = fc.FCInput(
-        design,
-        fc.ResponseTable(
-            pd.DataFrame(
-                {
-                    "person_id": [1, 2],
-                    "block_id": ["block"] * 2,
-                    "response": [[1, 2, 3], [2, 1, 3]] if block_effect else [[1, 2], [2, 1]],
-                }
-            ),
-            format="block_long",
-        ),
-        model=fc.GTUM(block_effect=block_effect),
-    )
-    return fc.Model(fc.PreparedData.from_inputs(source, fixed_parameters=fixed_parameters))
+from tests.factories.inputs import mixed_model
+from tests.factories.scoring import gtum_model
 
 
 @pytest.mark.parametrize("regression", [False, True])
@@ -127,7 +89,6 @@ def test_conditional_target_rejects_native_graph_modifications(modification):
 
 def test_conditional_target_rejects_non_gtum_measurements():
     from pyfcirt.inference.gtum import _require_gtum, sample_gtum
-    from tests.helpers import mixed_model
 
     model = mixed_model()
     with pytest.raises(ValueError, match="original logistic GTUM"):
@@ -221,8 +182,9 @@ def test_gtum_proposal_context_ignores_old_trait_and_preserves_other_parameters(
     independent = gtum._mode_update(graph, model_runtime(model).bindings)
     low = {**position, "theta": position["theta"].at[:, 0].set(-100.0)}
     high = {**position, "theta": position["theta"].at[:, 0].set(100.0)}
-    left, _ = jax.jit(independent)(jax.random.key(8), low)
-    right, _ = jax.jit(independent)(jax.random.key(8), high)
+    propose = jax.jit(independent)
+    left, _ = propose(jax.random.key(8), low)
+    right, _ = propose(jax.random.key(8), high)
     assert_allclose(left["theta"], right["theta"], atol=0)
 
 

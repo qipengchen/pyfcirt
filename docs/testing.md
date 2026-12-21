@@ -1,10 +1,10 @@
 # Testing PyFCIRT
 
 Ordinary pytest must not run posterior MCMC. Use deterministic inputs, independent
-mathematical references, sampler mocks and reusable saved draws. Calibration and
-new-person scoring sampling belong to explicit manual investigations or recovery
-conditions enabled with `--run-recovery`. A collected condition is not a completed
-run, and a skipped check is not evidence of agreement.
+mathematical references, sampler mocks and reusable saved draws. Real calibration
+and new-person scoring require explicit authorization. Each sampling smoke test
+carries both `slow` and `mcmc` and skips unless `PYFCIRT_RUN_MCMC_SMOKE=1` is set.
+CI sets this variable only in the manually requested smoke job.
 
 ## Routine checks
 
@@ -94,17 +94,13 @@ A product of comparison probabilities is not a normalized joint ranking law.
 
 ## Optional recovery
 
-```console
-python -m pytest tests/recovery -m recovery --run-recovery
-```
-
-This command can launch long sampling jobs. Select a specific intended condition
-rather than running the whole grid by default. Specify the population, seeds,
-priors, identification, budgets and criteria before execution. Use bounded jobs
-and retain source/input checksums, environments, truth, posterior results and
-complete diagnostic reports. Preserve failures; do not rerun seeds or relax
-criteria after seeing results. See [recovery investigations](recovery.md) for
-interpretation and limitations.
+The `recovery` marker is reserved. The repository has no pytest recovery runner.
+For a separately authorized investigation, select a specific condition and specify
+the population, seeds, priors, identification, budgets and criteria before execution.
+Use bounded jobs and retain source/input checksums, environments, truth,
+posterior results and complete diagnostic reports. Preserve failures. Do not
+rerun seeds or relax criteria after seeing results. See
+[recovery investigations](recovery.md) for interpretation and limitations.
 
 ## Installation and coverage
 

@@ -1,8 +1,5 @@
 """Executed external reference probabilities and expected Fisher matrices."""
 
-import json
-from pathlib import Path
-
 import jax.numpy as jnp
 import numpy as np
 import pytest
@@ -16,11 +13,12 @@ from pyfcirt.models.mgppm import MGPPMDistribution as MGPPM
 from pyfcirt.models.sequential import GGUMRankDistribution, TwoPLRankDistribution
 from pyfcirt.models.thurstonian.rank import TIRTRankDistribution
 from pyfcirt.models.thurstonian.tirt import TIRTDistribution
+from tests.reference import load_reference_json
 from tests.reference.rankings import order_arrays
 
 
 def cases(name):
-    return json.loads((Path(__file__).parent / "reference" / name).read_text())["cases"]
+    return load_reference_json(name)["cases"]
 
 
 @pytest.mark.parametrize("case", cases("mirt_information.json"), ids=lambda c: c["id"])
@@ -158,10 +156,16 @@ def test_tirt_pair_information_against_executed_mfcblockinfo(case):
             assert_allclose(info, case["R_pair_expected"][person][i], atol=1e-9)
 
 
-@pytest.mark.parametrize(
-    "case", cases("mfcblockinfo_joint_information.json"), ids=lambda c: c["id"]
-)
-def test_gaussian_joint_rank_information_against_executed_mfcblockinfo(case):
+def joint_rank_cases():
+    reference = load_reference_json("mfcblockinfo_joint_information.json")
+    tolerances = reference["provenance"]["information_absolute_tolerance"]
+    return [
+        pytest.param(case, tolerances[case["id"]], id=case["id"]) for case in reference["cases"]
+    ]
+
+
+@pytest.mark.parametrize("case, fisher_atol", joint_rank_cases())
+def test_gaussian_joint_rank_information_against_executed_mfcblockinfo(case, fisher_atol):
     load = jnp.array(case["loading_matrix"])
     size = len(load)
     orders, contrasts = order_arrays(size)
@@ -179,10 +183,6 @@ def test_gaussian_joint_rank_information_against_executed_mfcblockinfo(case):
             n_points=16384,
         )
 
-    reference = json.loads(
-        (Path(__file__).parent / "reference/mfcblockinfo_joint_information.json").read_text()
-    )
-    fisher_atol = reference["provenance"]["information_absolute_tolerance"][case["id"]]
     # Exact dyad CDF retains the frozen probability gate. Higher-dimensional QMC
     # uses an explicit approximation-specific regression tolerance, not a bound
     # or a claim to pass the frozen reference's original 1e-10 probability gate.
@@ -195,12 +195,23 @@ def test_gaussian_joint_rank_information_against_executed_mfcblockinfo(case):
         assert_allclose(info, case["block_information"][i], atol=fisher_atol, rtol=0)
 
 
-@pytest.mark.parametrize("kind", ["dyad", "triplet"])
-def test_rank2pl_author_item_information(kind):
-    fixture = json.loads(
-        (Path(__file__).parent / "reference/rank2pl_author_information.json").read_text()
-    )
-    case = fixture["cases"][kind]
+def rank2pl_cases():
+    reference = load_reference_json("rank2pl_author_information.json")
+    theta = tuple(map(tuple, reference["theta"]))
+    return [
+        pytest.param(
+            kind,
+            reference["cases"][kind],
+            reference["provenance"][f"{kind}_event_order"],
+            theta,
+            id=kind,
+        )
+        for kind in ("dyad", "triplet")
+    ]
+
+
+@pytest.mark.parametrize("kind, case, events, abilities", rank2pl_cases())
+def test_rank2pl_author_item_information(kind, case, events, abilities):
     par = case["parameters"]
     count = 2 if kind == "dyad" else 3
     loading = np.array(par[:2] if count == 2 else par[:6:2])
@@ -208,7 +219,6 @@ def test_rank2pl_author_item_information(kind):
         loading[1] *= -1
     intercept = -np.array([par[5], 0.0] if count == 2 else par[1:6:2])
     orders, _ = order_arrays(count)
-    events = fixture["provenance"][f"{kind}_event_order"]
     frozen_orders = np.array(events) - 1
     selection = [list(map(tuple, orders)).index(tuple(row)) for row in frozen_orders]
 
@@ -217,7 +227,7 @@ def test_rank2pl_author_item_information(kind):
             x[:count], jnp.array(loading), jnp.array(intercept), orders=orders
         )
 
-    for i, theta in enumerate(fixture["theta"]):
+    for i, theta in enumerate(abilities):
         p, _, info = categorical_fisher(kernel, jnp.array(theta, dtype=float))
         assert_allclose(p[np.array(selection)], case["probabilities"][i], atol=1e-8)
         assert_allclose(info, case["information"][i], atol=1e-6)

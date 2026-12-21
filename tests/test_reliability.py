@@ -7,7 +7,11 @@ import xarray as xr
 from numpy.testing import assert_allclose
 
 from pyfcirt.analysis.reliability import empirical_reliability, reliability
-from tests.helpers import mixed_model
+from tests.factories.information import fixed_information_model, rank_triad, record_fisher_batches
+from tests.factories.inputs import mixed_model
+from tests.factories.regressions import site_dif_model
+from tests.factories.samples import supplied_posterior
+from tests.factories.scoring import gtum_model
 
 
 def moments():
@@ -109,61 +113,13 @@ def test_current_model_supplied_draws_and_person_selection_are_recomputed(
         reliability(model, person_ids=["unknown"])
 
 
-def _fixed_information_reliability_case(*, missing=False, regression=False, one_person=False):
-    import pandas as pd
-
-    import pyfcirt as fc
-    from tests.helpers import labelled_point, supplied_posterior
-
-    data = fc.ItemInput(
-        {"traits": {"A": ["item"]}},
-        fc.ResponseTable(
-            pd.DataFrame(
-                {
-                    "person_id": [1, 2],
-                    "item_id": ["item"] * 2,
-                    "response": [None if missing == "all" else 0, None if missing else 1],
-                }
-            ).iloc[: 1 if one_person else 2],
-            format="item_long",
-        ),
-    )
-    model = fc.Model(fc.PreparedData.from_inputs(data))
-    if regression:
-        model.add_regressions(
-            {
-                "theta": fc.Regression(
-                    "x", pd.DataFrame({"person_id": [1, 2], "x": [-1.0, 1.0]}), id="person_id"
-                )
-            }
-        )
-    point = labelled_point(
-        model,
-        {
-            "theta": [[-0.5]] if one_person else [[-0.5], [0.8]],
-            "covariance": [[1.0]],
-            "population_mean": [[0.0]],
-            "loading": [1.1],
-            "item_intercept": [0.2],
-            "lower_asymptote": [0.0],
-            "upper_asymptote": [1.0],
-        },
-    )
-    if regression:
-        point["regression_coefficient"] = labelled_point(model, {"regression_coefficient": [0.2]})[
-            "regression_coefficient"
-        ]
-    # Explicit fixed arrays exercise the MCMC-only gate; no sampler is executed.
-    return supplied_posterior(model, point, inference_method="mcmc")
-
-
 def test_information_reliability_small_nested_grid_matches_independent_scalar_formula():
     from scipy.special import expit, ndtri
     from scipy.stats import qmc
 
     from pyfcirt.analysis.reliability import information_reliability
 
-    model = _fixed_information_reliability_case()
+    model = fixed_information_model()
     actual = information_reliability(
         model,
         points=np.int64(32),
@@ -201,45 +157,12 @@ def test_information_reliability_small_nested_grid_matches_independent_scalar_fo
 
 
 def test_rank_information_reliability_batches_observations_and_population(monkeypatch):
-    from importlib import import_module
-
-    import pandas as pd
-
     import pyfcirt as fc
-    from tests.helpers import supplied_posterior
 
-    rows = 65
-    source = fc.FCInput(
-        {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"triad": ["a", "b", "c"]}},
-        fc.ResponseTable(
-            pd.DataFrame(
-                {"person_id": np.arange(rows), "block_id": "triad", "response": [[1, 2, 3]] * rows}
-            ),
-            format="block_long",
-        ),
-        model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}),
-        response_format="rank",
-    )
-    model = fc.Model(fc.PreparedData.from_inputs(source))
-    prior = fc.prior_predictive(model, draws=1, random_seed=16, store=False)
-    point = prior["prior"].to_dataset().isel(chain=0, draw=0, drop=True)
-    point = point.assign(
-        theta=point.theta.copy(
-            data=np.linspace(-0.5, 0.5, point.theta.size).reshape(point.theta.shape)
-        ),
-        statement_intercept=xr.zeros_like(point.statement_intercept),
-        population_mean=xr.zeros_like(point.population_mean),
-    )
+    model, point = rank_triad(65)
+    point = point.assign(population_mean=xr.zeros_like(point.population_mean))
     supplied_posterior(model, point, inference_method="mcmc")
-    module = import_module("pyfcirt.analysis.information")
-    original = module._batch_fisher
-    sizes = []
-
-    def record(theta, *args, **kwargs):
-        sizes.append(len(theta))
-        return original(theta, *args, **kwargs)
-
-    monkeypatch.setattr(module, "_batch_fisher", record)
+    sizes = record_fisher_batches(monkeypatch)
     settings = dict(points=64, refine_points=128, scrambles=2)
     batched = fc.information_reliability(model, **settings)
     assert sizes == [64, 1, 64, 1] + [64] * 8
@@ -256,7 +179,7 @@ def test_information_reliability_rejects_different_actual_answered_forms():
 
     with pytest.raises(ValueError, match="same actual answered form"):
         information_reliability(
-            _fixed_information_reliability_case(missing=True),
+            fixed_information_model(missing=True),
             points=32,
             refine_points=64,
             scrambles=2,
@@ -269,7 +192,7 @@ def test_information_reliability_rejects_theta_regression_with_the_current_recip
     from pyfcirt.analysis.reliability import information_reliability
 
     with pytest.raises(NotImplementedError, match="covariate/group"):
-        information_reliability(_fixed_information_reliability_case(regression=True))
+        information_reliability(fixed_information_model(regression=True))
 
 
 @pytest.mark.parametrize(
@@ -352,7 +275,7 @@ def test_information_reliability_validates_integration_controls(
 def test_information_reliability_cannot_override_identified_population_location():
     from pyfcirt.analysis.reliability import information_reliability
 
-    model = _fixed_information_reliability_case()
+    model = fixed_information_model()
     posterior = model.idata["posterior"].to_dataset()
     posterior["population_mean"] = xr.full_like(posterior["population_mean"], 0.3)
     model.idata["posterior"] = posterior
@@ -368,7 +291,7 @@ def test_information_reliability_cannot_override_identified_population_location(
 def test_information_reliability_requires_people_and_an_actual_answered_form(case, message):
     from pyfcirt.analysis.reliability import information_reliability
 
-    model = _fixed_information_reliability_case(
+    model = fixed_information_model(
         one_person=case == "one_person", missing="all" if case == "no_answers" else False
     )
     with pytest.raises(ValueError, match=message):
@@ -381,8 +304,6 @@ def test_information_reliability_declines_person_effects_and_composite_rank_laws
 
     import pyfcirt as fc
     from pyfcirt.analysis.reliability import information_reliability
-    from tests.helpers import supplied_posterior
-    from tests.test_gtum_blackjax import gtum_model
 
     if limitation == "individual":
         model = gtum_model(block_effect=True)
@@ -418,8 +339,6 @@ def test_information_reliability_declines_person_effects_and_composite_rank_laws
 
 @pytest.mark.parametrize("order", [(1, 2), (2, 1)])
 def test_information_reliability_rejects_site_dif_in_either_person_order(order):
-    from tests.helpers import site_dif_model
-
     model = site_dif_model(order)
     np.testing.assert_array_equal(model.prepared.cohort.people, order)
     (plan,) = model.prepared.parameters.person_effect_regressions

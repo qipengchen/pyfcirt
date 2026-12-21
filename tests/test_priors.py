@@ -22,8 +22,7 @@ from pyfcirt.models.priors import (
     subset_prior,
     validate_prior,
 )
-from tests.data.test_schema import graded_input
-from tests.helpers import mixed_inputs
+from tests.factories.inputs import graded_input, mixed_inputs
 
 
 def _callback_dist(prior):

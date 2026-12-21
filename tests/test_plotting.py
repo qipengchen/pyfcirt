@@ -7,15 +7,14 @@ import xarray as xr
 
 import pyfcirt as fc
 
-matplotlib = pytest.importorskip("matplotlib")
-matplotlib.use("Agg")
-plt = pytest.importorskip("matplotlib.pyplot")
 
-
-@pytest.fixture(autouse=True)
-def close_figures():
-    yield
-    plt.close("all")
+@pytest.fixture
+def plt():
+    matplotlib = pytest.importorskip("matplotlib")
+    matplotlib.use("Agg")
+    pyplot = pytest.importorskip("matplotlib.pyplot")
+    yield pyplot
+    pyplot.close("all")
 
 
 @pytest.fixture
@@ -31,7 +30,7 @@ def check():
     )
 
 
-def test_ppp_uses_saved_discrepancies_and_empty_group_annotation(check):
+def test_ppp_uses_saved_discrepancies_and_empty_group_annotation(plt, check):
     before = check.copy(deep=True)
     figure = fc.plot_ppp(check)
     assert [ax.get_title() for ax in figure.axes] == ["observed", "empty"]
@@ -45,7 +44,7 @@ def test_ppp_uses_saved_discrepancies_and_empty_group_annotation(check):
 
 @pytest.mark.parametrize("quantile_range", [None, (0.01, 0.99)])
 @pytest.mark.parametrize("invalid", [np.inf, -np.inf, np.nan])
-def test_ppp_rejects_overflow_and_wrong_group_selection(check, quantile_range, invalid):
+def test_ppp_rejects_overflow_and_wrong_group_selection(plt, check, quantile_range, invalid):
     with pytest.raises(ValueError, match="existing grouping"):
         fc.plot_ppp(check, coords={"person": [0]})
     check.D_diff.values[0, 0, 0] = invalid
@@ -55,7 +54,7 @@ def test_ppp_rejects_overflow_and_wrong_group_selection(check, quantile_range, i
     assert plt.get_fignums() == before
 
 
-def test_ppp_closes_only_its_figure_when_histogram_raises(check):
+def test_ppp_closes_only_its_figure_when_histogram_raises(plt, check):
     plt.figure()
     before = plt.get_fignums()
 
@@ -65,7 +64,7 @@ def test_ppp_closes_only_its_figure_when_histogram_raises(check):
     assert plt.get_fignums() == before
 
 
-def test_ppp_truncates_checks_without_groupby_metadata(check):
+def test_ppp_truncates_checks_without_groupby_metadata(plt, check):
     del check.attrs["groupby"]
 
     figure = fc.plot_ppp(check, max_panels=1)
@@ -88,7 +87,7 @@ def tail_check():
 
 
 @pytest.mark.parametrize("bins", ["auto", 8, np.linspace(1, 2, 6), np.linspace(1.4, 1.6, 3)])
-def test_ppp_quantile_range_limits_display_without_changing_saved_check(tail_check, bins):
+def test_ppp_quantile_range_limits_display_without_changing_saved_check(plt, tail_check, bins):
     before = tail_check.copy(deep=True)
     differences = tail_check.D_diff.values.ravel()
     lower, upper = np.quantile(differences, (0.05, 0.95))
@@ -108,7 +107,7 @@ def test_ppp_quantile_range_limits_display_without_changing_saved_check(tail_che
     xr.testing.assert_identical(tail_check, before)
 
 
-def test_ppp_default_and_full_quantile_range_keep_all_draws(tail_check):
+def test_ppp_default_and_full_quantile_range_keep_all_draws(plt, tail_check):
     differences = tail_check.D_diff.values.ravel()
     expected_counts, expected_edges = np.histogram(differences, bins=6)
     for quantile_range in (None, (0, 1)):
@@ -133,14 +132,14 @@ def test_ppp_default_and_full_quantile_range_keep_all_draws(tail_check):
         "bad",
     ],
 )
-def test_ppp_rejects_invalid_quantile_range(check, quantile_range):
+def test_ppp_rejects_invalid_quantile_range(plt, check, quantile_range):
     with pytest.raises(ValueError, match="quantile_range|convert"):
         fc.plot_ppp(check, quantile_range=quantile_range)
 
 
 @pytest.mark.parametrize("constant", [-2.0, 0.0, 2.0])
 @pytest.mark.parametrize("bins", ["auto", 3])
-def test_ppp_quantile_range_handles_grouped_constant_and_empty_samples(check, constant, bins):
+def test_ppp_quantile_range_handles_grouped_constant_and_empty_samples(plt, check, constant, bins):
     check.D_diff.values[:, :, 0] = constant
     figure = fc.plot_ppp(check, bins=bins, quantile_range=(0.01, 0.99))
     axis, empty = figure.axes
@@ -154,7 +153,7 @@ def test_ppp_quantile_range_handles_grouped_constant_and_empty_samples(check, co
     assert "No observed responses" in empty.texts[0].get_text()
 
 
-def test_ppp_quantile_range_is_local_to_each_group(check):
+def test_ppp_quantile_range_is_local_to_each_group(plt, check):
     check.D_diff.values[:, :, 1] = [10.0, 20.0]
     check.n_obs.values[1] = 2
     figure = fc.plot_ppp(check, quantile_range=(0, 0.5))
@@ -167,7 +166,7 @@ def test_ppp_quantile_range_is_local_to_each_group(check):
 
 @pytest.mark.parametrize("sign", [-1, 1])
 @pytest.mark.parametrize("bins", ["auto", 8])
-def test_ppp_quantile_range_avoids_interpolated_sparse_tail_gaps(tail_check, sign, bins):
+def test_ppp_quantile_range_avoids_interpolated_sparse_tail_gaps(plt, tail_check, sign, bins):
     check = tail_check.isel(draw=slice(0, 100)).copy(deep=True)
     differences = sign * np.r_[np.arange(99), 1e100]
     check.D_diff.values[0] = differences
@@ -188,7 +187,7 @@ def test_ppp_quantile_range_avoids_interpolated_sparse_tail_gaps(tail_check, sig
 
 @pytest.mark.parametrize("quantile_range", [(0.25, 0.75), (0.49999999999999994, 0.5)])
 @pytest.mark.parametrize("bins", ["auto", 3, [-2, 0, 2]])
-def test_ppp_empty_quantile_selection_uses_native_empty_bins(check, quantile_range, bins):
+def test_ppp_empty_quantile_selection_uses_native_empty_bins(plt, check, quantile_range, bins):
     check = check.isel(unit=0, drop=True)
     check.D_diff.values[0] = [1e100, 1e100 + 1e90]
     before = check.copy(deep=True)
@@ -205,7 +204,7 @@ def test_ppp_empty_quantile_selection_uses_native_empty_bins(check, quantile_ran
     xr.testing.assert_identical(check, before)
 
 
-def test_native_ridge_accepts_labelled_dataset_and_tree():
+def test_native_ridge_accepts_labelled_dataset_and_tree(plt):
     pytest.importorskip("arviz_plots")
     from scipy.special import ndtri
 
@@ -221,7 +220,7 @@ def test_native_ridge_accepts_labelled_dataset_and_tree():
 @pytest.mark.parametrize(
     "options", [{"max_rows": 0}, {"col_wrap": False}, {"colors": []}, {"coords": {"draw": [0]}}]
 )
-def test_ridge_rejects_invalid_options(options):
+def test_ridge_rejects_invalid_options(plt, options):
     pytest.importorskip("arviz_plots")
     posterior = xr.Dataset(
         {"theta": (("chain", "draw", "person"), np.ones((1, 2, 1)))},
@@ -231,13 +230,13 @@ def test_ridge_rejects_invalid_options(options):
         fc.plot_ridge(posterior, **options)
 
 
-def test_ridge_rejects_unfitted_tree():
+def test_ridge_rejects_unfitted_tree(plt):
     pytest.importorskip("arviz_plots")
     with pytest.raises(ValueError, match="requested posterior variable"):
         fc.plot_ridge(xr.DataTree.from_dict({"observed_data": xr.Dataset({"response": 1})}))
 
 
-def test_ppp_scalar_truncation_empty_selection_and_panel_shape_contracts(check):
+def test_ppp_scalar_truncation_empty_selection_and_panel_shape_contracts(plt, check):
     with pytest.raises(TypeError, match="Dataset"):
         fc.plot_ppp(xr.Dataset())
     with pytest.raises(ValueError, match="max_panels"):
@@ -257,7 +256,7 @@ def test_ppp_scalar_truncation_empty_selection_and_panel_shape_contracts(check):
 
 
 @pytest.mark.parametrize("problem", ["missing", "one_state", "nan", "boolean"])
-def test_ridge_rejects_missing_or_invalid_actual_samples(problem):
+def test_ridge_rejects_missing_or_invalid_actual_samples(plt, problem):
     pytest.importorskip("arviz_plots")
     posterior = xr.Dataset(
         {"theta": (("chain", "draw"), [[0.0, 1.0]])}, coords={"chain": [0], "draw": [0, 1]}
@@ -274,7 +273,7 @@ def test_ridge_rejects_missing_or_invalid_actual_samples(problem):
         fc.plot_ridge(posterior)
 
 
-def test_ridge_scalar_constant_entries_typed_ids_and_row_truncation():
+def test_ridge_scalar_constant_entries_typed_ids_and_row_truncation(plt):
     pytest.importorskip("arviz_plots")
     posterior = xr.Dataset(
         {
@@ -288,7 +287,7 @@ def test_ridge_scalar_constant_entries_typed_ids_and_row_truncation():
     assert fc.plot_ridge(posterior, coords={"person": "p"}, max_rows=None) is not None
 
 
-def test_ridge_checks_finite_values_only_in_bounded_rows():
+def test_ridge_checks_finite_values_only_in_bounded_rows(plt):
     pytest.importorskip("arviz_plots")
     posterior = xr.Dataset(
         {"theta": (("chain", "draw", "person"), np.tile([0.0, 1.0, np.nan], (1, 4, 1)))},
@@ -301,7 +300,7 @@ def test_ridge_checks_finite_values_only_in_bounded_rows():
         fc.plot_ridge(posterior, coords={"person": ["c"]}, max_rows=1, ci_probs=())
 
 
-def test_ridge_bounds_lazy_reads_before_materializing_samples():
+def test_ridge_bounds_lazy_reads_before_materializing_samples(plt):
     pytest.importorskip("arviz_plots")
     from xarray.backends import BackendArray
     from xarray.core import indexing
@@ -339,7 +338,7 @@ def test_ridge_bounds_lazy_reads_before_materializing_samples():
 
 
 @pytest.mark.parametrize("statistic", ["count", "proportion"])
-def test_response_plot_preserves_distinct_typed_categories(statistic):
+def test_response_plot_preserves_distinct_typed_categories(plt, statistic):
     sns = pytest.importorskip("seaborn")
     source = fc.FCInput(
         {"traits": {"A": ["left", "right"]}, "blocks": {"block": ["left", "right"]}},
@@ -370,7 +369,7 @@ def test_response_plot_preserves_distinct_typed_categories(statistic):
     pd.testing.assert_frame_equal(long, before)
 
 
-def test_response_plot_keeps_panels_with_colliding_display_titles():
+def test_response_plot_keeps_panels_with_colliding_display_titles(plt):
     pytest.importorskip("seaborn")
     summary = pd.DataFrame(
         {
@@ -405,7 +404,7 @@ def test_optional_plotting_imports_are_lazy():
     )
 
 
-def test_ridge_interval_validation_and_figure_cleanup(monkeypatch):
+def test_ridge_interval_validation_and_figure_cleanup(plt, monkeypatch):
     azp = pytest.importorskip("arviz_plots")
     posterior = xr.Dataset({"theta": (("chain", "draw"), np.arange(16.0)[None, :])})
     plt.figure()
@@ -442,7 +441,7 @@ def test_ridge_interval_validation_and_figure_cleanup(monkeypatch):
     assert fc.plot_ridge(posterior, ci_probs=None) is not None
 
 
-def test_duplicate_panel_titles_preserve_distinct_counts():
+def test_duplicate_panel_titles_preserve_distinct_counts(plt):
     pytest.importorskip("seaborn")
     summary = pd.DataFrame(
         dict(
@@ -459,7 +458,7 @@ def test_duplicate_panel_titles_preserve_distinct_counts():
     assert all("same" in axis.get_title() for axis in grid.axes.flat)
 
 
-def test_empty_quantile_window_is_explicit(check):
+def test_empty_quantile_window_is_explicit(plt, check):
     before = check.copy(deep=True)
     figure = fc.plot_ppp(check, quantile_range=(0.4, 0.6))
     axis = figure.axes[0]

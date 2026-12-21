@@ -7,7 +7,15 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.helpers import labelled_point, mixed_model, supplied_posterior
+from tests.assertions import runtime_snapshot
+from tests.factories.inputs import mixed_inputs, mixed_model
+from tests.factories.regressions import site_dif_model, tirt_dif_model
+from tests.factories.samples import (
+    prepared_point,
+    supplied_posterior,
+    supplied_samples,
+    workflow_point,
+)
 
 
 def test_public_analysis_functions_and_model_methods_share_identity():
@@ -33,7 +41,7 @@ def test_public_analysis_functions_and_model_methods_share_identity():
 
 def coefficient_model():
     model = mixed_model()
-    point = labelled_point(
+    point = prepared_point(
         model,
         {
             "loading": np.ones(11),
@@ -42,22 +50,14 @@ def coefficient_model():
             "category_intercept": [0.0, 0.2, -0.3],
         },
     )
-    point = point.assign_coords(
-        {
-            name: value
-            for name, value in model.prepared.output_coords.items()
-            if set(value.dims) <= set(point.dims)
-        }
-    )
     return supplied_posterior(
         model, point, inference_method="mcmc", chains=("a", "b"), draws=range(12)
     )
 
 
-def test_data_summary_without_posterior_or_graph(monkeypatch):
+def test_data_summary_without_posterior_or_graph(graph_builds):
     model = mixed_model()
     before = model.idata.copy(deep=True)
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary assembled a graph"))
     summary = fc.data_coverage(model)
     pd.testing.assert_frame_equal(summary, fc.data_coverage(model))
     assert summary.index.name == "model_response_format"
@@ -86,6 +86,7 @@ def test_data_summary_without_posterior_or_graph(monkeypatch):
     assert "DichotomousIRT" in text and "MGPPM / pick" in text
     assert "r_hat" not in text and "hdi95" not in text
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 def test_data_summary_separates_declared_answers_and_fitted_factor_support():
@@ -138,23 +139,24 @@ def test_data_summary_separates_declared_answers_and_fitted_factor_support():
     assert pd.isna(summary.loc["continuous", "n_categories"])
 
 
-def test_model_summary_reads_class_metadata_without_restoring_prior_graphs(monkeypatch):
+def test_model_summary_reads_class_metadata_without_restoring_prior_graphs(
+    monkeypatch, graph_builds
+):
     model = mixed_model()
 
     def unexpected_reconstruction(*args, **kwargs):
         pytest.fail("Metadata-only summary reconstructed native priors or the model")
 
-    monkeypatch.setattr(fc.Model, "build", unexpected_reconstruction)
     with monkeypatch.context() as context:
         context.setattr(fc.PreparedData, "observed_data", property(unexpected_reconstruction))
         assert "MGPPM" in model.summary()
     assert fc.data_coverage(model, by="item", details=True).loc["pair", "link"] == "logit"
+    graph_builds.assert_not_called()
 
 
-def test_tirt_overview_is_compact_and_distinguishes_blocks_from_comparisons(monkeypatch):
+def test_tirt_overview_is_compact_and_distinguishes_blocks_from_comparisons(graph_builds):
     model = fc.Model(fc.PreparedData.from_inputs(fc.load_example("tirt_study", model="TIRT").data))
     before = model.idata.copy(deep=True)
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary built a graph"))
     text = model.summary()
     assert len(text.splitlines()) <= 28
     assert text.count("threshold [72] ~") == 1 and "entries" not in text
@@ -179,6 +181,7 @@ def test_tirt_overview_is_compact_and_distinguishes_blocks_from_comparisons(monk
     detailed = model.summary(details=True)
     assert "B24" in detailed and "Blocks/items:" in detailed and "fixed=0.5" in detailed
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 def test_joint_fc_summary_has_one_population_and_family_owned_priors():
@@ -304,10 +307,9 @@ def test_coef_uses_fixed_reference_from_result_tree():
     assert table["sd"].isna().all()
 
 
-def test_coef_native_statistics_fixed_rows_and_colliding_ids(monkeypatch):
+def test_coef_native_statistics_fixed_rows_and_colliding_ids(graph_builds):
     model = coefficient_model()
     before = model.idata.copy(deep=True)
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("coef assembled a graph"))
     table = fc.coef(model, kind="stats")
     pd.testing.assert_frame_equal(table, fc.coef(model, kind="stats"))
     assert {"channel", "unit", "parameter"} <= set(table.index.names)
@@ -333,6 +335,7 @@ def test_coef_native_statistics_fixed_rows_and_colliding_ids(monkeypatch):
     selected = fc.coef(model, items=["pair"], var_names=["item_intercept"], kind="stats")
     np.testing.assert_allclose(selected[["mean", *uncertainty]].values, native.values)
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -364,9 +367,7 @@ def test_coef_requires_final_samples_and_explicit_mcmc_source():
 
 
 @pytest.mark.parametrize("channel", ["fc", "items"])
-def test_single_channel_coef_uses_real_parameter_axes(channel, monkeypatch):
-    from tests.helpers import mixed_inputs
-
+def test_single_channel_coef_uses_real_parameter_axes(channel, graph_builds):
     source = mixed_inputs()[0 if channel == "fc" else 1]
     model = fc.Model(fc.PreparedData.from_inputs(source))
     values = (
@@ -379,15 +380,15 @@ def test_single_channel_coef_uses_real_parameter_axes(channel, monkeypatch):
         }
     )
     supplied_posterior(
-        model, labelled_point(model, values), inference_method="mcmc", draws=range(8)
+        model, prepared_point(model, values), inference_method="mcmc", draws=range(8)
     )
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary assembled a graph"))
     result = fc.coef(model, kind="stats")
     assert "channel" not in result.index.names and result.attrs["channel"] == channel
     assert result["mean"].notna().any()
     if channel == "items":
         assert "category_intercept" in result.index.get_level_values("parameter")
         assert "trait" in result.index.names and "B" in result.index.get_level_values("trait")
+    graph_builds.assert_not_called()
 
 
 def test_coefficient_empty_selection_and_all_fixed_statistics_require_no_posterior(monkeypatch):
@@ -397,7 +398,6 @@ def test_coefficient_empty_selection_and_all_fixed_statistics_require_no_posteri
         pytest.fail("Fixed/empty summaries must not request native statistics")
 
     monkeypatch.setattr(azs, "summary", forbidden)
-    from tests.helpers import mixed_inputs, workflow_point
 
     model = mixed_model()
     fixed = fc.Model(
@@ -526,7 +526,7 @@ def test_model_summary_reports_sharing_across_distinct_items(items):
 def _stored_draws(model, layouts, values):
     """Publish supplied canonical arrays and prepared constants, without a graph."""
     prepared = model.prepared
-    model.idata["posterior"] = xr.Dataset(
+    posterior = xr.Dataset(
         {
             layout.kind: xr.DataArray(
                 np.where(np.isfinite(layout.fixed), layout.fixed, values[layout.kind]),
@@ -538,18 +538,10 @@ def _stored_draws(model, layouts, values):
         },
         coords={"chain": ["left", "right"], "draw": np.arange(12)},
     )
-    posterior = model.idata["posterior"].to_dataset()
-    model.idata["posterior"] = posterior.assign_coords(
-        {
-            name: value
-            for name, value in prepared.output_coords.items()
-            if set(value.dims) <= set(posterior.dims)
-        }
-    )
-    model.idata.attrs["inference_method"] = "mcmc"
+    model.attach_samples(supplied_samples(model, posterior, inference_method="mcmc"))
 
 
-def test_coef_handles_many_parameter_axes_and_preserves_native_formatting(monkeypatch):
+def test_coef_handles_many_parameter_axes_and_preserves_native_formatting(graph_builds):
     item_ids = [f"I{index:02d}" for index in range(70)]
     responses = pd.DataFrame(
         [
@@ -583,7 +575,6 @@ def test_coef_handles_many_parameter_axes_and_preserves_native_formatting(monkey
     }
     _stored_draws(model, layouts, values)
     before = model.idata.copy(deep=True)
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("coef assembled a graph"))
     result = fc.coef(model, kind="stats", round_to="auto")
     assert len(result) == 4 * len(item_ids) and result.sd.isna().sum() == len(item_ids)
     fixed = result.loc[result.sd.isna()]
@@ -597,9 +588,12 @@ def test_coef_handles_many_parameter_axes_and_preserves_native_formatting(monkey
             for index, value in formatting.items():
                 assert result._fmt_map[column][index] == value
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
-def test_shared_statement_statistics_are_computed_once_then_associated_with_blocks(monkeypatch):
+def test_shared_statement_statistics_are_computed_once_then_associated_with_blocks(
+    monkeypatch, graph_builds
+):
     import arviz_stats as azs
 
     data = fc.FCInput(
@@ -635,7 +629,6 @@ def test_shared_statement_statistics_are_computed_once_then_associated_with_bloc
         return result.isel({dim: slice(None, None, -1) for dim in result.dims if dim != "summary"})
 
     monkeypatch.setattr(azs, "summary", capture)
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary assembled a graph"))
     assert "loading [3] ~" in model.summary()
     result = fc.coef(model, kind="stats")
     free = result.loc[result.sd.notna()]
@@ -677,6 +670,7 @@ def test_shared_statement_statistics_are_computed_once_then_associated_with_bloc
         assert [formatted._fmt_map[column][row] for row in shared_rows] == [
             formatting[expected.index[0]]
         ] * 2
+    graph_builds.assert_not_called()
 
 
 @pytest.mark.parametrize("count", [2, 3, 5])
@@ -863,10 +857,9 @@ def _population_model(*, regression=True, grouped=True, group_labels=("ref", "ot
 
 
 @pytest.mark.parametrize("grouped", [False, True])
-def test_regression_groups_are_coordinates_and_reference_uncertainty_is_na(grouped, monkeypatch):
+def test_regression_groups_are_coordinates_and_reference_uncertainty_is_na(grouped, graph_builds):
     model, _ = _population_model(grouped=grouped, group_labels=("Group A", "Group B"))
     before = model.idata.copy(deep=True)
-    monkeypatch.setattr(fc.Model, "build", lambda *args: pytest.fail("summary built a graph"))
     result = fc.coef(model, component="regression")
     assert result.index.is_unique
     if grouped:
@@ -888,6 +881,7 @@ def test_regression_groups_are_coordinates_and_reference_uncertainty_is_na(group
     measurement = fc.coef(model, var_names=["lower_asymptote"], kind="stats")
     assert "population_group" not in measurement.index.names and len(measurement) == 2
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 @pytest.mark.parametrize("groups", [None, ["Group A"], ["Group B"]])
@@ -1004,13 +998,12 @@ def _reference_trait_draws(values, *, grouped, regression, by_group, x=None, gro
 @pytest.mark.parametrize("regression", [False, True])
 @pytest.mark.parametrize("by_group", [False, True])
 def test_trait_summary_transforms_each_draw_before_native_statistics(
-    regression, by_group, monkeypatch
+    regression, by_group, monkeypatch, graph_builds
 ):
     import arviz_stats as azs
 
     model, values = _population_model(regression=regression)
     before = model.idata.copy(deep=True)
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary assembled a graph"))
     monkeypatch.setattr(
         fc, "parameter_point", lambda *a, **k: pytest.fail("summary used point means")
     )
@@ -1050,6 +1043,7 @@ def test_trait_summary_transforms_each_draw_before_native_statistics(
         "reference_distribution": "current_persons",
     }
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 def test_trait_summary_native_filters_median_intervals_and_no_group_equivalence(monkeypatch):
@@ -1248,7 +1242,11 @@ def test_trait_summary_no_regression_baseline_and_one_trait_fixed_diagonal():
     assert fixed.trait_correlation.drop_sel(summary="mean").isnull().all()
     with pytest.raises(ValueError, match="labelled posterior"):
         fc.trait_summary(fixed_model, coords={"chain": ["right"]})
-    _stored_draws(fixed_model, [], {})
+    # Exercise label selection with axes alone, deliberately bypassing sample validation.
+    fixed_model.idata["posterior"] = xr.Dataset(
+        coords={"chain": ["left", "right"], "draw": np.arange(12)}
+    )
+    fixed_model.idata.attrs["inference_method"] = "mcmc"
     posterior = fixed_model.idata["posterior"].to_dataset()
     for coords in (
         {"chain": "right", "draw": 3},
@@ -1277,13 +1275,17 @@ def test_trait_summary_rejects_non_mcmc_and_missing_final_nodes(inference_method
         fc.trait_summary(model)
 
 
-def test_regression_coefficients_use_final_native_nodes_and_resolved_scales(monkeypatch):
+def test_regression_coefficients_use_final_native_nodes_and_resolved_scales(
+    monkeypatch, graph_builds
+):
     import arviz_stats as azs
 
     model = _item_regression_draws("mixed")
     prepared, graph = model.prepared, model.build()
     bindings = dict(model_runtime(model).bindings.parameters)
     before = model.idata.copy(deep=True)
+    graph_builds.assert_called_once()
+    graph_builds.reset_mock()
     monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary assembled a graph"))
     layout = next(
         p for p in prepared.parameters.layouts.values() if p.kind == "regression_coefficient"
@@ -1323,9 +1325,10 @@ def test_regression_coefficients_use_final_native_nodes_and_resolved_scales(monk
             fc.coef(model, component="regression", **selection)
     assert fc.coef(model, component="regression", var_names=[], kind="stats").empty
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
-def test_fixed_scoring_traits_use_current_people_and_frozen_training_center(monkeypatch):
+def test_fixed_scoring_traits_use_current_people_and_frozen_training_center(graph_builds):
     reference, values = _population_model()
     entries = {}
     for layout in reference.prepared.parameters.layouts.values():
@@ -1350,9 +1353,6 @@ def test_fixed_scoring_traits_use_current_people_and_frozen_training_center(monk
         pd.DataFrame({"person_id": people.person_id, "item_id": ["a", "a"], "response": [0, 1]}),
         format="item_long",
     )
-    monkeypatch.setattr(
-        fc.Model, "build", lambda self: pytest.fail("scoring summary built a graph")
-    )
     scored = fc.score_model(reference, responses, parameters=point, person_data=people)
     np.testing.assert_allclose(
         scored.prepared.parameters.regressions[0].design.X.values[:, 0], [35, 45]
@@ -1374,6 +1374,7 @@ def test_fixed_scoring_traits_use_current_people_and_frozen_training_center(monk
     regression = fc.coef(scored, component="regression", kind="stats")
     assert regression["mean"].notna().all()
     assert regression[["sd", "hdi95_lb", "hdi95_ub"]].isna().all().all()
+    graph_builds.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1476,7 +1477,9 @@ def test_grouped_population_and_shared_measurement_regressions_use_distinct_inde
 
 
 @pytest.mark.parametrize("mode", ["single", "groups", "mixed"])
-def test_regression_index_and_text_follow_actual_independent_groups(mode, monkeypatch):
+def test_regression_index_and_text_follow_actual_independent_groups(
+    mode, monkeypatch, graph_builds
+):
     import arviz_stats as azs
 
     model = _item_regression_draws(mode)
@@ -1489,7 +1492,6 @@ def test_regression_index_and_text_follow_actual_independent_groups(mode, monkey
         return result.isel({dim: slice(None, None, -1) for dim in result.dims if dim != "summary"})
 
     monkeypatch.setattr(azs, "summary", capture)
-    monkeypatch.setattr(fc.Model, "build", lambda *args: pytest.fail("summary built a graph"))
     result = fc.coef(model, component="regression", kind="stats")
     assert result.index.is_unique and len(calls) == 1
     measurement = result.xs("loading", level="target")
@@ -1513,6 +1515,7 @@ def test_regression_index_and_text_follow_actual_independent_groups(mode, monkey
     assert "log-loading" in text and "conditional LogNormal" in text
     assert "independent parameter pool(s)" in text
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 @pytest.mark.parametrize("kind", ["stats", "stats_median"])
@@ -1570,8 +1573,6 @@ def test_residual_sd_predictor_and_remaining_sd_have_distinct_semantic_labels():
 def test_fixed_scoring_omits_inactive_item_regressions_before_context(monkeypatch):
     import arviz_stats as azs
 
-    from tests.helpers import mixed_inputs, workflow_point
-
     model = mixed_model()
     model.add_regressions(
         "theta ~ x\nitems.loading_magnitude ~ 1",
@@ -1603,7 +1604,7 @@ def test_fixed_scoring_omits_inactive_item_regressions_before_context(monkeypatc
 
 
 @pytest.mark.parametrize("details", [False, True])
-def test_model_summary_is_independent_of_coefficient_expansion(monkeypatch, details):
+def test_model_summary_is_independent_of_coefficient_expansion(monkeypatch, graph_builds, details):
     import importlib
 
     import arviz_stats as azs
@@ -1618,12 +1619,12 @@ def test_model_summary_is_independent_of_coefficient_expansion(monkeypatch, deta
     monkeypatch.setattr(module, "_select_entries", forbidden)
     monkeypatch.setattr(module, "_canonical_statistics", forbidden)
     monkeypatch.setattr(azs, "summary", forbidden)
-    monkeypatch.setattr(fc.Model, "build", forbidden)
     text = model.summary(details=details)
     assert "theta ~ MvNormal(mu=X @ regression_coefficient, cov=1)" in text
     assert "regression_coefficient" in text and "regression_sd" in text
     assert "conditional LogNormal" in text
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 def test_population_summary_does_not_substitute_posterior_estimates_for_free_parameters():
@@ -1635,8 +1636,6 @@ def test_population_summary_does_not_substitute_posterior_estimates_for_free_par
 
 
 def test_scoring_summary_displays_supplied_population_values_without_unused_priors():
-    from tests.helpers import mixed_inputs, workflow_point
-
     model = mixed_model()
     point = workflow_point(model)
     covariance = "covariance"
@@ -1685,7 +1684,6 @@ def test_response_tables_preserve_integer_ids_across_fc_and_items(first_id):
         ),
     )
     state = fc.PreparedData.from_inputs((fc_input, item_input))
-    from tests.helpers import runtime_snapshot
 
     before = runtime_snapshot(state)
     long = fc.response_data(state)
@@ -1950,7 +1948,7 @@ def test_coef_exclusions_and_empty_selections_keep_native_semantics():
 
 @pytest.mark.parametrize("selection", ["exact", "like", "regex", "exclusion"])
 def test_tirt_coef_omits_statement_effects_by_default_but_keeps_explicit_selection(
-    monkeypatch, selection
+    graph_builds, selection
 ):
     model = fc.Model(
         fc.PreparedData.from_inputs(
@@ -1984,7 +1982,6 @@ def test_tirt_coef_omits_statement_effects_by_default_but_keeps_explicit_selecti
     }
     _stored_draws(model, layouts, values)
     before = model.idata.copy(deep=True)
-    monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("coef built a graph"))
     default = fc.coef(model, kind="stats")
     assert not default.index.get_level_values("parameter").isin(["statement_effect"]).any()
     pd.testing.assert_frame_equal(default, fc.coef(model, idata=model.idata, kind="stats"))
@@ -2003,6 +2000,7 @@ def test_tirt_coef_omits_statement_effects_by_default_but_keeps_explicit_selecti
     assert len(effects) == 3
     np.testing.assert_allclose(effects["mean"], 0.85)
     xr.testing.assert_identical(model.idata, before)
+    graph_builds.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -2173,8 +2171,6 @@ def test_trait_sd_cancels_only_exactly_constant_noninteger_weights(last):
 
 
 def test_point_scoring_summary_reports_fixed_but_applied_respondent_dif():
-    from tests.helpers import site_dif_model
-
     model = site_dif_model()
     people = pd.DataFrame({"person_id": [3, 4], "site": ["B", "A"]})
     responses = fc.ResponseTable(
@@ -2215,25 +2211,23 @@ def test_external_summary_provenance_agrees_across_consumers(supplied_model, roo
 def test_description_reports_effective_dif_law():
     import pymc as pm
 
-    from tests.test_dif_evidence import _tirt
-
-    fixed = _tirt("laplace", prior_options={"b": 0.25}).summary()
+    fixed = tirt_dif_model("laplace", prior_options={"b": 0.25}).summary()
     assert "Laplace" in fixed and "scale=0.25" in fixed and "Shared strength" not in fixed
-    learned = _tirt("laplace").summary()
+    learned = tirt_dif_model("laplace").summary()
     assert "Reference levels: {'site': 'A'}" in learned and "DIF anchors" in learned
     assert learned.count("Shared strength") == 2 and "lambda² ~ Gamma" in learned
     assert "Laplace scale = template scale / lambda" in learned
-    direct = _tirt(
+    direct = tirt_dif_model(
         "pairwise_l1", prior_options={"strength_prior": pm.Exponential.dist(2)}
     ).summary()
     assert "lambda ~ Exponential" in direct and "unit PairwiseL1 / lambda" in direct
-    bounded = _tirt("truncated_l1").summary()
+    bounded = tirt_dif_model("truncated_l1").summary()
     assert (
         "conditional PairwiseL1" in bounded
         and "cutoff=0.5" in bounded
         and "base_sd=0.55" in bounded
     )
-    model = _tirt("hierarchical", prior_options={"parameter_residual_sd": 0.3})
+    model = tirt_dif_model("hierarchical", prior_options={"parameter_residual_sd": 0.3})
     people = pd.DataFrame(dict(person_id=range(12), x=[-1, 1] * 6, z=[-1, -1, 1, 1] * 3))
     model.add_dif_terms(
         "fc.thresholds",

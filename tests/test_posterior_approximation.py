@@ -14,7 +14,8 @@ from scipy.stats import multivariate_normal, norm
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.data.test_schema import pair_input
+from tests.factories.inputs import pair_input
+from tests.factories.scoring import attach_prior_draws, pair_responses
 
 
 def test_native_correlation_transform_preserves_matrix_support():
@@ -163,7 +164,7 @@ def test_scoring_graph_applies_fixed_input_inside_native_dependent_transform(mon
         logp + norm.logpdf(theta) + np.log(probability),
         atol=1e-10,
     )
-    _attach_draws(model, upper_rv.name, seed=57)
+    attach_prior_draws(model, upper_rv.name, seed=57)
     different = replace(
         fitted,
         fixed_parameters=fitted.fixed_parameters.assign(
@@ -322,25 +323,6 @@ def test_explicit_auto_compares_mixture_directly_on_untransformed_draws(monkeypa
     assert np.isfinite(updated.compile_logp()(updated.initial_point()))
 
 
-def _responses(person):
-    return fc.ResponseTable(
-        pd.DataFrame({"person_id": [person], "block_id": ["pair"], "response": [[1, 2]]}),
-        format="block_long",
-    )
-
-
-def _attach_draws(model, native, seed):
-    # Native draws exercise labelled handoff without running calibration MCMC.
-    graph = model.build()
-    native = [native] if isinstance(native, str) else native
-    names = [*native, "loading", "theta"]
-    sampled = pm.sample_prior_predictive(draws=20, var_names=names, model=graph, random_seed=seed)[
-        "prior"
-    ].to_dataset()
-    posterior = model.prepared.annotate_coordinates(sampled)
-    model.attach_samples(xr.DataTree.from_dict({"posterior": posterior}), assume_same_batch=True)
-
-
 def test_default_posterior_scoring_updates_jointly_and_reuses_subset(monkeypatch):
     example = fc.load_example("simulated_mgppm", model="MGPPM", n_persons=4)
     responses = example.data.responses.frame
@@ -437,7 +419,7 @@ def test_default_groups_dependent_asymptotes_by_native_owner():
     native = calibration.build()
     # This univariate model has exactly one person-trait RV outside the calibration.
     names = [rv.name for rv in native.free_RVs if rv.name != "theta"]
-    _attach_draws(calibration, names, seed=31)
+    attach_prior_draws(calibration, names, seed=31)
     prior = calibration.posterior_approximation(joint=False)
     assert set(prior.groups) == {"loading", "item_intercept", "lower_asymptote", "upper_asymptote"}
     for kind in ("lower_asymptote", "upper_asymptote"):
@@ -477,10 +459,10 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
         rv.name for rv in graph.free_RVs if rv in set(ancestors([graph["statement_intercept"]]))
     ]
     (intercept,) = selected
-    _attach_draws(reference, [intercept, "covariance"], seed=61)
+    attach_prior_draws(reference, [intercept, "covariance"], seed=61)
     approximation = reference.posterior_approximation(var_names=selected, random_seed=62)
     scored = fc.score_model(
-        reference, _responses("first"), calibration="posterior", approximation=approximation
+        reference, pair_responses("first"), calibration="posterior", approximation=approximation
     )
     scoring_graph = scored.build()
     response = model_runtime(scored).bindings.responses[0]
@@ -503,7 +485,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
     schedule = fc.generation_schedule(scored, ["simulated"])
     result = fc.simulate(scored, administration=schedule, random_seed=34)
     assert result.prepared.coords["person"].tolist() == ["simulated"]
-    _attach_draws(scored, [intercept, "statement_intercept"], seed=63)
+    attach_prior_draws(scored, [intercept, "statement_intercept"], seed=63)
     assert "posterior_approximation" not in scored.idata
     next_prior = scored.posterior_approximation(random_seed=64)
     assert next_prior.evidence_people == (
@@ -523,7 +505,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
         for person in ("p", "first"):
             with pytest.raises(ValueError, match="respondents absent"):
                 scored.score_model(
-                    _responses(person), calibration="posterior", approximation=next_prior
+                    pair_responses(person), calibration="posterior", approximation=next_prior
                 )
         for missing_history in (
             replace(next_prior, evidence_people=approximation.evidence_people),
@@ -531,16 +513,16 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
         ):
             with pytest.raises(ValueError, match="omits evidence already committed"):
                 scored.score_model(
-                    _responses("second"), calibration="posterior", approximation=missing_history
+                    pair_responses("second"), calibration="posterior", approximation=missing_history
                 )
         unpaired_history = replace(next_prior, evidence_batches=frozenset())
         with pytest.raises(ValueError, match="must track both people and batches"):
             scored.score_model(
-                _responses("second"), calibration="posterior", approximation=unpaired_history
+                pair_responses("second"), calibration="posterior", approximation=unpaired_history
             )
     assert scored.idata is before and scored.build() is scoring_graph
     next_model = scored.score_model(
-        _responses("second"), calibration="posterior", approximation=next_prior
+        pair_responses("second"), calibration="posterior", approximation=next_prior
     )
     assert next_model.build().coords["person"] == ("second",)
     path = tmp_path / "scores.nc"
@@ -555,7 +537,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
 
         def scoring(prior):
             return reference.score_model(
-                _responses("first"), calibration="posterior", approximation=prior
+                pair_responses("first"), calibration="posterior", approximation=prior
             )
 
         weights, means, scales = approximation.densities[intercept]
@@ -608,7 +590,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
 
         with pytest.raises(ValueError, match="Restore calibration_evidence"):
             restored.score_model(
-                _responses("second"), calibration="posterior", approximation=next_prior
+                pair_responses("second"), calibration="posterior", approximation=next_prior
             )
 
         active = scoring(approximation)
@@ -638,10 +620,10 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
     assert rebuilt.evidence_people == next_prior.evidence_people
     assert rebuilt.evidence_batches == next_prior.evidence_batches
     with pytest.raises(ValueError, match="respondents absent"):
-        restored.score_model(_responses("p"), calibration="posterior", approximation=rebuilt)
+        restored.score_model(pair_responses("p"), calibration="posterior", approximation=rebuilt)
     assert restored.idata is attached
     continued = restored.score_model(
-        _responses("second"), calibration="posterior", approximation=rebuilt
+        pair_responses("second"), calibration="posterior", approximation=rebuilt
     )
     assert continued.build().coords["person"] == ("second",)
     assert reference.build() is graph
@@ -745,11 +727,11 @@ def test_calibration_reuse_checks_frozen_item_predictors():
     coefficient = next(rv.name for rv in graph.free_RVs if rv in ancestors_of_coefficients)
     loading_rvs = set(graph.free_RVs).intersection(ancestors([graph["loading"]]))
     residual = {rv.name for rv in loading_rvs if rv.name != coefficient}
-    _attach_draws(training, [coefficient, "regression_sd", "item_intercept"], seed=54)
+    attach_prior_draws(training, [coefficient, "regression_sd", "item_intercept"], seed=54)
     with pytest.raises(ValueError, match="Missing calibration draws to fix native RV"):
         training.posterior_approximation(var_names=[coefficient])
     training = reference(features)
-    _attach_draws(
+    attach_prior_draws(
         training, [coefficient, *sorted(residual), "regression_sd", "item_intercept"], seed=55
     )
     approximation = training.posterior_approximation(var_names=[coefficient], random_seed=56)
@@ -786,18 +768,22 @@ def test_restored_evidence_and_explicit_selection_across_three_batches(tmp_path,
     ]
     groups = {"shared_intercept": (intercept,)}
     transforms = {intercept: pm.distributions.transforms.Interval(lower=-100, upper=100)}
-    _attach_draws(initial, [intercept, "covariance"], seed=71)
+    attach_prior_draws(initial, [intercept, "covariance"], seed=71)
     prior = initial.posterior_approximation(var_names=groups, transforms=transforms, method="mvn")
-    second = initial.score_model(_responses("second"), calibration="posterior", approximation=prior)
-    _attach_draws(second, [intercept, "statement_intercept"], seed=72)
+    second = initial.score_model(
+        pair_responses("second"), calibration="posterior", approximation=prior
+    )
+    attach_prior_draws(second, [intercept, "statement_intercept"], seed=72)
     incoming = second.posterior_approximation(method="mvn")
     assert incoming.groups == groups
-    third = second.score_model(_responses("third"), calibration="posterior", approximation=incoming)
+    third = second.score_model(
+        pair_responses("third"), calibration="posterior", approximation=incoming
+    )
     assert "Calibration: posterior approximation" in model_summary(third.prepared)
     assert third.summary() == model_summary(third.prepared)
     original_history = third.idata.calibration_evidence.copy(deep=True)
     third.idata.calibration_evidence.people.values[:] = "0" * 64
-    _attach_draws(third, [intercept, "statement_intercept"], seed=73)
+    attach_prior_draws(third, [intercept, "statement_intercept"], seed=73)
     xr.testing.assert_identical(third.idata.calibration_evidence, original_history)
     posterior = third.idata.posterior.to_dataset()
     third.idata.calibration_evidence.batches.values[:] = "0" * 64
@@ -1133,7 +1119,7 @@ def test_fixed_snapshot_cannot_change_fit_identity():
     reference = fc.Model(source)
     graph = reference.build()
     (intercept,) = set(graph.free_RVs).intersection(ancestors([graph["statement_intercept"]]))
-    _attach_draws(reference, [intercept.name, "covariance"], seed=61)
+    attach_prior_draws(reference, [intercept.name, "covariance"], seed=61)
     fitted = reference.posterior_approximation(var_names=[intercept.name], random_seed=62)
     original = fitted.fixed_parameters
     fit_id = fitted.fit_id
@@ -1143,7 +1129,9 @@ def test_fixed_snapshot_cannot_change_fit_identity():
     exposed.attrs["changed"] = True
     xr.testing.assert_identical(fitted.fixed_parameters, original)
     assert fitted.fit_id == fit_id
-    scored = reference.score_model(_responses("new"), calibration="posterior", approximation=fitted)
+    scored = reference.score_model(
+        pair_responses("new"), calibration="posterior", approximation=fitted
+    )
     xr.testing.assert_identical(scored.idata.fixed_parameters.covariance, original.covariance)
     supplied = xr.Dataset({"weight": ("item", [1.0, 2.0])}, coords={"item": [5, 6]})
     replacement = replace(fitted, fixed_parameters=supplied)

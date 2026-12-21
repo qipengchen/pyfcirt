@@ -1,18 +1,16 @@
 """Independent single-item equations, tails, gradients and ideal-point curvature."""
 
-import json
-from pathlib import Path
-
 import jax
 import jax.numpy as jnp
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-from scipy.special import expit, log_expit, logsumexp
+from scipy.special import log_expit, logsumexp
 
 from pyfcirt.models.likert import DichotomousIRTDistribution as Binary
 from pyfcirt.models.likert import GGUMDistribution as GGUM
 from pyfcirt.models.likert import GPCMDistribution as GPCM
+from tests.reference import load_reference_json
 from tests.reference.likert import subjective_log_probs
 
 
@@ -28,7 +26,6 @@ def test_binary_tail_values_and_ability_gradients(lower, upper):
     if lower == 0 and upper == 1:
         reference = np.stack((log_expit(-eta), log_expit(eta)), -1)
     else:
-        lower + (upper - lower) * expit(eta)
         reference = np.stack(
             (
                 np.logaddexp(
@@ -129,9 +126,7 @@ def test_multidimensional_ideal_point_hessian_is_exact_and_finite():
     assert np.isfinite(jax.hessian(lambda x: logs(x)[-1])(location + 1e-8)).all()
 
 
-CASES = json.loads(
-    (Path(__file__).parents[1] / "reference/forcechoice_single_item.json").read_text()
-)["cases"]
+CASES = load_reference_json("forcechoice_single_item.json")["cases"]
 
 
 @pytest.mark.parametrize("fixture", CASES, ids=lambda f: f["parameters"]["id"])

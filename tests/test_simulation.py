@@ -9,7 +9,10 @@ import xarray as xr
 
 import pyfcirt as fc
 from pyfcirt.runtime import model_runtime
-from tests.helpers import mixed_model, workflow_point
+from tests.assertions import runtime_snapshot
+from tests.factories.inputs import graded_input, mixed_inputs, mixed_model
+from tests.factories.samples import workflow_point
+from tests.factories.scoring import gtum_block_effect_model, gtum_fixed_point
 
 
 def test_simulate_without_inputs_uses_default_balanced_fc_design(monkeypatch):
@@ -233,7 +236,6 @@ def test_fixed_generation_rejects_changing_existing_calibration_conditions(
     scheduled, parameter, monkeypatch
 ):
     from pyfcirt.data import generation
-    from tests.helpers import mixed_inputs
 
     point = workflow_point(mixed_model())
     fixed = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
@@ -373,7 +375,6 @@ def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     supplied_model, source, monkeypatch
 ):
     from pyfcirt.data import generation
-    from tests.helpers import mixed_inputs, runtime_snapshot
 
     replace_people = generation.replay_cohort
     replacements = []
@@ -420,45 +421,6 @@ def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     if source != "prior":
         assert truth["loading"].values.tolist() == [1.0] * 11
     assert generated.prepared.observations.purpose == "observed"
-
-
-def gtum_block_effect_model():
-    source = fc.FCInput(
-        "[traits]\nA ~ a c\nB ~ b\n[blocks]\ntriple ~ a b c\nside + ~ a b c",
-        fc.ResponseTable(
-            pd.DataFrame(
-                {
-                    "person_id": ["p"],
-                    "block_id": ["triple"],
-                    "statement_1": ["a"],
-                    "statement_2": ["b"],
-                    "response": [0],
-                }
-            ),
-            format="comparison_long",
-        ),
-        model=fc.GTUM(block_effect=True),
-        response_format=None,
-        scale=fc.CategoryScale((0, 1, 2)),
-    )
-    with pytest.warns(UserWarning, match=r"^Statements without observed comparisons: \['c'\]"):
-        return fc.Model(fc.PreparedData.from_inputs(source))
-
-
-def gtum_fixed_point(model):
-    from tests.helpers import labelled_point
-
-    return labelled_point(
-        model,
-        {
-            "population_mean": [[0.0, 0.0]],
-            "covariance": np.eye(2),
-            "loading": [1.0, 1.0, 1.0],
-            "location": [1.0, 1.0, 1.0],
-            "threshold": [-0.5, 0.5] * 3,
-            "block_effect_scale": [0.4],
-        },
-    )
 
 
 def test_fixed_new_person_gtum_simulation_preserves_person_prior_shape():
@@ -575,9 +537,6 @@ def test_mixed_beta_schedule_truth_replay():
     from dataclasses import replace
 
     import pymc as pm
-
-    from tests.data.test_schema import graded_input
-    from tests.helpers import mixed_inputs
 
     beta = replace(
         graded_input(0.5, beta=True),

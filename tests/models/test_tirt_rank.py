@@ -430,7 +430,8 @@ def test_neighboring_differences_match_joint_density_and_native_jacobian(monkeyp
     assert [rv.name for rv in model.observed_RVs] == [observed.name]
     initial = model.initial_point()
     assert initial["b_contrast_raw_log__"].shape == (1, 2)
-    assert np.isfinite(model.compile_logp(mode="FAST_COMPILE")(initial))
+    logp = model.compile_logp(mode="FAST_COMPILE")
+    assert np.isfinite(logp(initial))
 
     outside = pm.do(model, {differences_rv.name: np.array([[-0.4, 1.3]])}, prune_vars=True)
     assert np.isneginf(outside.compile_logp(mode="FAST_COMPILE")({}))
@@ -442,7 +443,7 @@ def test_neighboring_differences_match_joint_density_and_native_jacobian(monkeyp
         model.compile_logp(jacobian=False, mode="FAST_COMPILE")(point), expected, atol=1e-12
     )
     assert_allclose(
-        model.compile_logp(mode="FAST_COMPILE")(point),
+        logp(point),
         expected + np.log(differences).sum(),
         atol=1e-12,
     )

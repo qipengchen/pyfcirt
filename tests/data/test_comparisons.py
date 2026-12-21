@@ -6,7 +6,7 @@ import pandas as pd
 import pytest
 
 import pyfcirt as fc
-from tests.helpers import generated_pair_frame, mixed_inputs
+from tests.factories.inputs import generated_pair_frame, mixed_inputs
 
 
 @pytest.mark.parametrize("channel", ["fc", "items"])
