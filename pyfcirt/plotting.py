@@ -46,25 +46,21 @@ def plot_response_distribution(summary: pd.DataFrame, *, statistic="proportion",
     # IDs containing the title separator can produce the same text for distinct panels.
     if not labels.is_unique:
         labels = titles.apply(lambda row: repr(tuple(row.dropna().items())), axis=1)
-    plot_data = summary.assign(
-        _panel=panels.map(dict(zip(panels[first_rows], labels, strict=True)))
-    )
     kwargs.setdefault("col_wrap", 3)
-    return (
-        sns.catplot(
-            data=plot_data,
-            kind="bar",
-            x="category_label",
-            y=statistic,
-            col="_panel",
-            errorbar=None,
-            sharex=False,
-            **kwargs,
-        )
-        .set_titles("{col_name}")
-        .set_axis_labels(
-            "Response category", "Observed proportion" if statistic == "proportion" else "Count"
-        )
+    grid = sns.catplot(
+        data=summary.assign(_panel=panels),
+        kind="bar",
+        x="category_label",
+        y=statistic,
+        col="_panel",
+        errorbar=None,
+        sharex=False,
+        **kwargs,
+    )
+    for panel, label in zip(panels[first_rows], labels, strict=True):
+        grid.axes_dict[panel].set_title(label)
+    return grid.set_axis_labels(
+        "Response category", "Observed proportion" if statistic == "proportion" else "Count"
     )
 
 
@@ -137,6 +133,14 @@ def plot_ppp(
                     va="top",
                     transform=axis.transAxes,
                 )
+                if not differences.size:
+                    axis.text(
+                        0.5,
+                        0.5,
+                        "No draws in quantile range",
+                        ha="center",
+                        transform=axis.transAxes,
+                    )
             axis.axvline(0, color="black", linestyle="--", linewidth=1)
             axis.set(
                 title=str(label), xlabel=r"$D_{rep}-D_{obs}$", ylabel="Posterior predictive draws"
@@ -167,9 +171,17 @@ def plot_ridge(
 ):
     """Compose native ArviZ ridges and HDIs; return its editable PlotCollection."""
     import arviz_plots as azp
+    import matplotlib.pyplot as plt
     from matplotlib.collections import PathCollection
     from matplotlib.colors import is_color_like
 
+    ci_probs = np.asarray(() if ci_probs is None else ci_probs)
+    if ci_probs.shape != (0,) and (
+        ci_probs.shape != (2,)
+        or ci_probs.dtype.kind != "f"
+        or not 0 < ci_probs[0] < ci_probs[1] < 1
+    ):
+        raise ValueError("ci_probs must be empty or two probabilities with 0 < low < high < 1")
     posterior = (
         data["posterior"].to_dataset()
         if isinstance(data, xr.DataTree) and "posterior" in data
@@ -231,53 +243,57 @@ def plot_ridge(
             "sharex": True,
         },
     )
-    minima = values.min(("chain", "draw"))
-    maxima = values.max(("chain", "draw"))
-    constant = bool((minima == maxima).any())
-    stats = {}
-    if constant:
-        lower, upper = float(minima.min()), float(maxima.max())
-        if lower == upper:
-            lower, upper = lower - 0.5, upper + 0.5
-        shape = tuple(values.sizes[dim] for dim in dimensions) + (51,)
-        stats = {"dist": {"bins": np.broadcast_to(np.linspace(lower, upper, 51), shape)}}
-    # Histograms also display fixed entries, whose KDE has no positive bandwidth.
-    azp.plot_ridge(
-        dataset,
-        plot_collection=pc,
-        combined=True,
-        kind="hist" if constant else "kde",
-        ridge_height=0.75,
-        labels=[],
-        visuals={"ticklabels": False, "remove_axis": False},
-        stats=stats,
-    )
-    if ci_probs:
-        azp.plot_forest(
+    try:
+        minima = values.min(("chain", "draw"))
+        maxima = values.max(("chain", "draw"))
+        constant = bool((minima == maxima).any())
+        stats = {}
+        if constant:
+            lower, upper = float(minima.min()), float(maxima.max())
+            if lower == upper:
+                lower, upper = lower - 0.5, upper + 0.5
+            shape = tuple(values.sizes[dim] for dim in dimensions) + (51,)
+            stats = {"dist": {"bins": np.broadcast_to(np.linspace(lower, upper, 51), shape)}}
+        # Histograms also display fixed entries, whose KDE has no positive bandwidth.
+        azp.plot_ridge(
             dataset,
             plot_collection=pc,
             combined=True,
-            point_estimate="mean",
-            ci_kind="hdi",
-            ci_probs=list(ci_probs),
+            kind="hist" if constant else "kde",
+            ridge_height=0.75,
             labels=[],
             visuals={"ticklabels": False, "remove_axis": False},
+            stats=stats,
         )
-    for index, labels in enumerate(product(*(values[dim].values.tolist() for dim in facets))):
-        selection = dict(zip(facets, labels, strict=True))
-        axis = pc.get_target(var_name, selection)
-        color = palette[index % len(palette)]
-        for line in axis.lines:
-            line.set_color(color)
-        for artist in axis.collections:
-            artist.set_edgecolor(color)
-            artist.set_facecolor("white" if isinstance(artist, PathCollection) else color)
-        axis.set_yticks(np.arange(selected), values[row].values.tolist() if row else [var_name])
-        axis.set(
-            title=", ".join(str(label) for label in labels) or var_name,
-            xlabel=var_name,
-            ylim=(-0.5, selected - 0.05),
-        )
-    if selected < total:
-        pc.add_title(f"{var_name}: first {selected} of {total} {row}")
-    return pc
+        if len(ci_probs):
+            azp.plot_forest(
+                dataset,
+                plot_collection=pc,
+                combined=True,
+                point_estimate="mean",
+                ci_kind="hdi",
+                ci_probs=ci_probs.tolist(),
+                labels=[],
+                visuals={"ticklabels": False, "remove_axis": False},
+            )
+        for index, labels in enumerate(product(*(values[dim].values.tolist() for dim in facets))):
+            selection = dict(zip(facets, labels, strict=True))
+            axis = pc.get_target(var_name, selection)
+            color = palette[index % len(palette)]
+            for line in axis.lines:
+                line.set_color(color)
+            for artist in axis.collections:
+                artist.set_edgecolor(color)
+                artist.set_facecolor("white" if isinstance(artist, PathCollection) else color)
+            axis.set_yticks(np.arange(selected), values[row].values.tolist() if row else [var_name])
+            axis.set(
+                title=", ".join(str(label) for label in labels) or var_name,
+                xlabel=var_name,
+                ylim=(-0.5, selected - 0.05),
+            )
+        if selected < total:
+            pc.add_title(f"{var_name}: first {selected} of {total} {row}")
+        return pc
+    except Exception:
+        plt.close(pc.get_viz("figure"))
+        raise

@@ -651,3 +651,35 @@ def test_native_interval_coordinates_retain_supplied_endpoint_dtype():
 
     assert identity(np.float32(0.25)) != identity(np.float64(0.25))
     assert identity(np.float64(0.25)) != identity(np.float64(0.5))
+
+
+def test_prior_preparation_reentry_and_exception_restoration():
+    from pyfcirt.models.priors import PriorPreparation
+
+    outer = PriorPreparation()
+    with outer:
+        original = PriorPreparation.default(pm.Normal.dist)
+        with pytest.raises(RuntimeError, match="re-enter"), outer:
+            pytest.fail("re-entry must fail before replacing the context")
+        with pytest.raises(LookupError), PriorPreparation():
+            assert PriorPreparation.default(pm.Normal.dist) is not original
+            with pytest.raises(RuntimeError, match="re-enter"), outer:
+                pytest.fail("re-entry through a nested context")
+            raise LookupError
+        assert PriorPreparation.default(pm.Normal.dist) is original
+    assert PriorPreparation.default(pm.Normal.dist) is not original
+    with pytest.raises(LookupError), outer:
+        raise LookupError
+    assert PriorPreparation.default(pm.Normal.dist) is not original
+
+
+def test_reference_statements_are_immutable():
+    labels = [np.int64(7), "7"]
+    spec = fc.MGPPM(reference_statements=labels)
+    labels.clear()
+    assert spec.reference_statements == (7, "7")
+    assert fc.TIRTRank(reference_statements={"b", "a"}).reference_statements == ("a", "b")
+    assert fc.TwoPLRank(reference_statements=("b", "a")).reference_statements == ("b", "a")
+    for invalid in ("abc", b"abc", {"a": 1}, (True,), (1.5,), ("",)):
+        with pytest.raises((TypeError, ValueError), match="reference_statements"):
+            fc.MGPPM(reference_statements=invalid)

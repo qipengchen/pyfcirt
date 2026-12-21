@@ -15,56 +15,173 @@ import pytensor.tensor as pt
 import xarray as xr
 from pymc.logprob.utils import replace_rvs_by_values
 from pymc.model.fgraph import clone_model
+from pymc.pytensorf import constant_fold
+from pytensor.compile.sharedvalue import SharedVariable
+from pytensor.graph.basic import equal_computations
 from pytensor.graph.replace import graph_replace, vectorize_graph
 from pytensor.graph.traversal import ancestors
 from scipy.special import ndtr
 
 from pyfcirt.analysis.samples import posterior_samples
 from pyfcirt.common.validation import validate_seed
-from pyfcirt.models.priors import default_transform
+from pyfcirt.data.design import freeze_arrays
+from pyfcirt.models.priors import PriorPreparation, default_transform
 
 
-def _paired_draws(model, posterior, names, inputs_only, shapes):
+def _axis_labels(values):
+    return None if values is None else PriorPreparation.key(tuple(values))
+
+
+@dataclass(frozen=True)
+class _NativeCoordinates:
+    """Natural inputs and the actual forward and inverse maps, detached from the RVs."""
+
+    inputs: dict
+    axes: dict
+    expressions: list
+    checks: tuple
+    conditioned: frozenset
+
+    def verify(self, other, shapes):
+        if (
+            self.axes != other.axes
+            or self.checks != other.checks
+            or self.conditioned != other.conditioned
+            or not equal_computations(
+                self.expressions,
+                other.expressions,
+                list(self.inputs.values()),
+                list(other.inputs.values()),
+            )
+        ):
+            raise ValueError(
+                "Destination native coordinates, support or transform differ from calibration"
+            )
+        for name, expression in zip(shapes, other.expressions[: len(shapes)], strict=True):
+            shape = expression.type.shape
+            if None in shape:
+                shape = tuple(constant_fold([expression.shape])[0])
+            if shape != shapes[name][1]:
+                raise ValueError(
+                    f"{name}: destination unconstrained shape differs from calibration"
+                )
+
+
+def _native_coordinates(model, free, names, overrides, shapes, fixed):
+    """Cut transform graphs at named RVs so centered density parameters can change."""
+    inputs = {name: pt.tensor(dtype=free[name].dtype, shape=shapes[name]) for name in names}
+    transforms, forward, checks = {}, {}, {}
+    support = {name: default_transform(free[name]) for name in names}
+    for name in names:
+        rv = free[name]
+        native = model.rvs_to_transforms[rv] or support[name]
+        transform = transforms[name] = overrides.get(name, native)
+        if transform is None:
+            if native is not None:
+                raise ValueError(f"{name}: a constrained native RV cannot disable its transform")
+            forward[name] = inputs[name]
+            continue
+        args = rv.owner.inputs
+        value = forward[name] = transform.forward(inputs[name], *args)
+        checks[name, "fitted"] = transform.backward(value, *args)
+        # Either PyMC or the caller may override the distribution's value map.
+        # Check the original support too, without repeating an equivalent map.
+        previous = transform
+        for policy, other in (("native", native), ("support", support[name])):
+            if other is None or other is previous:
+                continue
+            original = other.forward(inputs[name], *args)
+            if not equal_computations([original], [value]):
+                checks[name, policy] = other.backward(original, *args)
+            previous, value = other, original
+
+    expressions = [*forward.values(), *checks.values()]
+    # On recursive fits a bound can already have been fixed by an earlier round.
+    frozen = {model[name] for name in fixed if name in model.named_vars}
+    variables = set(free.values())
+    used = set(ancestors(expressions, blockers=variables | frozen))
+    for rv in sorted((used & variables) - frozen, key=lambda rv: rv.name):
+        if rv.name not in inputs:
+            inputs[rv.name] = pt.tensor(dtype=rv.dtype, shape=shapes[rv.name])
+            support[rv.name] = default_transform(rv)
+    replace = {free[name]: value for name, value in inputs.items() if free[name] in used}
+    for node in used & frozen:
+        replace[node] = pt.constant(fixed[node.name], dtype=node.dtype)
+    for node in used:
+        if isinstance(node, SharedVariable):
+            replace[node] = pt.constant(node.get_value())
+    axes = {
+        name: (
+            shapes[name],
+            free[name].dtype,
+            free[name].owner.op.ndim_supp,
+            type(support[name]),
+            tuple(
+                (dim, _axis_labels(model.coords.get(dim)))
+                for dim in model.named_vars_to_dims.get(name, ())
+            ),
+        )
+        for name in inputs
+    }
+    return transforms, _NativeCoordinates(
+        inputs,
+        axes,
+        graph_replace(expressions, replace) if replace else expressions,
+        tuple(checks),
+        frozenset(node.name for node in used & frozen),
+    )
+
+
+def _paired_draws(posterior, names, coordinates):
     """Read fitted RVs and their transform inputs in the model's native axis order."""
     selected = set(names)
     paired = {}
-    for name in (*names, *inputs_only):
+    for name in coordinates.inputs:
         if name not in posterior.data_vars:
             purpose = "native RV" if name in selected else "transform input"
             raise ValueError(f"Missing posterior draws for {purpose} {name!r}")
         values = posterior[name].transpose("chain", "draw", ...)
-        axes = model.named_vars_to_dims.get(name, ())
-        named = {dim for dim in axes if dim is not None}
-        for dim in named:
-            if dim not in values.dims or (
-                model.coords[dim] is not None
-                and tuple(values[dim].values) != tuple(model.coords[dim])
+        shape, *_, labels = coordinates.axes[name]
+        axes = tuple(dim for dim, _ in labels)
+        for dim, expected in labels:
+            if dim is not None and (
+                dim not in values.dims
+                or (
+                    expected is not None
+                    and (dim not in values.coords or _axis_labels(values[dim].values) != expected)
+                )
             ):
                 raise ValueError(f"{name}: posterior labels differ on {dim!r}")
-        unnamed = iter(dim for dim in values.dims[2:] if dim not in named)
+        unnamed = iter(dim for dim in values.dims[2:] if dim not in axes)
         dims = tuple(next(unnamed, None) if dim is None else dim for dim in axes) + tuple(unnamed)
-        if None in dims or tuple(values.sizes[dim] for dim in dims) != shapes[name]:
+        if None in dims or tuple(values.sizes[dim] for dim in dims) != shape:
             raise ValueError(f"{name}: posterior shape differs from the native RV")
         paired[name] = values.transpose("chain", "draw", *dims)
     return paired
 
 
-def _unconstrained_draws(free, paired, inputs, expressions):
+def _unconstrained_draws(names, paired, coordinates):
     """Evaluate PyMC's native transforms on positional arrays with sample axes."""
-    # A dependent bound uses the matching natural-scale draw of its parent RV.
-    outputs = graph_replace(
-        list(expressions.values()),
-        {free[name]: value for name, value in inputs.items()},
-        strict=False,
-    )
+    inputs = coordinates.inputs
     batch = {
         value: pt.tensor(dtype=value.dtype, shape=(None, None, *value.type.shape))
         for value in inputs.values()
     }
     evaluate = pm.compile(
-        list(batch.values()), vectorize_graph(outputs, batch), mode="FAST_COMPILE"
+        list(batch.values()), vectorize_graph(coordinates.expressions, batch), mode="FAST_COMPILE"
     )
-    return dict(zip(expressions, evaluate(*(paired[name].values for name in inputs)), strict=True))
+    results = evaluate(*(paired[name].values for name in inputs))
+    for (name, _), restored in zip(coordinates.checks, results[len(names) :], strict=True):
+        original = paired[name].values
+        # Wide interval transforms lose low bits when subtracting their endpoints.
+        tolerance = 256 * np.finfo(restored.dtype).eps
+        if original.dtype.kind == "f":
+            tolerance = max(tolerance, 8 * np.finfo(original.dtype).eps)
+        if original.shape != restored.shape or not np.allclose(
+            original, restored, atol=tolerance, rtol=tolerance
+        ):
+            raise ValueError(f"{name}: posterior draws fail the native support round-trip")
+    return dict(zip(names, results[: len(names)], strict=True))
 
 
 def _options(method, components, random_seed):
@@ -120,15 +237,24 @@ def _fit(states, *, method, components, random_seed):
             raise ValueError("Mean-field density fitting needs at least two training states")
         if not diagonal and len(values) <= dimension:
             raise ValueError("Density fitting needs more joint training states than dimensions")
-        scaler = StandardScaler()
-        standardized = scaler.fit_transform(values)
-        finite = np.isfinite(standardized).all()
-        if diagonal:
-            if not finite or not np.all(np.isfinite(scaler.var_) & (scaler.var_ > 0)):
-                raise ValueError(
-                    "Mean-field training coordinates must have finite positive variance"
-                )
-        elif not finite or np.linalg.matrix_rank(standardized) != dimension:
+        if np.any(values.min(axis=0) == values.max(axis=0)):
+            raise ValueError("Constant training coordinates cannot define a density")
+        scaler = StandardScaler().fit(values)
+        if not np.all(np.isfinite(scaler.var_) & (scaler.var_ > 0)):
+            raise ValueError("Training coordinates must have finite positive variance")
+        # StandardScaler substitutes unit scale for unresolved features. Regularizing
+        # such a feature would add variance in the original physical units.
+        sd = np.sqrt(scaler.var_)
+        eps = np.finfo(values.dtype if values.dtype.kind == "f" else float).eps
+        if np.any(scaler.scale_ != sd) or np.any(sd <= len(values) * eps * np.abs(scaler.mean_)):
+            raise ValueError("Training coordinates have numerically unresolved variation")
+        standardized = scaler.transform(values)
+        if not np.isfinite(standardized).all():
+            raise ValueError("Standardized training coordinates must be finite")
+        if (
+            not diagonal
+            and np.linalg.matrix_rank(standardized - standardized.mean(axis=0)) != dimension
+        ):
             raise ValueError("Joint training support coordinates must have full numerical rank")
         return scaler, standardized
 
@@ -273,6 +399,31 @@ def _fit(states, *, method, components, random_seed):
     return final.weights_, means, scales, diagnostics
 
 
+class _FixedParameters:
+    """Keep dataclass construction and replacement public, with a private owned snapshot."""
+
+    @staticmethod
+    def _copy(dataset):
+        # xarray's deep copy can still share the underlying pandas index buffers.
+        return dataset.copy(deep=True).assign_coords(
+            {
+                dim: dataset[dim].variable.to_base_variable().copy(deep=True)
+                for dim in dataset.indexes
+            }
+        )
+
+    def __set__(self, instance, value):
+        if value is not None:
+            value = self._copy(value)
+            freeze_arrays(value)
+        object.__setattr__(instance, "_fixed_parameters", value)
+
+    def __get__(self, instance, owner=None):
+        if instance is None or instance._fixed_parameters is None:
+            return None
+        return self._copy(instance._fixed_parameters)
+
+
 @dataclass(frozen=True)
 class PosteriorApproximation:
     """A fitted set of native-coordinate densities, valid only at runtime."""
@@ -282,13 +433,14 @@ class PosteriorApproximation:
     diagnostics: Mapping
     transforms: Mapping
     shapes: Mapping
+    _coordinates: _NativeCoordinates = field(repr=False, compare=False)
     transform_overrides: frozenset[str] = field(default=frozenset(), kw_only=True)
     evidence_people: frozenset = frozenset()
     evidence_batches: frozenset = frozenset()
     design_identity: str | None = None
     coordinate_identity: str | None = None
     strength_coordinates: tuple = ()
-    fixed_parameters: xr.Dataset | None = None
+    fixed_parameters: xr.Dataset | None = _FixedParameters()
     _fit_id: str = field(default_factory=lambda: uuid4().hex, init=False, repr=False, compare=False)
 
     @property
@@ -354,6 +506,7 @@ class PosteriorApproximation:
         random_seed,
         transforms,
         eligible=None,
+        fixed=None,
     ):
         """Fit selected native RVs from a validated posterior dataset."""
         components, random_seed = _options(method, components, random_seed)
@@ -380,28 +533,11 @@ class PosteriorApproximation:
         overrides = dict(transforms or {})
         if overrides.keys() - selected:
             raise ValueError("Transform overrides must select fitted native RVs")
-        native_free = set(free.values())
-        resolved, expressions, transform_inputs = {}, {}, set()
-        inputs = {name: free[name].type() for name in names}
-        for name in names:
-            rv = free[name]
-            native = model.rvs_to_transforms[rv]
-            if native is None and overrides.get(name) is None:
-                native = default_transform(rv)
-            transform = resolved[name] = overrides.get(name, native)
-            if transform is None and native is not None:
-                raise ValueError(f"{name}: a constrained native RV cannot disable its transform")
-            if transform is None:
-                expressions[name] = inputs[name]
-            else:
-                expression = expressions[name] = transform.forward(inputs[name], *rv.owner.inputs)
-                transform_inputs.update(ancestors([expression], blockers=native_free))
-        inputs_only = sorted({rv.name for rv in native_free & transform_inputs} - selected)
         shapes = model.eval_rv_shapes()
-        paired = _paired_draws(model, posterior, names, inputs_only, shapes)
-        if any(transform is not None for transform in resolved.values()):
-            inputs.update((name, free[name].type()) for name in inputs_only)
-            coordinates = _unconstrained_draws(free, paired, inputs, expressions)
+        resolved, contract = _native_coordinates(model, free, names, overrides, shapes, fixed or {})
+        paired = _paired_draws(posterior, names, contract)
+        if contract.checks:
+            coordinates = _unconstrained_draws(names, paired, contract)
         else:
             coordinates = {name: paired[name].values for name in names}
         densities, diagnostics = {}, {}
@@ -430,6 +566,7 @@ class PosteriorApproximation:
             {"requested_method": method, "kinds": diagnostics},
             MappingProxyType(resolved),
             MappingProxyType(native_shapes),
+            contract,
             transform_overrides=frozenset(overrides),
         )
 
@@ -439,23 +576,29 @@ class PosteriorApproximation:
 
     def apply_to_model(self, model, fixed):
         """Replace fitted priors and apply fixed interventions in one native model."""
-        candidate = clone_model(model)
-        free = {rv.name: rv for rv in candidate.free_RVs}
+        free = {rv.name: rv for rv in model.free_RVs}
         names = self.var_names
         if missing := set(names) - free.keys():
             raise ValueError(
                 f"Destination lacks selected native calibration RVs: {sorted(missing)}"
             )
-        fixed = {candidate[name]: value for name, value in fixed.items()}
-        if fixed and (overlap := set(ancestors(fixed)) & {free[name] for name in names}):
+        conditioned = {
+            name: fixed[name].data for name in self._coordinates.conditioned if name in fixed
+        }
+        if fixed and (
+            overlap := set(ancestors([model[name] for name in fixed]))
+            & {free[name] for name in names}
+        ):
             raise ValueError(
                 "Fixed parameters depend on selected native RVs: "
                 f"{sorted(rv.name for rv in overlap)}"
             )
-        shapes = candidate.eval_rv_shapes()
-        for name in names:
-            if shapes[name] != self.shapes[name][0]:
-                raise ValueError(f"{name}: destination native shape differs from calibration")
+        shapes = model.eval_rv_shapes()
+        overrides = {name: self.transforms[name] for name in self.transform_overrides}
+        resolved, contract = _native_coordinates(model, free, names, overrides, shapes, conditioned)
+        self._coordinates.verify(contract, self.shapes)
+        candidate = clone_model(model)
+        fixed = {candidate[name]: value for name, value in fixed.items()}
         draws = {}
         with candidate:
             for index, (kind, group) in enumerate(self.groups.items()):
@@ -471,16 +614,14 @@ class PosteriorApproximation:
                     draw = pm.MvNormal(name, mu=means[0], chol=scales[0])
                 start = 0
                 for variable in group:
-                    rv = free[variable]
+                    rv = candidate[variable]
                     shape = self.shapes[variable][1]
                     stop = start + int(np.prod(shape))
                     draws[rv] = pt.cast(draw[start:stop].reshape(shape), rv.dtype)
                     start = stop
         # Apply fitted native transforms directly. These RVs are replaced in the
         # intervention, so they do not need new sampler transforms on the candidate.
-        transforms = {
-            rv: transform for rv in draws if (transform := self.transforms[rv.name]) is not None
-        }
+        transforms = {rv: transform for rv in draws if (transform := resolved[rv.name]) is not None}
         if transforms:
             expressions = replace_rvs_by_values(
                 list(draws), rvs_to_values={**fixed, **draws}, rvs_to_transforms=transforms

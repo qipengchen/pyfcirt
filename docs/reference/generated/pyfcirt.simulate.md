@@ -37,7 +37,10 @@ an independent model containing the generated responses.
   `None`, keep the existing people and recorded nonresponse.
 
 `random_seed` : int or None
-: Reproducible nonnegative generation seed.
+: Reproducible nonnegative integer of any width. The `parameters/generation`
+  group stores `random_seed` as an integer through the signed 64-bit maximum,
+  decimal text for larger values, or `"unspecified"` for `None`. Its
+  `seed_entropy` attribute always records the actual entropy as decimal text.
 
 `n_persons`, `n_traits`, `n_blocks`, `block_size` : int or None
 : Automatic design options. The defaults give 100 people, 3 traits,

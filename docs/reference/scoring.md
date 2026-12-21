@@ -17,6 +17,13 @@ Supply any group labels or covariates required by the fitted reference.
 Supply mixed responses as a mapping with `"fc"` and/or `"items"` keys and
 one `ResponseTable` per supplied channel.
 
+With group-specific scales and a shared correlation matrix, averaging the
+covariance matrices can yield different correlations across groups even
+when every draw satisfies the constraint. If the mean fails the shared
+correlation check, pass a valid joint point from
+`fc.parameter_point(reference, draw=(chain, draw), include_person=False)`
+as `parameters` for point scoring.
+
 ## Retain calibration uncertainty
 
 Posterior-approximation scoring and recursive calibration are experimental.

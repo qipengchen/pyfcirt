@@ -193,6 +193,9 @@ def test_scoring_graph_applies_fixed_input_inside_native_dependent_transform(mon
     assert next_prior.var_names == fitted.var_names
     xr.testing.assert_identical(next_prior.fixed_parameters, repeated.fixed_parameters)
     xr.testing.assert_identical(next_prior.fixed_parameters[lower.name], fixed)
+    next_responses = replace(new, frame=new.frame.assign(person_id="following"))
+    following = model.score_model(next_responses, calibration="posterior", approximation=next_prior)
+    assert following.build().coords["person"] == ("following",)
     for left, right in zip(
         next_prior.densities[upper_rv.name], repeated.densities[upper_rv.name], strict=True
     ):
@@ -980,3 +983,172 @@ def test_dif_calibration_requires_matching_native_strength_map(source, destinati
         with pytest.raises(ValueError, match="native calibration"):
             transfer()
     xr.testing.assert_identical(candidate.idata, before)
+
+
+def _fit_native(model, values, *, dims=(), coords=None, **options):
+    chains, draws = values.shape[:2]
+    posterior = xr.Dataset(
+        {"x": (("chain", "draw", *dims), values)},
+        coords={"chain": np.arange(chains) + 2, "draw": np.arange(draws), **(coords or {})},
+    ).transpose("draw", ..., "chain")
+    return fc.PosteriorApproximation.from_idata(
+        xr.DataTree.from_dict({"posterior": posterior}),
+        model=model,
+        var_names=["x"],
+        random_seed=37,
+        **options,
+    )
+
+
+@pytest.mark.parametrize("method", ["mvn", "mean_field", "auto", "gmm"])
+def test_constant_samples_cannot_acquire_fitted_variance(method):
+    with pm.Model() as model:
+        pm.Normal("x")
+    for count in (3, 20):
+        states = np.full((4, count), 0.1)
+        with pytest.raises(ValueError, match="Constant"):
+            _fit_native(model, states, method=method)
+    for scale in (1e-8, 1.0, 1e12):
+        states = scale + np.arange(80).reshape(4, 20) * np.spacing(scale)
+        with pytest.raises(ValueError, match="unresolved"):
+            _fit_native(model, states, method=method)
+    if method in {"gmm", "auto"}:
+        # Variation on the two held-out chains cannot rescue a degenerate training fit.
+        states = np.random.default_rng(10).normal(size=(4, 20))
+        states[:2] = 0.1
+        with pytest.raises(ValueError, match="Constant"):
+            _fit_native(model, states, method=method)
+        # Resolved in the 40 training states, unresolved in the 80-state refit.
+        states.fill(1)
+        states[:2, ::2] += 100 * np.finfo(float).eps
+        with pytest.raises(ValueError, match="unresolved"):
+            _fit_native(model, states, method=method)
+
+
+def test_standardized_joint_density_matches_empirical_moments():
+    with pm.Model() as model:
+        pm.Normal("x", shape=2)
+    rng = np.random.default_rng(41)
+    values = rng.normal(size=(4, 32, 2))
+    values[..., 1] += 0.4 * values[..., 0]
+    for scale, offset in (([1, 1], 0), ([2e-5, 7e4], 3)):
+        states = values * scale + offset
+        fit = _fit_native(model, states, dims=("entry",))
+        _, means, factors = fit.densities["x"]
+        covariance = np.cov(states.reshape(-1, 2).T, ddof=0)
+        np.testing.assert_allclose(means[0], states.mean(axis=(0, 1)), atol=1e-12)
+        np.testing.assert_allclose(
+            factors[0] @ factors[0].T,
+            covariance + 1e-6 * np.diag(covariance.diagonal()),
+            rtol=1e-9,
+        )
+    for slope, offset in ((1, 0), (2, 3)):
+        values[..., 1] = slope * values[..., 0] + offset
+        with pytest.raises(ValueError, match="full numerical rank"):
+            _fit_native(model, values, dims=("entry",))
+        assert _fit_native(model, values, dims=("entry",), method="mean_field")
+
+
+def test_native_apply_rejects_reversed_labels():
+    coords = {"item": [1, 2], "trait": ["a", "b"]}
+    dims = ("item", "trait")
+    with pm.Model(coords=coords) as source:
+        pm.Normal("x", dims=dims)
+    values = np.random.default_rng(23).normal(size=(2, 25, 2, 2))
+    fitted = _fit_native(source, values, dims=dims, coords=coords)
+    for labels, axes in (([2, 1], dims), ([1.0, 2.0], dims), ([1, 2], dims[::-1])):
+        with pm.Model(coords={**coords, "item": labels}) as destination:
+            pm.Normal("x", dims=axes)
+        before = dict(destination.named_vars)
+        with pytest.raises(ValueError, match="coordinates"):
+            fitted.apply(destination)
+        assert dict(destination.named_vars) == before
+    with pytest.raises(ValueError, match="posterior labels"):
+        _fit_native(source, values, dims=dims, coords={**coords, "item": [1.0, 2.0]})
+    with pm.Model(coords=coords) as compatible:
+        pm.StudentT("x", nu=4, mu=10, dims=dims)
+    assert fitted.apply(compatible) is not compatible
+
+
+def test_native_apply_rejects_changed_support():
+    states = np.random.default_rng(19).uniform(0.2, 0.8, size=(2, 30))
+    with pm.Model() as source:
+        pm.Normal("x")
+    with pm.Model() as positive:
+        pm.HalfNormal("x", default_transform=None)
+    with pm.Model() as unit:
+        pm.Uniform("x", lower=0, upper=1)
+    with pm.Model() as widened:
+        pm.Uniform("x", lower=0, upper=2)
+    with pm.Model() as custom:
+        pm.Uniform("x", lower=0, upper=1, default_transform=LogTransform())
+    with pm.Model() as custom_widened:
+        pm.Uniform("x", lower=0, upper=2, default_transform=LogTransform())
+    custom_fit = _fit_native(custom, states)
+    with pytest.raises(ValueError, match="support"):
+        custom_fit.apply(custom_widened)
+    with pm.Model() as mutable:
+        upper = pm.Data("endpoint", np.array(1.0))
+        pm.Uniform("x", lower=0, upper=upper)
+    before = _fit_native(mutable, states)
+    upper.set_value(np.array(2.0))
+    with pytest.raises(ValueError, match="support"):
+        before.apply(mutable)
+    for transforms in (None, {"x": pm.distributions.transforms.Interval(lower=0, upper=1)}):
+        for original, changed in ((source, positive), (unit, widened)):
+            fit = _fit_native(original, states, transforms=transforms)
+            assert fit.apply(original) is not original
+            with pytest.raises(ValueError, match="support"):
+                fit.apply(changed)
+    with pm.Model() as dependent:
+        lower = pm.Beta("lower", 1, 4)
+        pm.Uniform("x", lower=lower, upper=1)
+    with pm.Model() as changed:
+        pm.Beta("lower", 1, 4)
+        other = pm.Beta("other", 1, 4)
+        pm.Uniform("x", lower=other, upper=1)
+    draws = xr.Dataset(
+        {"x": (("chain", "draw"), states), "lower": (("chain", "draw"), states / 4)},
+        coords={"chain": [0, 1], "draw": np.arange(30)},
+    )
+    fit = fc.PosteriorApproximation.from_idata(
+        xr.DataTree.from_dict({"posterior": draws}), model=dependent, var_names=["x"]
+    )
+    with pytest.raises(ValueError, match="coordinates"):
+        fit.apply(changed)
+
+
+def test_invalid_simplex_draws_are_rejected():
+    with pm.Model() as source:
+        pm.Dirichlet("x", np.ones(3))
+    values = np.random.default_rng(12).dirichlet(np.ones(3), size=(2, 30))
+    assert _fit_native(source, values.astype(np.float32), dims=("component",))
+    values[0, 2] *= 2
+    with pytest.raises(ValueError, match="round-trip"):
+        _fit_native(source, values, dims=("component",))
+
+
+def test_fixed_snapshot_cannot_change_fit_identity():
+    source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
+    reference = fc.Model(source)
+    graph = reference.build()
+    (intercept,) = set(graph.free_RVs).intersection(ancestors([graph["statement_intercept"]]))
+    _attach_draws(reference, [intercept.name, "covariance"], seed=61)
+    fitted = reference.posterior_approximation(var_names=[intercept.name], random_seed=62)
+    original = fitted.fixed_parameters
+    fit_id = fitted.fit_id
+    exposed = fitted.fixed_parameters
+    exposed.covariance.values[:] = 0
+    exposed["covariance"] = exposed.covariance + 1
+    exposed.attrs["changed"] = True
+    xr.testing.assert_identical(fitted.fixed_parameters, original)
+    assert fitted.fit_id == fit_id
+    scored = reference.score_model(_responses("new"), calibration="posterior", approximation=fitted)
+    xr.testing.assert_identical(scored.idata.fixed_parameters.covariance, original.covariance)
+    supplied = xr.Dataset({"weight": ("item", [1.0, 2.0])}, coords={"item": [5, 6]})
+    replacement = replace(fitted, fixed_parameters=supplied)
+    assert replacement.fit_id != fit_id
+    supplied.weight.values[0] = -3
+    for ds in (supplied, replacement.fixed_parameters):
+        assert not np.shares_memory(ds.item.values, replacement.fixed_parameters.item.values)
+    np.testing.assert_array_equal(replacement.fixed_parameters.weight, [1.0, 2.0])

@@ -371,13 +371,21 @@ class ModelGraph:
         pending = set(var_names) - view.model.named_vars.keys()
         if not pending:
             return view
+        # Resolve every expression before publishing any of them on the reusable view.
+        outputs = [
+            output
+            for response in view.responses
+            for output in view._evaluation_outputs(response, pending)
+        ]
+        if missing := pending.difference(name for name, _, _ in outputs):
+            raise ValueError(f"Unknown evaluation outputs: {sorted(missing)}")
         with view.model:
-            for response in view.responses:
-                view._register_evaluation_outputs(response, pending)
+            for name, value, dims in outputs:
+                pm.Deterministic(name, value, dims=dims)
         return view
 
-    def _register_evaluation_outputs(self, response, pending):
-        """Expose outputs for one native response without joining them to the fit."""
+    def _evaluation_outputs(self, response, pending):
+        """Resolve requested expressions and their labelled axes for one response."""
         batch = response.batch
         log_name, likelihood = batch.log_probability_name, batch.log_likelihood_name
         native = response.distribution
@@ -393,27 +401,25 @@ class ModelGraph:
         requested_likelihood = likelihood in pending
         dims = (batch.obs_dim,) if beta else (batch.obs_dim, batch.category_dim)
         if rank and (requested_logp or requested_distribution or requested_likelihood):
-            if log_name not in self.model.named_vars:
+            rank_logp = self.model.named_vars.get(log_name)
+            if rank_logp is None:
                 categories = np.arange(len(batch.events.labels), dtype=native.dtype)
-                pm.Deterministic(log_name, pm.logp(native, categories[:, None]).T, dims=dims)
+                rank_logp = pm.logp(native, categories[:, None]).T
+                yield log_name, rank_logp, dims
         if requested_logp or requested_distribution:
             if rank:
-                outputs = (self.model[log_name],)
+                outputs = (rank_logp,)
             else:
                 node = native.owner
                 outputs = node.op.dist_params(node)
                 if requested_logp:
-                    pm.Deterministic(log_name, outputs[0], dims=dims)
+                    yield log_name, outputs[0], dims
             for name, value in zip(distribution_names, outputs, strict=True):
                 if name in requested_distribution:
-                    pm.Deterministic(name, value if beta else pt.exp(value), dims=dims)
+                    yield name, value if beta else pt.exp(value), dims
         if requested_likelihood:
-            logp = (
-                StableCategorical.logp(batch.y, self.model[log_name])
-                if rank
-                else pm.logp(native, batch.y)
-            )
-            pm.Deterministic(likelihood, logp, dims=batch.obs_dim)
+            logp = StableCategorical.logp(batch.y, rank_logp) if rank else pm.logp(native, batch.y)
+            yield likelihood, logp, batch.obs_dim
 
     def _clone(self):
         """Clone the native graph for forward evaluation and bind marginal responses."""

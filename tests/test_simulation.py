@@ -600,3 +600,23 @@ def test_mixed_beta_schedule_truth_replay():
     (continuous,) = [b for b in first.prepared.batches if b.likelihood_kind == "beta"]
     assert len(first.prepared.batches) > 1 and len(continuous.y) == 3
     assert np.all((continuous.y > 0) & (continuous.y < 1))
+
+
+def test_large_seed_generation_truth_roundtrip(tmp_path):
+    pytest.importorskip("h5netcdf")
+    seed = 2**100 + 7
+    model = mixed_model()
+    generated = model.simulate(random_seed=seed)
+    path = tmp_path / "generation.nc"
+    generated.idata.to_netcdf(path, engine="h5netcdf")
+    with xr.open_datatree(path, engine="h5netcdf") as saved:
+        truth = saved["parameters/generation"].load()
+        xr.testing.assert_identical(
+            truth.to_dataset(), generated.idata["parameters/generation"].to_dataset()
+        )
+        assert truth.attrs["random_seed"] == truth.attrs["seed_entropy"] == str(seed)
+        replay = model.simulate(random_seed=int(truth.attrs["random_seed"]))
+    xr.testing.assert_identical(generated.idata, replay.idata)
+    ordinary = model.simulate(random_seed=7).idata["parameters/generation"]
+    assert ordinary.attrs["random_seed"] == 7
+    assert ordinary.attrs["forward_seed"] != truth.attrs["forward_seed"]

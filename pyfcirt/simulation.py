@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
+from decimal import Decimal
 from secrets import randbits
 from typing import TYPE_CHECKING
 
@@ -122,10 +123,12 @@ def generate_simulation(
     state = prepare_generated(prepared, one[response_names])
     if selected_draw is not None:
         truth = truth.assign_coords(source_chain=selected_draw[0], source_draw=selected_draw[1])
+    # Decimal preserves every word even beyond Python's integer-to-string digit limit.
+    entropy_text = str(Decimal(entropy))
     truth.attrs = {
         "source": source,
-        "random_seed": "unspecified" if seed is None else seed,
-        "seed_entropy": str(entropy),
+        "random_seed": "unspecified" if seed is None else seed if seed < 2**63 else entropy_text,
+        "seed_entropy": entropy_text,
         "rng": "jax.random",
         "forward_seed": forward_seed,
         "source_inference_method": (

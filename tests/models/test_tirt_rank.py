@@ -598,3 +598,41 @@ def test_float32_rank_tail_has_finite_adjoint():
     assert gradient.dtype == np.float32 and np.isfinite(gradient).all()
     assert_allclose(value, reference(upper), atol=3e-6)
     assert_allclose(gradient, finite, atol=1e-5)
+
+
+def test_native_orders_reject_duplicate_catalogue():
+    import pymc as pm
+    import pytensor.tensor as pt
+
+    from pyfcirt.models.sequential import TwoPLRankDistribution
+
+    orders, contrasts = order_arrays(2)
+    for factory in (Rank, TwoPLRankDistribution):
+
+        def build(rows, membership=None, factory=factory):
+            if factory is Rank:
+                return Rank.dist(
+                    np.zeros((2, 1)),
+                    np.ones((2, 1)),
+                    np.zeros(2),
+                    np.ones(2),
+                    orders=rows,
+                    contrasts=contrasts,
+                    membership=membership,
+                    n_points=128,
+                )
+            return factory.dist(
+                np.zeros(2), np.ones(2), np.zeros(2), orders=rows, membership=membership
+            )
+
+        for rows in (orders[[0, 0]], [[0, 0], [0, 1]], [[0, 1], [2, 0]], order_arrays(3)[0][:2]):
+            with pytest.raises(ValueError, match="permutation"):
+                build(pt.constant(rows))
+        for membership in ([[True, False]], [[True, True], [False, True]]):
+            with pytest.raises(ValueError, match="exactly one"):
+                build(orders, np.asarray(membership))
+        padded = build(orders, np.array([[False, False], [True, True]]))
+        np.testing.assert_array_equal(pm.draw(padded, draws=5, random_seed=53), np.ones(5))
+
+    missing = Rank._random(jax.random.key(7), jnp.array([0.0, 100.0]), jnp.eye(2), orders[[0, 0]])
+    assert missing == -1

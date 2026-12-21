@@ -17,6 +17,8 @@ Experimental runtime approximation to selected native PyMC free variables.
 `idata` : xarray.DataTree
 : Natural-scale posterior with labelled `chain` and `draw` axes.
   Each selected RV's remaining dimensions and labels must match the native model.
+  Draws must round-trip through the native value map and have numerically
+  resolved variation. Full covariance requires full rank in standardized coordinates.
 
 `model` : pymc.Model
 : Model that owns the selected continuous RVs.
@@ -52,8 +54,11 @@ PosteriorApproximation
 .. automethod:: pyfcirt.PosteriorApproximation.apply
 ```
 
-Pass a PyMC `model` with the same selected RV names, parameter shapes and
-coordinate system. The result is a new native `pymc.Model` with the fitted
+Pass a PyMC `model` with matching free RV names, ordered dimensions and typed
+labels, dtype, event geometry, natural and unconstrained shapes, and support.
+The fitted value map includes its bound dependencies and explicit overrides.
+Changing a centered prior density is valid when this map stays the same.
+The result is a new native `pymc.Model` with the fitted
 priors; the input model retains its original priors. For PyFCIRT scoring, use
 [Model.posterior_approximation()](pyfcirt.Model.posterior_approximation.md)
 to carry design and evidence.

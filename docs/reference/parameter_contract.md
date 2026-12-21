@@ -114,9 +114,15 @@ each native batch together. Use [predictive_view()](generated/pyfcirt.predictive
 for matching observed and replicated values. For a block with multiple response
 supports, read the native batch arrays using `response_support` instead.
 
+For direct native ranking distributions, a constant `orders` catalogue must
+contain each permutation of the zero-based statement positions exactly once.
+Each pattern belongs to one event. Padded events may contain no patterns.
+
 ### Constraint and prior binding
 
 Preparation resolves statistical declarations against the actual entities.
+Ranking declarations snapshot `reference_statements` as an immutable tuple
+of integer or string IDs. Supply a collection even for a single reference.
 Inactive item–trait cells have no loading entry. Shared entries have one
 construction rule and can have several uses. Fixed entry values, ordered groups
 and dependent bounds are explicit. For example, a 4PL upper asymptote links to
@@ -127,7 +133,8 @@ asymptote. The interval transform still maps to the original upper value.
 External parameter values are checked against
 the same fixed and joint constraints. Fixed-value validation allows absolute
 roundoff of eight machine epsilons at the supplied floating-point precision
-with zero relative tolerance. Fixed integer values must match exactly.
+with zero relative tolerance. Integer values must match exactly, including
+comparisons between integer and floating-point arrays.
 
 Different prior laws use the prepared entries assigned to each measurement
 role. Use a model-qualified selector such as
@@ -176,7 +183,7 @@ encoders and a live PyMC graph remain in memory. Attachment checks the supplied
 sample axes, parameter identities, constraints and observation batch.
 Canonical posterior variables are data variables with dimensions
 `(chain, draw, *prepared_axes)` in that order. Both sample axes require
-nonempty, unique, explicit labels. Partial native output selection is valid.
+nonempty, unique, explicit labels without missing values. Partial native output selection is valid.
 
 For recursive scoring, preserve `calibration_evidence` along with the
 posterior. It records the respondents and batches covered by the incoming
@@ -195,6 +202,9 @@ before using them in a new approximation.
 The live approximation also records the coefficient bindings and native
 transforms of learned DIF strengths. Transfer checks those records and
 requires coverage of the destination graph's active calibration dependencies.
+The fitted prior owns a snapshot of its fixed complement. Reading
+`fixed_parameters` returns a detached copy. Replacing the snapshot creates
+a new `fit_id` and therefore a distinct incoming approximation.
 Reconstructing the round for fitting or prior prediction also requires its
 original runtime approximation.
 

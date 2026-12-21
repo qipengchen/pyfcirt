@@ -30,6 +30,12 @@ Transfer requires matching native dependencies, transforms and support.
 For learned DIF strengths this includes the coefficient binding, direct or
 squared strength, and any bounds. A fixed strength cannot replace a learned
 one. Centered prior densities may differ when the native value map stays the same.
+Direct PyMC transfer checks ordered dimension names and typed labels, dtype,
+event geometry, natural and transformed shapes, and the value transforms
+with their bound inputs. An explicit override travels with the fit. The
+underlying support must still agree. Natural draws must survive the forward
+and inverse transforms within floating-point precision. For example,
+Dirichlet components must already sum to one.
 
 ## Approximation methods
 
@@ -40,7 +46,15 @@ one. Centered prior densities may differ when the native value map stays the sam
 | `gmm` | Full-covariance Gaussian mixture, requiring eligible held-out chains |
 | `auto` (Model default) | Gaussian mixture when it clears the held-out threshold; otherwise one full-covariance Gaussian |
 
-Use `components` to supply candidate mixture sizes. For `auto`, one
+Every coordinate must have finite positive variation that can be resolved
+at its numerical precision. Full covariance also requires more states than
+coordinates and full numerical rank after standardization. These checks
+apply separately to the training subset and the final fit. Covariance
+regularization acts in standardized units.
+
+Use `components` to supply candidate mixture sizes. Comparison requires
+at least four independently labelled chains. All but the last two train
+the candidates. For `auto`, one
 held-out chain selects the candidate and another assesses the gain.
 The mixture must improve mean held-out log density by more than both
 0.01 and twice the block standard error. Both densities are evaluated
@@ -60,6 +74,8 @@ Without the live incoming prior, pass the original groups as `var_names`
 and supply custom `transforms` again. Use `{}` for a deliberate reset.
 The saved history identifies covered respondents and batches. It cannot
 recreate a PyMC transform or determine which grouping to use next.
+The live prior returns a copy of its fixed parameters. Deliberately replacing
+them creates a new fit identity.
 
 Rebuilding a previous scoring graph for estimation or prior prediction
 requires that round's original incoming approximation. For an example

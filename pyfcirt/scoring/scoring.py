@@ -69,6 +69,7 @@ def posterior_approximation(
         random_seed=random_seed,
         transforms=transforms,
         eligible=set().union(*dependencies.values()),
+        fixed=model.prepared.intervention_values,
     )
     finals, free = bindings.calibration_complement(native, dependencies, approximation.var_names)
     point = read_parameter_point(source, names=sorted(finals))

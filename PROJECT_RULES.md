@@ -37,9 +37,9 @@ changing a boundary. Update this map in the same change when responsibilities mo
   execution, which requires the original runtime approximation.
 - `pyfcirt/config.py` owns process device/precision configuration through native APIs.
 - `pyfcirt/simulation.py` uses the existing measurement distributions and prepared
-  schedules to return prepared responses and validated generation truth.
+  schedules to return prepared responses, validated truth and reproducible seed metadata.
 - `pyfcirt/plotting.py` displays existing responses/checks/posteriors, reusing
-  native plotting facilities; it does not fit models or invent probability laws.
+  native plotting facilities. It closes its own figures when rendering fails.
 
 ### Data preparation
 
@@ -94,8 +94,8 @@ results atomically.
   their shared immutable prior contract, and role defaults for ordinary and regression laws.
   It declares parameter meaning, admissible roles, statistical constraints and reporting policy.
 - `pyfcirt/models/priors.py` owns native template validation, subsetting and direct
-  PyMC binding, including native value coordinates and default transforms. Prior descriptions
-  support equality and display. Data code selects concrete targets and validates
+  PyMC binding, including stable native coordinate descriptions and default transforms.
+  Prior descriptions support equality and display. Data code selects concrete targets and validates
   external final values from the prepared entries.
 - `pyfcirt/models/graph.py` owns canonical final parameter construction, keyed loading,
   likelihood gathers and native observation registration. Its categorical and Beta response
@@ -103,8 +103,8 @@ results atomically.
   Response bindings retain the supplied batch, whose concrete type is specified at assembly.
 - `pyfcirt/models/assembly.py` composes one native ModelGraph from prepared bindings.
   It owns native calibration interventions, retained and reported graph outputs, the evaluation
-  clone, response-expression rebinding, bounded deterministic point compilation
-  and native-coordinate identity.
+  clone and its output registration lifecycle, response-expression rebinding,
+  bounded deterministic point compilation and native-coordinate identity.
   It consumes prepared data.
 - `pyfcirt/models/population.py` owns ability nodes and population mean/covariance laws,
   including native covariance construction and centered-trait gathers.
@@ -195,11 +195,12 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
   and returns prepared scoring data with the optional incoming approximation.
 - `pyfcirt/common/validation.py` owns shared identifier, frame and random seed validation
   and precision-aware comparison of fixed values.
-- `pyfcirt/scoring/approximation.py` fits per-kind densities in PyMC's
-  unconstrained coordinates and applies them to native graphs at runtime.
+- `pyfcirt/scoring/approximation.py` validates empirical support, fits densities in
+  PyMC's unconstrained coordinates, owns the fixed calibration snapshot and checks
+  fitted coordinate compatibility before applying priors to native graphs.
 - `pyfcirt/inference/conditional_mode.py` owns regional proposals and native independence-MH.
 - `pyfcirt/inference/task.py` owns continuous native BlackJAX task state, warmup and chains.
-  Its construction-time snapshot supplies the target, outputs, initialization,
+  Its complete frozen task snapshot supplies the target, outputs, initialization,
   observations and conversion metadata.
 - `pyfcirt/inference/runner.py` runs those tasks and converts native outputs; publication
   policy remains with the common result owner.

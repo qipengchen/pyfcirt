@@ -48,17 +48,21 @@ class PriorPreparation:
     """
 
     def __init__(self):
+        self.token = None
         self.templates = {}
         self.labels = {}
         self.domains = set()
         self.defaults = {}
 
     def __enter__(self):
+        if self.token is not None:
+            raise RuntimeError("Cannot re-enter an active PriorPreparation")
         self.token = _preparation.set(self)
         return self
 
     def __exit__(self, *exc):
         _preparation.reset(self.token)
+        self.token = None
 
     @staticmethod
     def key(value):

@@ -187,6 +187,109 @@ class CITests(unittest.TestCase):
                 self.assertFalse(plan["full"], plan["fallback"])
                 self.assertLessEqual(expected, set(plan["tests"]))
 
+    def test_track4_affected_selection(self):
+        golden = "data/test_redesign_golden"
+        runner = {"test_gtum_blackjax", "test_inference_runner", "test_model"}
+        response = {
+            "models/test_tirt_rank",
+            "test_distributions",
+            "test_composition",
+            "test_scoring",
+            "test_predictive",
+            "test_checks",
+            "test_information",
+            "test_information_references",
+            "test_reliability",
+            "test_simulation",
+            "test_posterior_approximation",
+            golden,
+        }
+        construction = response | runner | {"test_priors", "data/test_covariates", "test_io"}
+        common = {
+            "models/test_validation",
+            "data/test_encoding",
+            "data/test_covariates",
+            "data/test_preparation",
+            "test_scoring",
+            "test_posterior_approximation",
+            "test_io",
+            "test_simulation",
+            golden,
+        }
+        cases = {
+            "models": {
+                "__init__ dist categorical likert mgppm sequential": response,
+                "assembly graph priors population specification": construction,
+            },
+            "models/thurstonian": {"__init__ gtum normal rank tirt": response | runner},
+            "inference": {
+                "__init__ task runner conditional_mode": runner | {"test_conditional_mode"},
+                "gtum": runner,
+            },
+            "common": {"__init__ validation": common},
+            "scoring": {
+                "__init__ approximation scoring": {
+                    "test_scoring",
+                    "test_posterior_approximation",
+                    "test_io",
+                    golden,
+                }
+            },
+            "": {
+                "plotting": {
+                    "test_plotting",
+                    "test_checks",
+                    "test_summary",
+                    "data/test_comparisons",
+                },
+                "simulation": {
+                    "test_simulation",
+                    "test_datasets",
+                    "test_scoring",
+                    "test_composition",
+                    "test_model",
+                    "data/test_covariates",
+                    "data/test_comparisons",
+                    "data/test_preparation",
+                    "data/test_encoding",
+                    "test_io",
+                    golden,
+                },
+            },
+        }
+        for directory, cases_by_owner in cases.items():
+            for owners, required in cases_by_owner.items():
+                for module in owners.split():
+                    name = (Path("pyfcirt") / directory / f"{module}.py").as_posix()
+                    with self.subTest(name=name):
+                        self.assertTrue((ROOT / name).is_file())
+                        plan = ci.select(ROOT, [("M", name)])
+                        self.assertFalse(plan["full"], plan["fallback"])
+                        self.assertLessEqual(
+                            {f"tests/{test}.py" for test in required}, set(plan["tests"])
+                        )
+                        self.assertEqual(
+                            plan["run_r"], directory == "scoring" or module == "simulation"
+                        )
+
+    def test_track4_rename_deletion_and_unknown_fallback(self):
+        old = "pyfcirt/inference/runner.py"
+        new = "pyfcirt/common/validation.py"
+        removed = ci.select(ROOT, [("D", old)])
+        self.assertFalse(removed["full"])
+        self.assertIn("tests/test_inference_runner.py", removed["tests"])
+        renamed = ci.select(ROOT, [("R-old", old), ("R100", new)])
+        self.assertFalse(renamed["full"])
+        self.assertEqual(
+            renamed["tests"],
+            sorted(set(removed["tests"]) | set(ci.select(ROOT, [("M", new)])["tests"])),
+        )
+        for path in ("pyfcirt/common/posterior.py", "pyfcirt/inference/conditional.py"):
+            for changes in ([("D", path)], [("R-old", path), ("R100", new)]):
+                plan = ci.select(ROOT, changes)
+                self.assertTrue(plan["full"] and plan["fallback"])
+                self.assertEqual(plan["tests"], ["tests"])
+
     def test_scoring_selection(self):
         required = {"scoring", "posterior_approximation", "io", "dif_evidence", "simulation"}
         for module in ("__init__", "scoring", "approximation"):
@@ -451,6 +554,24 @@ class PackageTests(unittest.TestCase):
             with self.subTest(graph=name):
                 self.assertEqual(set(TopologicalSorter(graph).static_order()), set(self.trees))
         self.assertEqual(self.local_imports, [])
+
+    def test_blackjax_import_remains_deferred(self):
+        deferred = {"blackjax", "arviz_plots", "matplotlib", "seaborn"}
+        for module, tree in self.trees.items():
+            pending = [tree]
+            while pending:
+                node = pending.pop()
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+                if isinstance(node, ast.Import | ast.ImportFrom):
+                    names = (
+                        [node.module or ""]
+                        if isinstance(node, ast.ImportFrom)
+                        else [alias.name for alias in node.names]
+                    )
+                    for name in names:
+                        self.assertNotIn(name.partition(".")[0], deferred, (module, node.lineno))
+                pending.extend(ast.iter_child_nodes(node))
 
     def test_runtime_ownership(self):
         runtime = "pyfcirt.runtime"

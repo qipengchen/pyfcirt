@@ -51,6 +51,8 @@ class TIRTRankDistribution(pm.Distribution):
         approximation with the shared stable inverse log-CDF kernel.
         No ranking probabilities are clipped or renormalized.
         """
+        orders = categorical.ranking_orders(orders)
+        membership = categorical.event_membership(membership, orders, name="orders")
         theta, loading, intercept, residual_variance = categorical.static_tensors(
             theta,
             loading,
@@ -127,7 +129,7 @@ class TIRTRankDistribution(pm.Distribution):
         mean, covariance = categorical.static_tensors(
             mean, covariance, names=("mean", "covariance")
         )
-        orders = categorical.ranking_orders(orders)
+        orders = categorical.static_tensor(orders, name="orders")
         contrasts = categorical.static_tensor(contrasts, name="contrasts")
         pattern_count, statement_count = orders.type.shape
         if contrasts.type.shape != (pattern_count, statement_count - 1, statement_count):
@@ -136,7 +138,6 @@ class TIRTRankDistribution(pm.Distribution):
             raise ValueError("mean must end in the complete statement axis")
         if covariance.ndim < 2 or covariance.type.shape[-2:] != (statement_count, statement_count):
             raise ValueError("covariance must end in the complete statement-by-statement axes")
-        membership = categorical.event_membership(membership, orders, name="orders")
         event = _GaussianEvent(
             statement_count - 1, n_points=n_points, seed=seed, chunk_size=chunk_size
         )
@@ -290,7 +291,8 @@ class TIRTRankDistribution(pm.Distribution):
         pattern = jnp.all(order[..., None, :] == orders, axis=-1)
         if membership is not None:
             pattern = jnp.any(jnp.asarray(membership) & pattern[..., None, :], axis=-1)
-        return jnp.argmax(pattern, axis=-1)
+        # Symbolic catalogues can only be checked against the realized order at runtime.
+        return jnp.where(pattern.sum(axis=-1) == 1, jnp.argmax(pattern, axis=-1), -1)
 
     @staticmethod
     def _project_differences(raw, mask):
@@ -421,6 +423,9 @@ class _GaussianEvent:
         rng = np.random.default_rng() if rng is None else rng
         words = rng.integers(0, 2**32, size=2, dtype=np.uint32)
         key = jr.wrap_key_data(jnp.asarray(words), dtype="threefry2x32")
-        return np.asarray(
+        draws = np.asarray(
             TIRTRankDistribution._random(key, mean, covariance, orders, membership), dtype=np.int64
         )
+        if np.any(draws < 0):
+            raise ValueError("Generated order must match exactly one ranking event")
+        return draws

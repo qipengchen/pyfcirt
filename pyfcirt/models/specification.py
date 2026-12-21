@@ -12,6 +12,7 @@ import numpy as np
 import pymc as pm
 from pytensor.tensor.variable import TensorVariable
 
+from pyfcirt.common.validation import identifier
 from pyfcirt.models.likert import DichotomousIRTDistribution, GGUMDistribution, GPCMDistribution
 from pyfcirt.models.mgppm import MGPPMDistribution
 from pyfcirt.models.priors import (
@@ -206,9 +207,17 @@ class MeasurementSpec(_PriorSpec):
         return self._parameters
 
     def __post_init__(self):
-        references = getattr(self, "reference_statements", ())
-        if isinstance(references, (set, frozenset)):
-            object.__setattr__(self, "reference_statements", tuple(sorted(references, key=repr)))
+        if hasattr(self, "reference_statements"):
+            references = self.reference_statements
+            if isinstance(references, (set, frozenset)):
+                references = sorted(references, key=repr)
+            elif not isinstance(references, (tuple, list)):
+                raise TypeError("reference_statements must be a tuple, list or set of IDs")
+            object.__setattr__(
+                self,
+                "reference_statements",
+                tuple(identifier(value, "reference_statements") for value in references),
+            )
         if hasattr(self, "loading_anchors"):
             object.__setattr__(
                 self, "loading_anchors", MappingProxyType(dict(self.loading_anchors or {}))

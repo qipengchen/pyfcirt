@@ -433,3 +433,39 @@ def test_point_cache_precision_and_shared_graph_isolation(monkeypatch):
         offset.set_value(np.array(value))
         assert_allclose(graph.evaluate_at([shifted], point)[0], point.theta + value)
     assert compile_graph.call_count == 4
+
+
+def test_failed_evaluation_output_registration_is_atomic():
+    from dataclasses import replace
+
+    import pyfcirt as fc
+    from tests.data.test_schema import graded_input
+    from tests.helpers import mixed_inputs
+
+    beta = replace(
+        graded_input(0.5, beta=True),
+        model=fc.TIRT(
+            link="beta_logit",
+            loading_anchors={"a": 1.0, "b": 1.0},
+            priors={"response_precision": pm.Gamma.dist(5, 1)},
+        ),
+    )
+    beta.responses.frame["person_id"] = 1
+    model = fc.Model().prepare((mixed_inputs()[1], beta))
+    graph = model_runtime(model).bindings
+    view = graph.evaluation()
+    categorical = view.responses[0].batch
+    continuous = next(r.batch for r in view.responses if r.batch.likelihood_kind == "beta")
+    assert categorical.likelihood_kind != "beta"
+    before = dict(view.model.named_vars)
+    name = categorical.log_probability_name
+    for invalid in (continuous.log_probability_name, "missing_output"):
+        with pytest.raises(ValueError):
+            graph.evaluation(var_names=[name, invalid])
+        assert graph.evaluation() is view
+        assert dict(view.model.named_vars) == before
+    names = [name, *continuous.distribution_names]
+    assert graph.evaluation(var_names=names) is view
+    assert view.model.named_vars.keys() - before.keys() == set(names)
+    assert graph.evaluation(var_names=names) is view
+    assert not set(names).intersection(graph.model.named_vars)

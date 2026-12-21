@@ -1,6 +1,9 @@
 """Stable categorical density and aggregation of complete response patterns."""
 
+from math import factorial
+
 import jax.numpy as jnp
+import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 from jax import lax
@@ -8,6 +11,7 @@ from jax.scipy.special import logsumexp
 from pymc.distributions.shape_utils import convert_shape, convert_size, find_size
 from pytensor import wrap_jax
 from pytensor.tensor.basic import infer_static_shape
+from pytensor.tensor.variable import TensorConstant
 
 
 def response_size(*, shape=None, size=None):
@@ -45,6 +49,14 @@ def ranking_orders(orders):
         raise ValueError("orders must have shape (pattern, statement), with both counts >= 2")
     if not orders.dtype.startswith(("int", "uint")):
         raise TypeError("orders must contain integer statement positions")
+    count, size = orders.type.shape
+    if count != factorial(size):
+        raise ValueError("orders must cover all complete permutations")
+    if isinstance(orders, TensorConstant):
+        if not np.all(np.sort(orders.data, axis=1) == np.arange(size)):
+            raise ValueError("orders must be permutations of the statement positions")
+        if len(np.unique(orders.data, axis=0)) != count:
+            raise ValueError("orders must contain each permutation exactly once")
     return orders
 
 
@@ -57,6 +69,8 @@ def event_membership(membership, patterns, *, name):
         raise ValueError("membership must be a Boolean (..., event, pattern) tensor")
     if membership.type.shape[-1] != patterns.type.shape[0]:
         raise ValueError(f"membership and {name} must have the same pattern count")
+    if isinstance(membership, TensorConstant) and not np.all(membership.data.sum(axis=-2) == 1):
+        raise ValueError(f"membership must assign each of the {name} to exactly one event")
     return membership
 
 

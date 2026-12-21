@@ -24,6 +24,8 @@ posterior scoring and recursive calibration.
   Use `True` to pool the automatic selection, including inherited members.
   Supply either `joint=True` or explicit `var_names`.
   Full-covariance fits require more retained draws than the joint dimension.
+  The standardized coordinates must have full numerical rank. Every method
+  rejects constant or numerically unresolved coordinates, including during audit training.
 
 `method` : str
 : Default: `"auto"` selects one full-covariance Gaussian or a mixture per group. See the
@@ -47,6 +49,8 @@ PosteriorApproximation
 : A runtime prior for the selected shared variables and a record of
   covered calibration data. Supply it to
   `score_model(calibration="posterior", approximation=prior)`.
+  Its `fixed_parameters` property returns a copy. Replacing the fixed
+  calibration snapshot gives the new approximation a different `fit_id`.
 
 ## Notes
 

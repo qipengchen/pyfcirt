@@ -27,13 +27,28 @@ MODEL_RUNTIME = (
     "tests/test_model_comparison.py tests/data/test_schema.py"
 )
 GTUM = "tests/test_gtum_blackjax.py tests/test_inference_runner.py tests/test_model.py"
+CONSTRUCTION = f"{MODEL} {TRACK3} {INFORMATION} {GTUM}"
+RESPONSE = (
+    f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} {GTUM} "
+    "tests/test_priors.py tests/test_simulation.py tests/data/test_redesign_golden.py "
+    "tests/test_posterior_approximation.py"
+)
+INFERENCE = f"{GTUM} tests/test_conditional_mode.py"
+VALIDATION = (
+    f"{TRACK3} tests/models/test_validation.py tests/data/test_encoding.py "
+    "tests/data/test_preparation.py tests/data/test_schema.py tests/test_model.py"
+)
 
 # Files with narrower or wider consumers override their directory's ordinary scope.
 RULES = {
     "pyfcirt/data/examples.py": "tests/test_datasets.py tests/test_simulation.py",
     "pyfcirt/data/regressions.py": TRACK3,
     "pyfcirt/data/targets.py": TRACK3,
-    "pyfcirt/models/graph.py": f"{MODEL} {INFORMATION} {TRACK3}",
+    "pyfcirt/models/assembly.py": CONSTRUCTION,
+    "pyfcirt/models/specification.py": CONSTRUCTION,
+    "pyfcirt/models/graph.py": CONSTRUCTION,
+    "pyfcirt/models/priors.py": CONSTRUCTION,
+    "pyfcirt/models/population.py": CONSTRUCTION,
     "pyfcirt/config.py": f"{MODEL} {TRACK3}",
     "pyfcirt/analysis/samples.py": ANALYSIS_INPUTS,
     "pyfcirt/analysis/inputs.py": ANALYSIS_INPUTS,
@@ -67,27 +82,34 @@ RULES = {
     "pyfcirt/analysis/__init__.py": (
         f"{PREDICTION} {INFORMATION} tests/test_summary.py tests/test_model_comparison.py"
     ),
-    "pyfcirt/models/priors.py": f"{MODEL} {TRACK3}",
-    "pyfcirt/models/population.py": f"{MODEL} {TRACK3}",
-    "pyfcirt/models/thurstonian/gtum.py": (
-        f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_gtum_*.py"
-    ),
+    "pyfcirt/common/__init__.py": VALIDATION,
+    "pyfcirt/common/validation.py": VALIDATION,
+    "pyfcirt/inference/__init__.py": INFERENCE,
     "pyfcirt/inference/gtum.py": GTUM,
-    "pyfcirt/inference/task.py": GTUM,
-    "pyfcirt/inference/conditional_mode.py": f"{GTUM} tests/test_conditional_mode.py",
+    "pyfcirt/inference/runner.py": INFERENCE,
+    "pyfcirt/inference/task.py": INFERENCE,
+    "pyfcirt/inference/conditional_mode.py": INFERENCE,
     "pyfcirt/model.py": MODEL_RUNTIME,
     "pyfcirt/runtime.py": MODEL_RUNTIME,
     "pyfcirt/__init__.py": MODEL_RUNTIME,
-    "pyfcirt/simulation.py": "tests/test_simulation.py tests/test_datasets.py",
-    "pyfcirt/plotting.py": "tests/test_plotting.py",
+    "pyfcirt/simulation.py": (
+        f"{DOWNSTREAM} tests/test_simulation.py tests/test_datasets.py tests/test_model.py "
+        "tests/data/test_covariates.py tests/data/test_comparisons.py "
+        "tests/data/test_preparation.py tests/data/test_encoding.py "
+        "tests/data/test_redesign_golden.py"
+    ),
+    "pyfcirt/plotting.py": (
+        "tests/test_plotting.py tests/test_checks.py tests/test_summary.py "
+        "tests/data/test_comparisons.py"
+    ),
     "scripts/install_env.py": "tests/test_install_env.py",
     "scripts/execute_tutorial.py": "tests/integration/test_notebook_runner.py",
     "pyproject.toml": "tests/test_install_env.py tests/test_model.py tests/test_io.py",
 }
 FOLDERS = {
     "pyfcirt/data": f"{DATA} {MODEL} {TRACK3}",
-    "pyfcirt/models": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_priors.py",
-    "pyfcirt/models/thurstonian": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION}",
+    "pyfcirt/models": RESPONSE,
+    "pyfcirt/models/thurstonian": RESPONSE,
     "pyfcirt/covariates": TRACK3,
     "pyfcirt/scoring": TRACK3,
 }

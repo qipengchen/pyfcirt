@@ -403,3 +403,66 @@ def test_optional_plotting_imports_are_lazy():
         ],
         check=True,
     )
+
+
+def test_ridge_interval_validation_and_figure_cleanup(monkeypatch):
+    azp = pytest.importorskip("arviz_plots")
+    posterior = xr.Dataset({"theta": (("chain", "draw"), np.arange(16.0)[None, :])})
+    plt.figure()
+    before = plt.get_fignums()
+    with monkeypatch.context() as patch:
+        patch.setattr(azp.PlotCollection, "wrap", lambda *a, **k: pytest.fail("allocated figure"))
+        for invalid in (
+            (0.99,),
+            (0.2, 0.5, 0.9),
+            (0, 0.8),
+            (0.5, 1),
+            (0.5, np.nan),
+            (0.9, 0.5),
+            (0.5, 0.5),
+            ("0.5", 0.9),
+            0.5,
+        ):
+            with pytest.raises(ValueError, match="ci_probs"):
+                fc.plot_ridge(posterior, ci_probs=invalid)
+    for owner, operation in (
+        (azp, "plot_ridge"),
+        (azp, "plot_forest"),
+        (azp.PlotCollection, "get_target"),
+    ):
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("plot failed")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(owner, operation, fail)
+            with pytest.raises(RuntimeError, match="plot failed"):
+                fc.plot_ridge(posterior)
+        assert plt.get_fignums() == before
+    assert fc.plot_ridge(posterior, ci_probs=None) is not None
+
+
+def test_duplicate_panel_titles_preserve_distinct_counts():
+    pytest.importorskip("seaborn")
+    summary = pd.DataFrame(
+        dict(
+            block=[7, "7"],
+            category=[1, 1],
+            category_label=["yes", "yes"],
+            block_label=["same", "same"],
+            n_valid=[2, 5],
+            count=[2, 5],
+        )
+    )
+    grid = fc.plot_response_distribution(summary, statistic="count")
+    assert [axis.patches[0].get_height() for axis in grid.axes.flat] == [2, 5]
+    assert all("same" in axis.get_title() for axis in grid.axes.flat)
+
+
+def test_empty_quantile_window_is_explicit(check):
+    before = check.copy(deep=True)
+    figure = fc.plot_ppp(check, quantile_range=(0.4, 0.6))
+    axis = figure.axes[0]
+    assert sum(bar.get_height() for bar in axis.patches) == 0
+    assert {text.get_text() for text in axis.texts} == {"PPP = 0.500", "No draws in quantile range"}
+    xr.testing.assert_identical(check, before)
