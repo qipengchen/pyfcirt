@@ -187,6 +187,11 @@ def test_dif_evidence_validates_seed_and_scale_and_preserves_empty_columns(monke
         model.dif_summary(**options, random_seed=True)
 
     expected = model.dif_summary(**options, random_seed=np.int64(42))
+    base = model.dif_summary(options["contrasts"])
+    assert expected.columns.tolist() == [*base.columns, "BF10", "BF01", "bf_scale"]
+    filtered = model.dif_summary(**options, significant_only=True, random_seed=42)
+    assert filtered.empty
+    pd.testing.assert_frame_equal(filtered, expected.loc[expected.detected].reset_index(drop=True))
     pools = model.prepared.parameters.person_effect_pools
     invalid = {
         **pools,
@@ -269,6 +274,18 @@ def test_spike_and_slab_native_prior_and_posterior_odds(monkeypatch):
     coefficients = samples.posterior.regression_coefficient.values
     model.attach_samples(samples)
     result = model.dif_summary({"site": ("A", "B")}, bayes_factor=True)
+    base = model.dif_summary({"site": ("A", "B")})
+    assert result.columns.tolist() == [
+        *base.columns,
+        "BF10",
+        "BF01",
+        "bf_status",
+        "inclusion_probability",
+        "bf_scale",
+    ]
+    filtered = model.dif_summary({"site": ("A", "B")}, bayes_factor=True, significant_only=True)
+    assert filtered.empty
+    pd.testing.assert_frame_equal(filtered, result.loc[result.detected].reset_index(drop=True))
     probability = np.mean(coefficients != 0, axis=(0, 1))
     assert_allclose(probability, 0.25, atol=0.035)
     assert_allclose(result.inclusion_probability, probability)

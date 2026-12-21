@@ -10,6 +10,27 @@ from pyfcirt.model import model_runtime
 from tests.helpers import labelled_point, mixed_model, supplied_posterior
 
 
+def test_public_analysis_functions_and_model_methods_share_identity():
+    for name in (
+        "data_coverage",
+        "response_data",
+        "coef",
+        "trait_summary",
+        "parameter_point",
+        "prior_predictive",
+        "posterior_predictive",
+        "log_likelihood",
+        "chi_ppp",
+        "residuals",
+        "information",
+        "reliability",
+        "information_reliability",
+    ):
+        assert getattr(fc.Model, name) is getattr(fc, name), name
+    for name in ("response_counts", "predictive_view", "waic", "dic"):
+        assert callable(getattr(fc, name)), name
+
+
 def coefficient_model():
     model = mixed_model()
     point = labelled_point(
@@ -394,6 +415,31 @@ def test_coefficient_empty_selection_and_all_fixed_statistics_require_no_posteri
             fc.coef(fixed, **options)
 
 
+@pytest.mark.parametrize("kind", ["all", "stats", "diagnostics"])
+def test_coef_native_schema_for_free_fixed_mixed_and_empty_selections(kind):
+    model = coefficient_model()
+    posterior = model.idata["posterior"]
+    posterior["item_intercept"] = posterior.item_intercept.copy(
+        data=np.linspace(-0.4, 1.2, 24).reshape(2, 12, 1) ** 3
+    )
+    stats = ["mean", "sd", "hdi95_lb", "hdi95_ub"]
+    diagnostics = ["ess_bulk", "ess_tail", "r_hat", "mcse_mean", "mcse_sd"]
+    columns = {"all": stats + diagnostics, "stats": stats, "diagnostics": diagnostics}[kind]
+    with_fixed = ["mean", *diagnostics] if kind == "diagnostics" else columns
+    free = model.coef(var_names=["item_intercept"], kind=kind)
+    fixed = model.coef(var_names=["lower_asymptote"], kind=kind)
+    mixed = model.coef(var_names=["lower_asymptote", "item_intercept"], kind=kind)
+    empty = model.coef(var_names=[], kind=kind)
+    assert empty.empty and empty.index.names == ["unit", "parameter"]
+    assert free.columns.tolist() == empty.columns.tolist() == columns
+    assert fixed.columns.tolist() == mixed.columns.tolist() == with_fixed
+    assert fixed["mean"].item() == 0 and fixed.drop(columns="mean").isna().all().all()
+    pd.testing.assert_frame_equal(mixed.loc[fixed.index], fixed)
+    pd.testing.assert_frame_equal(mixed.loc[free.index, columns], free)
+    if kind == "diagnostics":
+        assert mixed.loc[free.index, "mean"].isna().all()
+
+
 def test_coef_selects_actual_parameter_labels_before_native_statistics():
     model = coefficient_model()
     layout = next(p for p in model.prepared.parameters.layouts.values() if p.kind == "loading")
@@ -618,6 +664,19 @@ def test_shared_statement_statistics_are_computed_once_then_associated_with_bloc
         shared[native_shared.columns], np.repeat(native_shared.values, 2, axis=0)
     )
     assert result.index.is_unique
+
+    monkeypatch.setattr(azs, "summary", native)
+    formatted = model.coef(kind="stats", round_to="auto")
+    expected = native(selected, kind="stats", ci_prob=0.95, ci_kind="hdi", round_to="auto")
+    shared_rows = result.index[
+        (result.index.get_level_values("statement") == "a")
+        & (result.index.get_level_values("parameter") == "loading")
+    ]
+    assert selected.sizes["loading_id"] == 1 and len(shared_rows) == 2
+    for column, formatting in expected._fmt_map.items():
+        assert [formatted._fmt_map[column][row] for row in shared_rows] == [
+            formatting[expected.index[0]]
+        ] * 2
 
 
 @pytest.mark.parametrize("count", [2, 3, 5])
@@ -1983,29 +2042,35 @@ def test_regression_coef_canonical_kinds_follow_component_metadata(kind):
         assert set(actual.index.get_level_values("target")) == {"theta", "loading"}
 
 
-def test_r_posterior_label_export_roundtrips_large_integers_and_literal_strings():
+@pytest.mark.parametrize("literal", [False, True])
+def test_r_posterior_label_export_roundtrips_large_integers_and_literal_strings(literal):
     from types import SimpleNamespace
 
     from pyfcirt.analysis.output import draw_labels, select_posterior_draws
 
-    prepared = mixed_model().prepared
-    wide = 2**53 + 1
-    for people in ([wide - 1, wide], ["integer:9007199254740992", "integer:9007199254740993"]):
-        samples = xr.Dataset(
-            {"theta": (("chain", "draw", "person"), [[[1, 2], [3, 4]]])},
-            coords={"chain": [0], "draw": [wide - 1, wide], "person": people},
-        )
-        model = SimpleNamespace(
-            prepared=prepared, idata=xr.DataTree.from_dict({"posterior": samples})
-        )
-        selected = select_posterior_draws(
-            model,
-            ["theta"],
-            {"draw": [draw_labels(samples.draw)[1]], "person": [draw_labels(samples.person)[1]]},
-        )
-        assert selected.theta.item() == 4
-        assert selected.person.item() == people[1]
-        assert selected.draw.item() == wide
+    boundary = 2**53
+    draws = [boundary - 1, boundary, boundary + 1]
+    tagged = ["integer:9007199254740992", "integer:9007199254740993"]
+    people = tagged if literal else draws[1:]
+    samples = xr.Dataset(
+        {"theta": (("chain", "draw", "person"), [[[1, 2], [3, 4], [5, 6]]])},
+        coords={"chain": [0], "draw": draws, "person": people},
+    )
+    model = SimpleNamespace(
+        prepared=mixed_model().prepared, idata=xr.DataTree.from_dict({"posterior": samples})
+    )
+    assert draw_labels(samples.draw).tolist() == [boundary - 1, *tagged]
+    assert draw_labels(samples.person).tolist() == tagged
+    assert draw_labels(samples.person, format_names=True) == (
+        [f'"{label}"' for label in tagged] if literal else list(map(str, people))
+    )
+    selected = select_posterior_draws(
+        model, ["theta"], {"draw": tagged[::-1], "person": tagged[1:]}
+    )
+    xr.testing.assert_identical(selected, samples.isel(draw=[2, 1], person=[1]))
+    for coords in ({"draw": [boundary, tagged[0]]}, {"person": [tagged[1], tagged[1]]}):
+        with pytest.raises(ValueError, match="unique coordinate labels"):
+            select_posterior_draws(model, ["theta"], coords)
 
 
 @pytest.mark.parametrize(
