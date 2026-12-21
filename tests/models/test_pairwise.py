@@ -77,3 +77,47 @@ def test_conditional_truncated_mass_matches_independent_two_group_quadrature():
         derivative -= 0.5 * quad(integrand, 0.5, np.inf)[0]
         result = evaluate(value)
         assert_allclose(result, [np.log(mass), derivative / mass], atol=5e-5)
+
+
+def test_pairwise_gradient_and_conditional_endpoint_oracles():
+    cutoff, sd, upper = 0.5, 0.55, 6.0
+    z, strength = pt.dvector("z"), pt.dscalar("strength")
+    ordinary = pm.logp(PairwiseL1.dist(2, strength=1.2), z)
+    template = PairwiseL1.dist(2, cutoff=cutoff, base_sd=sd)
+    with pm.Model():
+        conditional = PairwiseL1.conditioned(template, "offset", (1,), strength, upper)
+    truncated = pm.logp(conditional, z)
+    evaluate = pytensor.function(
+        [z, strength],
+        [pt.grad(ordinary, z), truncated, pt.grad(truncated, z), pt.grad(truncated, strength)],
+        mode="JAX",
+    )
+
+    def penalty(value):
+        return min(np.sqrt(2) * abs(value), cutoff)
+
+    def log_mass(rate):
+        def density(value):
+            return 2 * norm.pdf(value, scale=sd) * np.exp(-rate * penalty(value))
+
+        kink = cutoff / np.sqrt(2)
+        return np.log(quad(density, 0, kink)[0] + quad(density, kink, np.inf)[0])
+
+    def derivative(fn, x):
+        step = 1e-5
+        return (fn(x + step) - fn(x - step)) / (2 * step)
+
+    for rate in (1.3, upper):
+        mass = log_mass(rate)
+        for value in (-0.8, -0.13, 0.21, 0.9):
+
+            def log_density(x, rate=rate, mass=mass):
+                return norm.logpdf(x, scale=sd) - rate * penalty(x) - mass
+
+            grad, logp, dz, dr = evaluate([value], rate)
+            assert_allclose(
+                grad, derivative(lambda x: -1.2 * np.sqrt(2) * abs(x), value), atol=1e-6
+            )
+            assert_allclose(logp, log_density(value), atol=5e-5)
+            assert_allclose(dz, derivative(log_density, value), atol=1e-6)
+            assert_allclose(dr, -penalty(value) - derivative(log_mass, rate), atol=5e-5)

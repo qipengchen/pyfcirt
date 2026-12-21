@@ -743,3 +743,35 @@ def test_tree_only_fixed_reference_is_cleared_only_by_successful_full_prior_fit(
     xr.testing.assert_allclose(
         model.parameter_point().item_intercept.reset_coords(drop=True), point.item_intercept
     )
+
+
+def test_point_scoring_preserves_spike_final_coefficient():
+    import pandas as pd
+
+    reference = mixed_model()
+    people = pd.DataFrame(dict(person_id=[1, 2], site=["A", "B"]))
+    reference.add_dif_terms(
+        "items.intercept", person_data=people, groups="site", prior="spike_and_slab"
+    )
+    included = np.array([1, 0, 1, 0, 1])
+    slab = np.array([1.5, -3.0, 0.5, -2.0, 2.0])
+    paired = included * slab
+    assert paired.mean() != included.mean() * slab.mean()
+    draws = (
+        workflow_point(reference)
+        .drop_dims("person")
+        .expand_dims(chain=[0], draw=range(5))
+        .copy(deep=True)
+    )
+    draws["regression_coefficient"].values[0, :, 0] = paired
+    reference.attach_samples(
+        xr.DataTree.from_dict({"posterior": reference.prepared.annotate_coordinates(draws)})
+    )
+    responses = {
+        name: source.responses for name, source in zip(("fc", "items"), mixed_inputs(), strict=True)
+    }
+    scored = reference.score_model(responses, person_data=people)
+    np.testing.assert_allclose(
+        scored.prepared.fixed_parameters.regression_coefficient, [paired.mean()]
+    )
+    assert {rv.name for rv in scored.build().free_RVs} == {"theta"}

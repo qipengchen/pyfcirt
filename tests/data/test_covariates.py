@@ -3116,3 +3116,120 @@ def test_generation_factory_binds_regressions_simulates_and_validates_final_poin
         fixed.add_regressions("theta ~ age", person_data=options["person_data"])
     with pytest.raises(ValueError, match="Generate real responses"):
         model.fit()
+
+
+@pytest.mark.parametrize("standardize", [False, True])
+def test_encoding_replay_preserves_numeric_and_interaction_units(formulae, standardize):
+    frame = pd.DataFrame(dict(id=range(5), x=[1, 5, 1, 5, 9], z=[2, 2, 8, 8, 17]))
+    design = fit_design(
+        fc.Regression("x * z", frame, id="id", standardize_predictors=standardize),
+        frame[["id"]],
+        reference_rows=[True] * 4 + [False],
+    )
+    scale = np.array([2, 3]) if standardize else np.ones(2)
+    sx, sz = (1, 1) if standardize else (2, 3)
+    assert design.attrs["prior_scale_divisors"] == {
+        "Intercept": 1,
+        "x": sx,
+        "z": sz,
+        "x:z": sx * sz,
+    }
+    assert design.term.values.tolist() == ["Intercept", "x", "z", "x:z"]
+    new = pd.DataFrame(dict(id=[21, 22], x=[7, 7], z=[-1, 11]))
+    for rows, actual in [(frame, design.X), (new, replay_design(design, new, new[["id"]]))]:
+        x, z = ((rows[["x", "z"]].to_numpy() - [3, 5]) / scale).T
+        assert_allclose(actual, np.column_stack((np.ones(len(rows)), x, z, x * z)))
+
+
+def test_crossed_replay_preserves_typed_observed_combinations(formulae):
+    frame = pd.DataFrame(
+        dict(id=range(4), flag=[True, False, True, False], code=pd.Categorical([1, 1, 0, 1]))
+    )
+    design = fit_design(
+        fc.Regression("flag:code", frame, id="id"),
+        frame[["id"]],
+        include_intercept=False,
+        group_columns=("flag", "code"),
+        reference_levels={"flag": True, "code": 0},
+    )
+    levels = design.attrs["group_levels"]
+    assert levels == ((True, 0), (True, 1), (False, 1))
+    assert all(type(flag) is bool and type(code) is int for flag, code in levels)
+    new = frame.iloc[[1, 2, 0]]
+    assert_array_equal(replay_design(design, new, new[["id"]]), [[0, 1], [0, 0], [1, 0]])
+    with pytest.raises(ValueError, match="Unknown training combinations"):
+        replay_design(design, new.assign(flag=False), new[["id"]])
+    with pytest.raises(ValueError, match="unknown training categories"):
+        replay_design(design, new.assign(flag=1), new[["id"]])
+
+
+def test_all_feature_tables_align_by_typed_entity_identity(formulae):
+    source, pairs = threshold_input()
+    items = item_input(pd.DataFrame(dict(item_id=[101, 102, 103], trait=["A"] * 3)))
+    people = pd.DataFrame(dict(person_id=[7, 8, 9], age=[31, 28, 72]))
+    statements = pd.DataFrame(dict(statement_id=list("abcdefgh"), s=[1, 4, 2, 8, 5, 7, 9, 6]))
+    item_data = pd.DataFrame(dict(item_id=[101, 102, 103], i=[8, 2, 4]))
+    channels = []
+    for channel in (replace(source, blocks={}), items):
+        frame = pd.concat([channel.responses.frame.assign(person_id=p) for p in people.person_id])
+        channels.append(
+            replace(
+                channel, responses=replace(channel.responses, frame=frame.reset_index(drop=True))
+            )
+        )
+    model = fc.Model(tuple(channels))
+    model.add_regressions(
+        "theta ~ age\nfc.loading_magnitude ~ s\nitems.intercept ~ i\nfc.thresholds ~ x",
+        person_data=people.iloc[::-1],
+        statement_data=statements.iloc[::-1],
+        item_data=item_data.iloc[::-1],
+        pair_data=pairs.iloc[::-1],
+        id_columns={"pair": ("block", "first", "second")},
+    )
+    tables = {"age": people, "s": statements, "i": item_data, "x": pairs}
+    assert len(model.prepared.parameters.regressions) == len(tables)
+    for plan in model.prepared.parameters.regressions:
+        design = plan.design
+        name = design.attrs["formula"]
+        table = tables[name]
+
+        def key(values):
+            if len(values) == 3:
+                return values[0], frozenset(values[1:])
+            return type(values[0]), values[0]
+
+        expected = {key(row[:-1]): row[-1] for row in table.itertuples(index=False, name=None)}
+        keys = [design[f"key_{i}"].values for i in range(len(table.columns) - 1)]
+        aligned = [expected[key(row)] for row in zip(*keys, strict=True)]
+        assert_allclose(design.X.sel(term=name), aligned - np.mean(aligned))
+
+
+@pytest.mark.parametrize("first", ["baseline", "dif", "prior"])
+def test_incremental_baseline_dif_replacement_matrix(formulae, first):
+    from tests.helpers import mixed_model
+
+    model = mixed_model()
+    items = pd.DataFrame({"item_id": ["pair", "ordinal"]})
+    people = pd.DataFrame(dict(person_id=[1, 2], site=["A", "B"]))
+    target = "items.intercept"
+    prior = pm.Normal.dist(0.4, 0.7)
+    actions = {
+        "baseline": lambda: model.add_regressions(f"{target} ~ 1", item_data=items),
+        "dif": lambda: model.add_dif_terms(target, person_data=people, formula="site"),
+        "prior": lambda: model.set_priors({target: prior}),
+    }
+    expected = {}
+    for action in (first, "dif", "baseline", "dif", "prior", "baseline", "prior"):
+        actions[action]()
+        params = model.prepared.parameters
+        if action == "prior":
+            expected.pop(False, None)
+            (block,) = params.blocks_by_kind["item_intercept"]
+            assert same_prior(block.priors["intercept"], prior)
+        else:
+            expected[action == "dif"] = "site" if action == "dif" else "1"
+        assert len(params.regressions) == len(expected)
+        assert {
+            plan.person_effects: plan.design.attrs["formula"] for plan in params.regressions
+        } == expected
+        assert all(plan.targets[0].kind == "item_intercept" for plan in params.regressions)
