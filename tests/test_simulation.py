@@ -549,3 +549,54 @@ def test_schedule_replay_matches_raw_covariates_after_resize(size):
     np.testing.assert_array_equal(
         replay.parameters.person_effect_regressions[0].design.X, np.ones((size, 1))
     )
+
+
+def test_generation_selection_and_forward_keys_are_independent(supplied_model):
+    import jax
+    import jax.numpy as jnp
+
+    from pyfcirt.analysis.prediction import jax_key
+
+    seed = 73
+    select, forward = jax.random.split(jax_key(seed))
+    draw = [3, 9][int(jax.random.randint(select, (), 0, 2))]
+    automatic = supplied_model.simulate(source="posterior", random_seed=seed)
+    explicit = supplied_model.simulate(
+        source="posterior", draw=("supplied", draw), random_seed=seed
+    )
+    truth = automatic.idata["parameters/generation"]
+    assert truth.source_draw.item() == draw
+    assert truth.attrs["forward_seed"] == int(jax.random.bits(forward, dtype=jnp.uint32))
+    xr.testing.assert_identical(truth, explicit.idata["parameters/generation"])
+    xr.testing.assert_identical(automatic.prepared.observed_data, explicit.prepared.observed_data)
+
+
+def test_mixed_beta_schedule_truth_replay():
+    from dataclasses import replace
+
+    import pymc as pm
+
+    from tests.data.test_schema import graded_input
+    from tests.helpers import mixed_inputs
+
+    beta = replace(
+        graded_input(0.5, beta=True),
+        model=fc.TIRT(
+            link="beta_logit",
+            loading_anchors={"a": 1.0, "b": 1.0},
+            priors={"response_precision": pm.Gamma.dist(alpha=5, beta=1)},
+        ),
+    )
+    beta.responses.frame["person_id"] = 1
+    model = fc.Model().prepare((beta, mixed_inputs()[1]))
+    schedule = fc.generation_schedule(model, person_ids=["new1", "new2", "new3"])
+    first = model.simulate(administration=schedule, random_seed=42)
+    repeated = model.simulate(administration=schedule, random_seed=42)
+    truth = first.idata["parameters/generation"]
+    xr.testing.assert_identical(truth, repeated.idata["parameters/generation"])
+    xr.testing.assert_identical(first.prepared.observed_data, repeated.prepared.observed_data)
+    assert truth.person.values.tolist() == ["new1", "new2", "new3"]
+    assert truth.response_precision.item() > 0
+    (continuous,) = [b for b in first.prepared.batches if b.likelihood_kind == "beta"]
+    assert len(first.prepared.batches) > 1 and len(continuous.y) == 3
+    assert np.all((continuous.y > 0) & (continuous.y < 1))

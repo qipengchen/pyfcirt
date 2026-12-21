@@ -555,3 +555,27 @@ def test_spike_slab_native_binding_and_rng_moments():
         assert_allclose((sample == 0).mean(axis=0), 1 - p, atol=0.02)
         assert_allclose(sample.mean(axis=0), 0, atol=0.03)
         assert_allclose((sample**2).mean(axis=0), p * sigma**2, rtol=0.09)
+
+
+@pytest.mark.parametrize("side", [-1, 1])
+def test_truncated_normal_extreme_location_scale_gradients(side):
+    from scipy.stats import truncnorm
+
+    mu, sigma = pt.dscalars("mu", "sigma")
+    bounds = {"lower": 0} if side == 1 else {"upper": 0}
+    x = side * 0.03
+    logp = pm.logp(pm.TruncatedNormal.dist(mu=mu, sigma=sigma, **bounds), np.float64(x))
+    evaluate = pytensor.function([mu, sigma], [logp, *pt.grad(logp, [mu, sigma])])
+    location, scale = -side * 40.0, 1.25
+
+    def reference(loc, sd):
+        a, b = (0, np.inf) if side == 1 else (-np.inf, 0)
+        return truncnorm.logpdf(x, (a - loc) / sd, (b - loc) / sd, loc=loc, scale=sd)
+
+    h = 1e-4
+    expected = [
+        reference(location, scale),
+        (reference(location + h, scale) - reference(location - h, scale)) / (2 * h),
+        (reference(location, scale + h) - reference(location, scale - h)) / (2 * h),
+    ]
+    assert_allclose(evaluate(location, scale), expected, rtol=1e-5, atol=1e-8)

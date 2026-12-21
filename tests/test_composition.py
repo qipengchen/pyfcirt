@@ -405,3 +405,31 @@ def test_gaussian_rank_build_and_fit_keep_marginal_integration_out_of_calibratio
     assert not calibration.potentials
     assert tuple(calibration.free_RVs) == free_rvs
     assert_allclose(calibration.compile_logp(mode="JAX")(point), density, atol=1e-12)
+
+
+def test_point_cache_precision_and_shared_graph_isolation(monkeypatch):
+    from unittest.mock import Mock
+
+    import pytensor
+
+    from tests.helpers import mixed_model, workflow_point
+
+    model = mixed_model()
+    point = workflow_point(model)
+    graph = model_runtime(model).bindings
+    theta = graph.parameters["theta"]
+    offset = pytensor.shared(np.array(0.5))
+    shifted = theta + offset
+    compile_graph = Mock(wraps=pm.compile)
+    monkeypatch.setattr(pm, "compile", compile_graph)
+    graph.evaluate_at([theta], point)
+    changed = point.assign(theta=point.theta + 1)
+    assert_allclose(graph.evaluate_at([theta], changed)[0], changed.theta)
+    assert compile_graph.call_count == 1
+    with pytensor.config.change_flags(floatX="float32"):
+        graph.evaluate_at([theta], point)
+        assert compile_graph.call_count == 2
+    for value in (2.0, 4.0):
+        offset.set_value(np.array(value))
+        assert_allclose(graph.evaluate_at([shifted], point)[0], point.theta + value)
+    assert compile_graph.call_count == 4

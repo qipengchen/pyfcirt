@@ -337,3 +337,20 @@ def test_gtum_and_native_fit_share_invalid_result_rejection(monkeypatch):
             fit()
         assert model.idata is previous
         xr.testing.assert_identical(previous, before)
+
+
+def test_package_import_keeps_blackjax_lazy():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, pyfcirt\n"
+            "from jax._src.xla_bridge import backends_are_initialized\n"
+            "assert 'blackjax' not in sys.modules\n"
+            "assert not backends_are_initialized()",
+        ],
+        check=True,
+    )

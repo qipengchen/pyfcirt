@@ -775,3 +775,75 @@ def test_point_scoring_preserves_spike_final_coefficient():
         scored.prepared.fixed_parameters.regression_coefficient, [paired.mean()]
     )
     assert {rv.name for rv in scored.build().free_RVs} == {"theta"}
+
+
+def test_shared_correlation_mean_requires_admissible_joint_point():
+    import pandas as pd
+
+    source = mixed_inputs()[1]
+    people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
+    reference = fc.Model().prepare(
+        source,
+        person_data=people,
+        population=fc.PopulationSpec(
+            group="school",
+            reference_group="A",
+            theta_residual_scale="group",
+            theta_correlation="shared",
+        ),
+    )
+    points = [
+        labelled_point(
+            reference,
+            {
+                "population_mean": [[0.0, 0.0], [0.1, -0.2]],
+                "covariance": [[[1.0, 0.5], [0.5, 1.0]], [[a, 1.0], [1.0, b]]],
+                "loading": [1.0, 1.0],
+                "item_intercept": [0.2],
+                "lower_asymptote": [0.0],
+                "upper_asymptote": [1.0],
+                "category_intercept": [0.0, -0.3, -0.8],
+            },
+        )
+        for a, b in [(1.0, 4.0), (4.0, 1.0)]
+    ]
+    posterior = xr.concat(points, dim=pd.Index([3, 9], name="draw")).expand_dims(chain=[0])
+    reference.attach_samples(
+        xr.DataTree.from_dict({"posterior": reference.prepared.annotate_coordinates(posterior)}),
+        assume_same_batch=True,
+    )
+    # Both draws have correlation 0.5, but the second group's mean has 1 / 2.5.
+    with pytest.raises(ValueError, match="declared shared R"):
+        reference.score_model(source.responses, person_data=people)
+    joint = fc.parameter_point(reference, draw=(0, 3), include_person=False)
+    scored = reference.score_model(source.responses, person_data=people, parameters=joint)
+    np.testing.assert_allclose(scored.idata.fixed_parameters.covariance, points[0].covariance)
+
+
+def test_failed_approximation_application_preserves_reference(monkeypatch):
+    from tests.data.test_schema import pair_input
+    from tests.test_posterior_approximation import _attach_draws, _responses
+
+    source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
+    reference = fc.Model(source)
+    graph = reference.build()
+    (intercept,) = set(graph.free_RVs).intersection(ancestors([graph["statement_intercept"]]))
+    _attach_draws(reference, [intercept.name, "covariance"], seed=61)
+    prior = reference.posterior_approximation(var_names=[intercept.name], random_seed=62)
+    before = reference.idata.copy(deep=True)
+    fixed = prior.fixed_parameters.copy(deep=True)
+    nodes = dict(graph.named_vars)
+    scored = reference.score_model(_responses("new"), calibration="posterior", approximation=prior)
+
+    def fail(self, candidate, fixed):
+        assert candidate is not graph
+        raise ValueError("failed application")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fc.PosteriorApproximation, "apply_to_model", fail)
+        with pytest.raises(ValueError, match="failed application"):
+            scored.build()
+    assert reference.build() is graph and dict(graph.named_vars) == nodes
+    xr.testing.assert_identical(reference.idata, before)
+    xr.testing.assert_identical(prior.fixed_parameters, fixed)
+    assert scored.build() is not graph

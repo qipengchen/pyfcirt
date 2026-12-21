@@ -388,3 +388,18 @@ def test_response_plot_keeps_panels_with_colliding_display_titles():
     axes = list(grid.axes.flat)
     assert len({axis.get_title() for axis in axes}) == 2
     assert [axis.patches[0].get_height() for axis in axes] == [2, 5]
+
+
+def test_optional_plotting_imports_are_lazy():
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, pyfcirt.plotting\n"
+            "assert {'matplotlib', 'seaborn', 'arviz_plots'}.isdisjoint(sys.modules)",
+        ],
+        check=True,
+    )
