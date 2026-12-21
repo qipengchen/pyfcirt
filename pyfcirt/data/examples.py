@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 
 import pandas as pd
 
+from pyfcirt.data.design import model_declaration
 from pyfcirt.data.inputs import (
     CategoryScale,
     FCInput,
@@ -19,7 +20,6 @@ from pyfcirt.data.inputs import (
     ResponseTable,
     UnitIntervalScale,
 )
-from pyfcirt.data.normalization import model_declaration
 
 if TYPE_CHECKING:
     import xarray as xr

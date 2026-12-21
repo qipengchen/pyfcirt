@@ -44,6 +44,7 @@ from pyfcirt.data.coordinates import (
     RegressionTarget,
     finalize_parameters,
 )
+from pyfcirt.data.design import theta_target_indices
 from pyfcirt.data.drafts import (
     BlockDraft,
     DesignDraft,
@@ -52,7 +53,6 @@ from pyfcirt.data.drafts import (
     PopulationDraft,
     RegressionDraft,
 )
-from pyfcirt.data.grouping import theta_target_indices
 from pyfcirt.models.priors import (
     PriorPreparation,
     prior_shape,

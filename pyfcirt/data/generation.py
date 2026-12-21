@@ -11,15 +11,13 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from pyfcirt.data.design import model_declaration
 from pyfcirt.data.encoding import (
     generated_rows,
 )
 from pyfcirt.data.inputs import FCInput, ResponseTable
-from pyfcirt.data.normalization import (
-    model_declaration,
-    normalize_indexed_administration,
-)
 from pyfcirt.data.prepare import PreparedInputs, _person_inputs, _replace_people
+from pyfcirt.data.responses import normalize_indexed_administration
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model

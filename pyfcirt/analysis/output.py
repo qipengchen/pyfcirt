@@ -12,7 +12,7 @@ import pandas as pd
 import xarray as xr
 
 from pyfcirt.common.validation import fixed_values_match, has_labelled_axes, identifiers
-from pyfcirt.data.coordinates import select_units
+from pyfcirt.data.design import select_units
 from pyfcirt.data.prepare import PreparedInputs
 from pyfcirt.data.validation import (
     _require_finite_real,
@@ -175,9 +175,9 @@ def response_labels(values, formatter=str):
     return values.map(dict(zip(unique, labels, strict=True)))
 
 
-def comparison_labels(values, scale):
+def comparison_labels(values, higher_prefers):
     """Name the declared scale direction, not each respondent's observed winner."""
-    separator = " > " if scale["higher_prefers"] == "first" else " < "
+    separator = " > " if higher_prefers == "first" else " < "
     return response_labels(values, lambda pair: response_label(pair, separator=separator))
 
 
@@ -193,7 +193,7 @@ def measurement_pair_labels(constant, pair_index, unit_index):
         first = constant.pair_statement_1.values[pairs]
         second = constant.pair_statement_2.values[pairs]
         labels = pd.Series(list(zip(names[first], names[second], strict=True)))
-        formatted = comparison_labels(labels, units[unit]["scale"])
+        formatted = comparison_labels(labels, units[unit]["scale"]["higher_prefers"])
         result[rows.index] = formatted.to_numpy()[inverse]
     return result
 

@@ -29,6 +29,7 @@ from pyfcirt.data.coordinates import (
     PreparedRegression,
     prepare_layout,
 )
+from pyfcirt.data.design import UnitRecord, apply_groups, normalize_design
 from pyfcirt.data.drafts import DesignDraft
 from pyfcirt.data.encoding import (
     encode_batches,
@@ -46,39 +47,29 @@ from pyfcirt.data.metadata import (
     result_metadata,
     scoring_batch_identity,
 )
-from pyfcirt.data.normalization import (
-    OBSERVED_STATUSES,
-    UNIT_COLUMNS,
-    NormalizedChannel,
-    frozen_statement_order,
-    has_statement_rows,
-    normalize_administration,
-    normalize_channel,
-    normalize_indexed_administration,
-    normalize_responses,
-)
 from pyfcirt.data.regressions import (
     CompiledParameters,
     ParameterDeclarations,
     compile_parameters,
     declare_regressions,
 )
+from pyfcirt.data.responses import normalize_channel, normalize_new_channels
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.models.priors import PriorPreparation
 from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
-
-
-def _channel_units(constant):
-    units = {}
-    for label, record in zip(constant.unit_id.values, constant.attrs["units"], strict=True):
-        units.setdefault(record["channel"], {})[label] = record
-    return units
 
 
 @dataclass(frozen=True)
 class _FrozenDesign:
     draft: DesignDraft
     invariants: Mapping[str | tuple[int, str], np.ndarray] = dataclass_field(default_factory=dict)
+
+    @cached_property
+    def units_by_channel(self):
+        units = {}
+        for record in self.draft.units:
+            units.setdefault(record.channel, {})[record.unit_id] = record
+        return units
 
     def candidate(self, layout=None):
         layout = self.draft.arrays if layout is None else layout
@@ -214,9 +205,17 @@ class PreparedInputs:
                     (person_id,) = person_id
                 population_data = person_data.rename(columns={person_id: "person_id"})
         with PriorPreparation():
-            channels = tuple(normalize_channel(source, purpose=purpose) for source in sources)
+            designs = tuple(normalize_design(source) for source in sources)
+            channels = tuple(
+                normalize_channel(source, purpose=purpose, design=design)
+                for source, design in zip(sources, designs, strict=True)
+            )
+            people = tuple(
+                dict.fromkeys(person for channel in channels for person in channel.people)
+            )
             draft, person_alignment = prepare_layout(
-                channels,
+                designs,
+                people,
                 population=PopulationSpec() if population is None else population,
                 person_data=population_data,
                 theta_parameterization=theta_parameterization,
@@ -256,7 +255,7 @@ class PreparedInputs:
                 groups["/fixed_parameters"] = validation.calibration_values(
                     design, fixed_parameters
                 )
-            rows = index_response_rows(constant.person.values, _channel_units(constant), channels)
+            rows = index_response_rows(constant.person.values, frozen.units_by_channel, channels)
             prepared = cls._from_rows(groups, rows, purpose=purpose, source=source)
             if purpose == "observed" and fixed_parameters is None:
                 warn_unobserved_statements(
@@ -329,9 +328,10 @@ class PreparedInputs:
     def constant_data(self) -> xr.Dataset:
         return self.data["constant_data"].dataset
 
-    @cached_property
-    def _units_by_channel(self):
-        return _channel_units(self.constant_data)
+    @property
+    def unit_records(self) -> tuple[UnitRecord, ...]:
+        """Indexed declarations for the complete measurement design."""
+        return self._parameter_source.design.draft.units
 
     @cached_property
     def observed_data(self) -> xr.Dataset:
@@ -563,13 +563,12 @@ class PreparedInputs:
         tuple[int, str | None, float | None, int | tuple[int, ...] | NAType, int | NAType], ...
     ]:
         """Return unit size, declared link and both support counts in unit order."""
-        constant = self.constant_data
         rows = []
         for unit, spec, batches in zip(
-            constant.attrs["units"], self.measurement_specs, self.batches_by_unit, strict=True
+            self.unit_records, self.measurement_specs, self.batches_by_unit, strict=True
         ):
             declared = response_category_count(unit)
-            nominal = 2 if spec.comparison_based and unit["response_format"] else declared
+            nominal = 2 if spec.comparison_based and unit.response_format else declared
             actual = sorted({len(batch.events.labels) for batch in batches})
             if declared is None or not actual:
                 categories = nominal
@@ -577,9 +576,9 @@ class PreparedInputs:
                 categories = actual[0] if len(actual) == 1 else tuple(actual)
             link = getattr(spec, "link", spec.response_link)
             multiplier = spec.link_multipliers.get(link)
-            if link in {"probit", "logit"} and len(unit["scale"]["categories"]) > 2:
+            if link in {"probit", "logit"} and len(unit.scale.categories) > 2:
                 link = f"ordered_{link}"
-            rows.append((unit["size"], link, multiplier, categories or pd.NA, declared or pd.NA))
+            rows.append((unit.size, link, multiplier, categories or pd.NA, declared or pd.NA))
         return tuple(rows)
 
     @property
@@ -611,100 +610,14 @@ class PreparedInputs:
         """Whether any declared unit encodes a ranking task with pairwise likelihoods."""
         return any(
             spec.comparison_based
-            and unit["response_format"] in {"rank", "pick", "mole"}
-            and unit["size"] > 2
-            for unit, spec in zip(
-                self.constant_data.attrs["units"], self.measurement_specs, strict=True
-            )
+            and unit.response_format in {"rank", "pick", "mole"}
+            and unit.size > 2
+            for unit, spec in zip(self.unit_records, self.measurement_specs, strict=True)
         )
 
     @property
     def population(self) -> PopulationLayout:
         return self._parameter_source.compiled.population
-
-
-def _labelled_administration(value, channels):
-    if value is None:
-        return {}
-    if isinstance(value, pd.DataFrame):
-        if "channel" in value:
-            if set(value.channel) - set(channels):
-                raise ValueError("administration contains an unknown channel")
-            return {
-                name: rows.drop(columns="channel")
-                for name, rows in value.groupby("channel", sort=False)
-            }
-        if len(channels) != 1:
-            raise ValueError("Mixed administration requires a channel column or fc/items mapping")
-        return {channels[0]: value}
-    if not isinstance(value, Mapping) or set(value) - set(channels):
-        raise TypeError("administration must be a Dataset, DataFrame or fc/items table mapping")
-    return value
-
-
-def _new_channels(reference, responses, administration):
-    constant, units = reference.constant_data, reference._units_by_channel
-    names = tuple(units)
-    if isinstance(responses, ResponseTable):
-        if len(names) != 1:
-            raise ValueError("Mixed new responses require an fc/items mapping")
-        responses = {names[0]: responses}
-    if not isinstance(responses, Mapping) or set(responses) - set(names):
-        raise TypeError("new responses must be ResponseTable or an fc/items mapping")
-    if any(not isinstance(value, ResponseTable) for value in responses.values()):
-        raise TypeError("Each response channel must be a ResponseTable")
-    indexed = isinstance(administration, xr.Dataset)
-    if indexed:
-        rows, people, _ = normalize_indexed_administration(
-            administration, constant, purpose="observed"
-        )
-        # Labels match raw answers. The validated positions stay attached to each row.
-        rows = rows.assign(
-            person_id=np.asarray(people, dtype=object)[rows.person],
-            unit_id=constant.unit_id.values[rows.unit],
-        )
-        channels = constant.unit_channel.values[rows.unit]
-        administration = {name: rows.loc[channels == name] for name in names}
-    else:
-        administration = {
-            name: normalize_administration(
-                rows,
-                units[name],
-                unit_column=UNIT_COLUMNS[name],
-                allowed_statuses=OBSERVED_STATUSES,
-            )
-            for name, rows in _labelled_administration(administration, names).items()
-        }
-        people = ()
-    people = dict.fromkeys(people)
-    channels = []
-    for name in names:
-        fc = name == "fc"
-        source = responses.get(name)
-        input_format = None if source is None else source.format
-        order = (
-            frozen_statement_order(constant) if fc and has_statement_rows(input_format) else None
-        )
-        rows, admin, channel_people = normalize_responses(
-            source,
-            units[name],
-            unit_column=UNIT_COLUMNS[name],
-            purpose="observed",
-            order=order,
-            administration=administration.get(name),
-        )
-        people.update(dict.fromkeys(channel_people))
-        channels.append(
-            NormalizedChannel(
-                channel=name,
-                tables=dict(responses=rows, administration=admin),
-                input_format=input_format,
-                people=channel_people,
-            )
-        )
-    if not people:
-        raise ValueError("New responses or administration must identify at least one person")
-    return channels, tuple(people), units.keys() - responses.keys()
 
 
 def _scheduled_person_inputs(reference, people, schedule):
@@ -752,7 +665,6 @@ def _scheduled_person_inputs(reference, people, schedule):
 def _person_inputs(reference: PreparedInputs, people, *, person_data=None, administration=None):
     """Resolve respondent inputs from a saved schedule or new covariates."""
     from pyfcirt.covariates.design import apply_design
-    from pyfcirt.data.grouping import apply_groups
 
     if (
         person_data is None
@@ -919,7 +831,10 @@ def prepare_scoring(
         new_responses = ResponseTable(new_responses, format=format)
     elif format is not None:
         raise TypeError("format applies to a new response DataFrame")
-    channels, people, omitted = _new_channels(reference, new_responses, administration)
+    units = reference._parameter_source.design.units_by_channel
+    channels, people, omitted = normalize_new_channels(
+        reference.constant_data, units, new_responses, administration
+    )
     if excluded_people and any(person_key(label) in excluded_people for label in people):
         raise ValueError("Posterior scoring requires respondents absent from prior evidence")
     if fixed_parameters is not None and (
@@ -933,5 +848,5 @@ def prepare_scoring(
     )
     if fixed_parameters is not None:
         groups["/fixed_parameters"] = fixed_parameters
-    rows = index_response_rows(people, reference._units_by_channel, channels, omitted=omitted)
+    rows = index_response_rows(people, units, channels, omitted=omitted)
     return PreparedInputs._from_rows(groups, rows, purpose="observed", source=source)

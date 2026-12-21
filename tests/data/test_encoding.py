@@ -4,7 +4,8 @@ import numpy as np
 import pytest
 
 from pyfcirt.common.validation import identifier
-from pyfcirt.data import encoding, normalization
+from pyfcirt.data import encoding
+from pyfcirt.data import responses as normalization
 
 
 def test_integer_categories_with_missing_cells_keep_declared_support():

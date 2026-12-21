@@ -228,7 +228,7 @@ def chi_ppp(
         ValueError: If observations, grouping, or matched posterior states are invalid.
         NotImplementedError: If selected responses are Beta or posterior draws are not MCMC.
     """
-    from pyfcirt.data.coordinates import select_units
+    from pyfcirt.data.design import select_units
     from pyfcirt.model import model_runtime
 
     prepared = model.prepared

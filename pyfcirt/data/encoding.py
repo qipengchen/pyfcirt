@@ -15,13 +15,12 @@ import xarray as xr
 
 from pyfcirt.data.arrays import LayoutBuilder, merge_prepared, readonly
 from pyfcirt.data.coordinates import EventLayout, MeasurementLayout, PreparedBatch, SlotRef
-from pyfcirt.data.normalization import (
+from pyfcirt.data.design import UnitRecord, _integer, _records
+from pyfcirt.data.responses import (
     _PAIR_FIELDS,
     _PAIR_POSITIONS,
     _RESPONSE_STATES,
     _comparison_member_positions,
-    _integer,
-    _records,
     frozen_statement_order,
 )
 
@@ -53,10 +52,10 @@ def _known_pairs(order, response_format, *, pairs=None):
                 yield first - 1, second - 1, 0
 
 
-def response_category_count(unit):
+def response_category_count(unit: UnitRecord) -> int | None:
     """Count complete declared answers without allocating the ranking catalogue."""
-    size = unit["size"]
-    match unit["response_format"]:
+    size = unit.size
+    match unit.response_format:
         case "rank":
             return factorial(size)
         case "pick":
@@ -64,7 +63,7 @@ def response_category_count(unit):
         case "mole":
             return size * (size - 1)
         case None:
-            return len(unit["scale"]["categories"]) or None
+            return len(unit.scale.categories) or None
 
 
 def _ranking_geometry(size):
@@ -193,18 +192,18 @@ class _EncodedEvents:
 
 def _unit_events(unit, rows, *, specification, generate, encoding):
     """Encode aligned factor columns from validated unit-local rows."""
-    response_format, scale = unit["response_format"], unit["scale"]
     pairs = rows.loc[:, list(_PAIR_POSITIONS)].to_numpy(dtype=np.int64)
     comparison_input = bool((pairs >= 0).any())
     if comparison_input and (pairs < 0).any():
         raise ValueError("One unit cannot mix block events and comparison rows")
 
+    response_format, scale = unit.response_format, unit.scale
     parents, sources = (
         rows[key].to_numpy(dtype=np.int64) for key in ("parent_index", "source_row")
     )
     values = rows.response.to_numpy()
     ranking = response_format is not None
-    categories = (0, 1) if ranking else tuple(scale["categories"])
+    categories = (0, 1) if ranking else scale.categories
     catalog = dict(response_format=response_format, labels=categories)
     if specification.comparison_based:
         if not comparison_input and ranking:
@@ -229,26 +228,26 @@ def _unit_events(unit, rows, *, specification, generate, encoding):
             ]
         if not comparison_input:
             pairs = np.broadcast_to((0, 1), pairs.shape)
-    elif unit["channel"] == "items":
+    elif unit.channel == "items":
         pairs = None
-    elif specification.graded_events and scale["kind"] == "category" and not ranking:
+    elif specification.graded_events and scale.kind == "category" and not ranking:
         catalog, pairs = _graded_catalog(categories), None
     elif comparison_input:
         return _joint_comparison_events(
             unit, parents, pairs, values, specification, generate, encoding
         )
     else:
-        catalog, pairs = encoding.catalog(unit["size"], response_format), None
+        catalog, pairs = encoding.catalog(unit.size, response_format), None
 
     y, edges = None, None
     if not generate:
         if "native_response" in rows and rows.native_response.iat[0]:
             # Each generated unit uses one support. Direct item and comparison
             # outcomes are already expressed on that native support.
-            y = values.astype(np.float64 if scale["kind"] == "unit_interval" else np.int64)
-        elif scale["kind"] == "unit_interval":
+            y = values.astype(np.float64 if scale.kind == "unit_interval" else np.int64)
+        elif scale.kind == "unit_interval":
             y = values.astype(np.float64)
-            if scale["higher_prefers"] == "second":
+            if scale.higher_prefers == "second":
                 y = 1 - y
                 if np.any((y <= 0) | (y >= 1)):
                     raise ValueError("Continuous scale reversal cannot be represented inside (0,1)")
@@ -270,7 +269,7 @@ def _unit_events(unit, rows, *, specification, generate, encoding):
 def _joint_comparison_events(unit, row_parents, pairs, values, specification, generate, encoding):
     # Missing comparisons stay -1. Compatible rankings supply support without
     # filling in unobserved comparisons.
-    response_format, size = unit["response_format"], unit["size"]
+    response_format, size = unit.response_format, unit.size
     codes, parents = pd.factorize(row_parents, sort=False)
     all_pairs = tuple(combinations(range(size), 2))
     matrix = np.full((len(parents), len(all_pairs)), -1, dtype=np.int8)
@@ -351,16 +350,16 @@ def _encode_batch(
     """Build one typed batch and its labelled arrays for the shared observation catalogue."""
     name = f"b{index}"
     obs_dim, category_dim = f"{name}_obs", f"{name}_category"
-    unit_index = unit["unit_index"]
-    unit_label = constant.variables["unit_id"].values[unit_index]
-    channel = unit["channel"]
+    unit_index = unit.unit_index
+    unit_label = unit.unit_id
+    channel = unit.channel
     if channel == "items":
         item = constant.variables["unit_item"].values[unit_index]
         full_statement = constant.variables["item_statement"].values[item : item + 1]
         item_traits = np.flatnonzero(constant.variables["item_q"].values[item])
     else:
         block = constant.variables["unit_block"].values[unit_index]
-        full_statement = constant.variables["fc_statement"].values[block, : unit["size"]]
+        full_statement = constant.variables["fc_statement"].values[block, : unit.size]
         item_traits = None
     pairs = events.pairs
     parents = events.parents
@@ -395,13 +394,13 @@ def _encode_batch(
     # Labels/y stay in declared order. This is the sole categorical scale reversal.
     category_order = np.arange(len(labels), dtype=np.int64)
     categorical_scores = "scores" in catalog and "orders" not in catalog
-    if (pairs is not None or categorical_scores) and unit["scale"]["higher_prefers"] == "second":
+    if (pairs is not None or categorical_scores) and unit.scale.higher_prefers == "second":
         category_order = category_order[::-1]
     category_order = readonly(category_order)
     _put_array(arrays, f"{name}_category_order", category_order, (category_dim,))
     pair_rows, pair_index = None, np.full(size, -1, np.int64)
     if pairs is not None:
-        pair_rows = _pair_row(*pairs.T, unit["size"])
+        pair_rows = _pair_row(*pairs.T, unit.size)
         pair_index = measurement.pair_indices[pair_rows]
     array_dims = {
         "orders": (f"{name}_pattern", position_dim),
@@ -425,7 +424,7 @@ def _encode_batch(
         projected_pairs = arrays[pair_variable]
     if events.edges is not None:
         basis, masks = encoding.augmentation(
-            measurement.specification.distribution, unit["size"], events.edges
+            measurement.specification.distribution, unit.size, events.edges
         )
         support["basis"] = readonly(basis)
         _put_array(
@@ -451,7 +450,7 @@ def _encode_batch(
     batch = PreparedBatch(
         name=name,
         response_name=f"{name}_response",
-        likelihood_kind=unit["likelihood_kind"],
+        likelihood_kind=unit.likelihood_kind,
         obs_slice=slice(offset, offset + size),
         person=readonly(people),
         pair_index=readonly(pair_index),
@@ -543,15 +542,15 @@ _PAIR_COLUMNS = ("statement_1", "statement_2", "source_statement_1", "source_sta
 
 def index_response_rows(person_labels, units, channels, *, omitted=()):
     """Resolve administration once and complete omitted channels on the integer axes."""
-    if any("person" not in c.tables["administration"] for c in channels):
+    if any("person" not in c.administration for c in channels):
         people = {label: index for index, label in enumerate(person_labels)}
     administration, responses = [], []
     offset = 0
     for channel in channels:
-        admin, rows = (channel.tables[name] for name in ("administration", "responses"))
+        admin, rows = channel.administration, channel.responses
         channel_units = units[channel.channel]
         if "person" not in admin:
-            unit_positions = {label: unit["unit_index"] for label, unit in channel_units.items()}
+            unit_positions = {label: unit.unit_index for label, unit in channel_units.items()}
             admin = admin.assign(
                 person=admin.person_id.map(people).to_numpy(dtype=np.int64),
                 unit=admin.unit_id.map(unit_positions).to_numpy(dtype=np.int64),
@@ -559,7 +558,7 @@ def index_response_rows(person_labels, units, channels, *, omitted=()):
         admin = admin[["person", "unit", "status"]]
         if channel.channel in omitted:
             keys = ["person", "unit"]
-            unit_axis = [unit["unit_index"] for unit in channel_units.values()]
+            unit_axis = [unit.unit_index for unit in channel_units.values()]
             expected = pd.MultiIndex.from_product(
                 (range(len(person_labels)), unit_axis), names=keys
             )
@@ -623,8 +622,8 @@ def encode_batches(
     batches, batch_coords, values = [], {}, {}
     offset = 0
     for index, selected in events.groupby("unit", sort=True):
-        unit = constant.attrs["units"][index]
         measurement = measurements[index]
+        unit = measurement.unit
         for catalog, encoded in _unit_events(
             unit,
             selected,
@@ -732,13 +731,13 @@ def warn_unobserved_statements(constant, batches):
 def observed_response_view(prepared, unit, representation, encoding):
     """Read a display view from the unit's prepared batches and comparison positions."""
     constant = prepared.constant_data
-    index = unit["unit_index"]
+    index = unit.unit_index
     statements = (
-        constant.fc_statement.values[constant.unit_block.values[index], : unit["size"]]
-        if unit["channel"] == "fc"
+        constant.fc_statement.values[constant.unit_block.values[index], : unit.size]
+        if unit.channel == "fc"
         else np.array([], dtype=np.int64)
     )
-    labels, response_format = constant.statement_label.values[statements], unit["response_format"]
+    labels, response_format = constant.statement_label.values[statements], unit.response_format
     frames = []
     for batch in prepared.batches_by_unit[index]:
         if batch.y is None:
@@ -750,10 +749,10 @@ def observed_response_view(prepared, unit, representation, encoding):
             rows["category"] = rows.code.map(dict(enumerate(support)))
             rows["pair"] = None
             if (
-                unit["channel"] == "fc"
+                unit.channel == "fc"
                 and events.orders is None
                 and not (
-                    representation == "categories" and response_format is None and unit["size"] == 2
+                    representation == "categories" and response_format is None and unit.size == 2
                 )
             ):
                 if batch.specification.comparison_based:
@@ -777,10 +776,10 @@ def observed_response_view(prepared, unit, representation, encoding):
         return pd.DataFrame(columns=["person", "pair", "category"])
     result = pd.concat(frames, ignore_index=True)
     if representation == "categories" and result.pair.notna().any():
-        context = f"Block {constant.unit_id.values[unit['unit_index']]!r}: categories"
+        context = f"Block {unit.unit_id!r}: categories"
         if response_format is None:
             raise ValueError(f"{context} requires a recorded original ranking response_format")
-        catalog = encoding.catalog(unit["size"], response_format)
+        catalog = encoding.catalog(unit.size, response_format)
         matrix = result.dropna(subset="pair").pivot(
             index="person", columns="pair", values="category"
         )
@@ -856,14 +855,14 @@ def generated_rows(prepared: PreparedInputs, values: xr.Dataset):
             constant.variables[dimension]
         ):
             raise ValueError(f"{name!r} observation coordinates differ from the prepared batch")
-        unit = constant.attrs["units"][batch.unit_index]
-        events, scale = batch.events, unit["scale"]
+        unit = prepared.unit_records[batch.unit_index]
+        events, scale = batch.events, unit.scale
         labels = events.labels
-        channel = unit["channel"]
-        continuous = scale["kind"] == "unit_interval"
+        channel = unit.channel
+        continuous = scale.kind == "unit_interval"
         if channel == "fc":
             block = constant.unit_block.values[batch.unit_index]
-            members = constant.fc_statement.values[block, : unit["size"]]
+            members = constant.fc_statement.values[block, : unit.size]
         pairs = batch.projected_pairs
         pair_positions = None if pairs is None else pairs.values
         by_code = {}
@@ -874,7 +873,7 @@ def generated_rows(prepared: PreparedInputs, values: xr.Dataset):
                 native = response = float(raw)
                 if not 0 < native < 1:
                     raise ValueError(f"{name!r} contains a response outside (0,1)")
-                if scale["higher_prefers"] == "second":
+                if scale.higher_prefers == "second":
                     response = 1 - response
                     if not 0 < response < 1:
                         raise ValueError("Decoded continuous response is outside (0,1)")

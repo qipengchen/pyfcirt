@@ -42,8 +42,13 @@ changing a boundary. Update this map in the same change when responsibilities mo
   respondent replay for scoring and generation. It combines the frozen design,
   compiled parameters and encoded batches and binds fixed covariance interventions.
 - `pyfcirt/data/inputs.py` owns input declarations and parses design notation.
-- `pyfcirt/data/normalization.py` validates raw channels, storage formats, response
-  values, comparison direction and administration, publishing normalized rows.
+- `pyfcirt/data/design.py` resolves input declarations into a `DesignChannel` with
+  validated membership, statement features and ordered `UnitRecord` entries with
+  frozen `ScaleSpec` support. It selects units on live and saved designs, fits
+  population groups and aligns new people to the frozen group and trait axes.
+- `pyfcirt/data/responses.py` validates storage formats, response values, comparison
+  direction and administration for training, scoring and generation. Its
+  `ResponseChannel` carries aligned rows, administration, format and person order.
 - `pyfcirt/data/encoding.py` encodes and decodes response events, category support
   and observation origins. It constructs typed batches from compiled measurement
   gathers and projects labelled response arrays. Prepared batches define likelihood
@@ -65,7 +70,6 @@ changing a boundary. Update this map in the same change when responsibilities mo
   simulation inputs, and feeds replayed people and generated responses into preparation.
 - `pyfcirt/data/metadata.py` computes prepared identities and projects labelled
   coordinates and persisted measurement, parameter and response metadata.
-- `pyfcirt/data/grouping.py` aligns people to frozen population groups and reference labels.
 - `pyfcirt/data/arrays.py` collects aligned arrays and explicit coordinate declarations
   before one Dataset construction. The builder carries labelled arrays.
 - `pyfcirt/data/examples.py` loads bundled declarations/data and their study provenance.

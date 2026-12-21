@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields
+from collections.abc import Mapping
+from dataclasses import dataclass, fields, replace
 from numbers import Real
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal
@@ -14,18 +14,16 @@ import pandas as pd
 import xarray as xr
 from scipy.cluster.hierarchy import DisjointSet
 
-from pyfcirt.common.validation import identifier, identifiers
+from pyfcirt.common.validation import identifiers
 from pyfcirt.data.arrays import LayoutBuilder, freeze_arrays, readonly
+from pyfcirt.data.design import DesignChannel, UnitRecord, fit_groups
 from pyfcirt.data.drafts import (
     DesignDraft,
     MeasurementDraft,
     OwnerDraft,
     PopulationDraft,
     StatementFeatureMetadata,
-    UnitMetadata,
-    UnitScaleMetadata,
 )
-from pyfcirt.data.grouping import fit_groups
 from pyfcirt.models.priors import PriorPreparation
 
 REGRESSION_POOL_FIELDS = ("target_kind", "scale", "trait_index")
@@ -49,33 +47,7 @@ PARAMETER_INDEX_FIELDS = (
 if TYPE_CHECKING:
     from pytensor.tensor.variable import TensorVariable
 
-    from pyfcirt.data.normalization import NormalizedChannel
     from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
-
-
-def select_units(design, blocks=None, items=None):
-    """Resolve ordered user labels using the typed block/item-to-unit relationship."""
-    if blocks is None and items is None:
-        return list(range(design.sizes["unit"]))
-    units = []
-    for axis, labels in (("block", blocks), ("item", items)):
-        if labels is None:
-            continue
-        if isinstance(labels, (str, bytes)) or not isinstance(labels, Sequence | np.ndarray):
-            raise TypeError("blocks and items must be ordered label sequences")
-        labels = tuple(identifier(label, axis) for label in labels)
-        positions = design.get_index(axis).get_indexer(labels)
-        if len(set(labels)) != len(labels) or np.any(positions < 0):
-            raise ValueError(f"Unknown or duplicate {axis} labels: {labels!r}")
-        relation = design[f"unit_{axis}"].values
-        members = np.flatnonzero(relation >= 0)
-        inverse = np.full(design.sizes[axis], -1, dtype=np.intp)
-        inverse[relation[members]] = members
-        selected = inverse[positions]
-        if np.any(selected < 0):
-            raise KeyError(f"No unit for {axis} labels: {labels!r}")
-        units.extend(selected.tolist())
-    return units
 
 
 def freeze_prior_groups(constant, layout):
@@ -326,6 +298,7 @@ class MeasurementSlot:
 
 @dataclass(frozen=True, slots=True)
 class MeasurementLayout:
+    unit: UnitRecord
     specification: MeasurementSpec
     slots: tuple[MeasurementSlot, ...]
     pair_indices: np.ndarray | None
@@ -387,6 +360,7 @@ def _measurement_layouts(draft, bindings, entry_maps, gathers):
         pair_indices = measurement.pair_indices
         measurements.append(
             MeasurementLayout(
+                draft.units[measurement.unit_index],
                 measurement.specification,
                 tuple(slots),
                 None if pair_indices is None else readonly(constant[pair_indices].values),
@@ -825,13 +799,13 @@ def _ownership(units, measurements, unit_blocks, block_statements):
         zip(units, measurements, unit_blocks, strict=True)
     ):
         spec = measurement.specification
-        key = unit["channel"], _owner_key(spec)
+        key = unit.channel, _owner_key(spec)
         declaration = key, PriorPreparation.key(spec.priors)
         first = declarations.setdefault(declaration, index)
         if first != index:
             components.merge(index, first)
         if block >= 0:
-            for statement in block_statements[block, : unit["size"]].tolist():
+            for statement in block_statements[block, : unit.size].tolist():
                 first = memberships.setdefault((key, statement), index)
                 if first != index:
                     components.merge(index, first)
@@ -842,7 +816,7 @@ def _ownership(units, measurements, unit_blocks, block_statements):
         owners.append(
             OwnerDraft(
                 name=name,
-                channel=units[indices[0]]["channel"],
+                channel=units[indices[0]].channel,
                 specification=measurements[indices[0]].specification,
                 units=tuple(indices),
             )
@@ -855,32 +829,16 @@ def _ownership(units, measurements, unit_blocks, block_statements):
 def _layout_statement_features(ds, channels, statement_index):
     """Align optional feature columns to the canonical statement axis."""
     for channel in channels:
-        if "statement_features" not in channel.tables:
+        features = channel.statement_features
+        if features is None:
             continue
-        features = channel.tables["statement_features"]
+        indices = [statement_index[("fc", label)] for label in features.statement_id]
         records: list[StatementFeatureMetadata] = []
         for column in features.columns:
             if column == "statement_id":
                 continue
-            if isinstance(column, (bool, np.bool_)) or not isinstance(column, (str, int)):
-                raise ValueError("Statement feature column names must be strings or integers")
             values = np.full(ds.sizes["statement"], None, dtype=object)
-            for label, value in zip(features.statement_id, features[column], strict=True):
-                if value is None or value is pd.NA:
-                    continue
-                if not isinstance(
-                    value, (str, bool, int, float, np.integer, np.floating, np.bool_)
-                ):
-                    raise ValueError(
-                        "Statement features must contain scalar numbers, strings or booleans"
-                    )
-                if pd.isna(value):
-                    continue
-                if isinstance(value, (float, np.floating)) and not np.isfinite(value):
-                    raise ValueError("Numeric statement features must be finite or missing")
-                values[statement_index[("fc", label)]] = (
-                    value.item() if isinstance(value, np.generic) else value
-                )
+            values[indices] = features[column].to_numpy()
             variable = f"statement_feature_{len(records)}"
             ds[variable] = "statement", values
             records.append(StatementFeatureMetadata(name=column, variable=variable))
@@ -891,7 +849,7 @@ def _layout_statement_features(ds, channels, statement_index):
 def _layout_fc_membership(ds, frame, units, block_index, statement_index, trait_index):
     """Index FC membership and validate attributes of shared statements."""
     block_rows = frame.block_id.map(block_index).to_numpy(dtype=np.intp)
-    sizes = np.asarray([r["size"] for r in units if r["channel"] == "fc"], dtype=np.int64)
+    sizes = np.asarray([r.size for r in units if r.channel == "fc"], dtype=np.int64)
     size = int(sizes.max())
     ds.add_coords({"position": np.arange(size, dtype=np.int64)})
     membership = np.full((len(block_index), size), -1, dtype=np.int64)
@@ -979,7 +937,8 @@ def _layout_population(
 
 
 def prepare_layout(
-    channels: tuple[NormalizedChannel, ...],
+    channels: tuple[DesignChannel, ...],
+    people: tuple[str | int, ...],
     *,
     population,
     person_data,
@@ -988,53 +947,25 @@ def prepare_layout(
 ) -> tuple[DesignDraft, tuple[np.ndarray, pd.Index] | None]:
     """Lay out normalized entities and return the transient person-table alignment."""
     # Dict insertion order preserves first-seen axes across response channels.
-    people, traits, blocks, items, statement_keys = {}, {}, {}, {}, {}
-    units: list[UnitMetadata] = []
-    measurements, unit_ids = [], []
+    traits, blocks, items, statement_keys = {}, {}, {}, {}
+    units: list[UnitRecord] = []
+    measurements = []
     designs = {}
     for channel in channels:
-        tables = channel.tables
-        name = channel.channel
-        designs[name] = tables["design"]
-        people.update(dict.fromkeys(channel.people))
-        frame = designs[name]
+        name, frame = channel.channel, channel.design
+        designs[name] = frame
         traits.update(dict.fromkeys(frame.trait))
         label_column = "statement_id" if name == "fc" else "item_id"
         statement_keys.update(dict.fromkeys((name, label) for label in frame[label_column]))
         local_ids = blocks if name == "fc" else items
-        for row in tables["units"].itertuples(index=False):
+        local_ids.update(dict.fromkeys(channel.units))
+        for record in channel.units.values():
             index = len(units)
-            local_ids.setdefault(row.unit_id, None)
-            unit_ids.append(row.unit_id)
-            measurement = f"m{index}"
-            labels = row.scale["labels"]
-            scale = UnitScaleMetadata(
-                kind=row.scale["kind"],
-                higher_prefers=row.scale["higher_prefers"],
-                categories=list(row.scale["categories"]),
-                labels=None if labels is None else list(labels),
-            )
-            units.append(
-                UnitMetadata(
-                    channel=name,
-                    unit_index=index,
-                    response_format=row.response_format,
-                    size=row.size,
-                    input_format=channel.input_format,
-                    scale=scale,
-                    likelihood_kind=row.likelihood_kind,
-                )
-            )
+            units.append(replace(record, unit_index=index))
             measurements.append(
-                MeasurementDraft(
-                    name=measurement,
-                    unit_index=index,
-                    specification=row.model,
-                )
+                MeasurementDraft(name=f"m{index}", unit_index=index, specification=record.model)
             )
-    people, traits, blocks, items, statement_keys = (
-        list(labels) for labels in (people, traits, blocks, items, statement_keys)
-    )
+    traits, blocks, items, statement_keys = map(list, (traits, blocks, items, statement_keys))
     identifiers(people, "person_id across channels")
     identifiers(traits, "trait across channels")
     ds = LayoutBuilder(
@@ -1048,8 +979,8 @@ def prepare_layout(
             unit=np.arange(len(units), dtype=np.int64),
             statement_label=("statement", _labels([label for _, label in statement_keys])),
             statement_channel=("statement", [channel for channel, _ in statement_keys]),
-            unit_id=("unit", _labels(unit_ids)),
-            unit_channel=("unit", [unit["channel"] for unit in units]),
+            unit_id=("unit", _labels([unit.unit_id for unit in units])),
+            unit_channel=("unit", [unit.channel for unit in units]),
         ),
     )
     statement_index = {key: index for index, key in enumerate(statement_keys)}
@@ -1063,16 +994,13 @@ def prepare_layout(
     )
     ds["unit_response_format"] = (
         "unit",
-        np.asarray([unit["response_format"] or "" for unit in units], dtype=str),
+        np.asarray([unit.response_format or "" for unit in units], dtype=str),
     )
     for axis, lookup, channel in (("block", block_index, "fc"), ("item", item_index, "items")):
         ds[f"unit_{axis}"] = (
             "unit",
             np.fromiter(
-                (
-                    lookup[u] if r["channel"] == channel else -1
-                    for u, r in zip(unit_ids, units, strict=True)
-                ),
+                (lookup[r.unit_id] if r.channel == channel else -1 for r in units),
                 dtype=np.int64,
                 count=len(units),
             ),

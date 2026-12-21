@@ -20,7 +20,7 @@ from pyfcirt.analysis.output import (
     source_coords,
 )
 from pyfcirt.common.validation import has_labelled_axes, validate_seed
-from pyfcirt.data.coordinates import select_units
+from pyfcirt.data.design import select_units
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model

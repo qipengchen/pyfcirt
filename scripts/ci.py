@@ -18,7 +18,6 @@ REGRESSION = (
 # Files with narrower or wider consumers override their directory's ordinary scope.
 RULES = {
     "pyfcirt/data/examples.py": "tests/test_datasets.py tests/test_simulation.py",
-    "pyfcirt/data/grouping.py": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
     "pyfcirt/data/regressions.py": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
     "pyfcirt/config.py": f"{MODEL} {REGRESSION}",
     "pyfcirt/analysis/summary.py": "tests/test_summary.py tests/test_checks.py",

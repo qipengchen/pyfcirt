@@ -2950,7 +2950,8 @@ def test_factory_person_id_forms_retain_group_and_formula_alignment(
     formulae, person_id, grouped, mapping, monkeypatch
 ):
     from pyfcirt.covariates import design as covariate_design
-    from pyfcirt.data import grouping, regressions
+    from pyfcirt.data import design as grouping
+    from pyfcirt.data import regressions
 
     calls = []
     align = grouping.align_rows

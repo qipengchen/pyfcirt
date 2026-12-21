@@ -310,9 +310,9 @@ def _fc_owner(draft, owner):
     )
     rows = [
         np.fromiter(
-            map(local.__getitem__, membership[block, : unit["size"]]),
+            map(local.__getitem__, membership[block, : unit.size]),
             dtype=np.int64,
-            count=unit["size"],
+            count=unit.size,
         )
         for unit, block in zip(units, block_indices, strict=True)
     ]
@@ -358,7 +358,7 @@ def _fc_owner(draft, owner):
         ranking_rows = [
             row
             for unit, row in zip(units, rows, strict=True)
-            if unit["response_format"] in {"rank", "pick", "mole"}
+            if unit.response_format in {"rank", "pick", "mole"}
         ]
         if ranking_rows:
             ranking_components = (
@@ -376,9 +376,9 @@ def _fc_owner(draft, owner):
             for unit, row in zip(units, rows, strict=True):
                 group = component_index[row[0]]
                 pinned[group] |= len(set(traits[row])) > 1 or (
-                    unit["scale"]["kind"] == "category"
-                    and unit["response_format"] is None
-                    and len(unit["scale"]["categories"]) >= 3
+                    unit.scale.kind == "category"
+                    and unit.response_format is None
+                    and len(unit.scale.categories) >= 3
                 )
             if not pinned.all():
                 raise ValueError(
@@ -419,7 +419,7 @@ def _fc_owner(draft, owner):
         graded_rows = [
             row
             for unit, row in zip(units, rows, strict=True)
-            if unit["scale"]["kind"] == "category" and unit["response_format"] is None
+            if unit.scale.kind == "category" and unit.response_format is None
         ]
         if graded_rows:
             ranking = {int(index) for row in ranking_rows for index in row}
@@ -501,16 +501,16 @@ def _measurement(draft, measurement, pair_rows):
     name = measurement.name
     index = measurement.unit_index
     unit = draft.units[index]
-    scale = unit["scale"]
+    scale = unit.scale
     spec = measurement.specification
     declarations = tuple(
-        p for p in spec.parameter_declarations(block_size=unit["size"]) if p.scope == "measurement"
+        p for p in spec.parameter_declarations(block_size=unit.size) if p.scope == "measurement"
     )
     axes = {}
     if spec.comparison_based:
-        first, second = np.triu_indices(unit["size"], k=1)
+        first, second = np.triu_indices(unit.size, k=1)
         pair_dim, threshold_dim = f"{name}_pair", f"{name}_threshold"
-        count = len(scale["categories"]) - 1 if scale["kind"] == "category" else 1
+        count = len(scale.categories) - 1 if scale.kind == "category" else 1
         n_pairs, offset = len(first), len(pair_rows)
         ds.add_coords(
             {
@@ -531,7 +531,7 @@ def _measurement(draft, measurement, pair_rows):
         axes.update(pair=pair_dim, threshold=threshold_dim)
     if any("category" in p.axes for p in declarations):
         axes["category"] = measurement.category_dim = f"{name}_category"
-        ds.add_coords({axes["category"]: np.asarray(scale["categories"], dtype=object)})
+        ds.add_coords({axes["category"]: np.asarray(scale.categories, dtype=object)})
     layouts = _declared_layouts(draft, name, declarations, axes)
     measurement.blocks = layouts
     for declaration, layout in zip(declarations, layouts, strict=True):

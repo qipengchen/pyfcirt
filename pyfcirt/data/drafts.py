@@ -6,24 +6,8 @@ from typing import Literal, TypedDict
 import xarray as xr
 
 from pyfcirt.data.arrays import LayoutBuilder
+from pyfcirt.data.design import UnitRecord
 from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
-
-
-class UnitScaleMetadata(TypedDict):
-    kind: str
-    higher_prefers: str | None
-    categories: list[str | int]
-    labels: list[str] | None
-
-
-class UnitMetadata(TypedDict):
-    channel: Literal["fc", "items"]
-    unit_index: int
-    response_format: str | None
-    size: int
-    input_format: str | None
-    scale: UnitScaleMetadata
-    likelihood_kind: str
 
 
 class StatementFeatureMetadata(TypedDict):
@@ -135,7 +119,7 @@ class DesignDraft:
     owners: tuple[OwnerDraft, ...]
     measurements: tuple[MeasurementDraft, ...]
     population: PopulationDraft
-    units: tuple[UnitMetadata, ...]
+    units: tuple[UnitRecord, ...]
     statement_features: list[StatementFeatureMetadata] | None
     next_binding_id: int = 0
     regressions: list[RegressionDraft] = field(default_factory=list)
@@ -150,7 +134,7 @@ class DesignDraft:
         return binding
 
     def build_arrays(self) -> xr.Dataset:
-        attrs = {"units": list(self.units)}
+        attrs = {"units": [unit.to_metadata() for unit in self.units]}
         if self.statement_features is not None:
             attrs["statement_features"] = self.statement_features
         return self.arrays.build(attrs=attrs)

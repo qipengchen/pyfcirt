@@ -1,38 +1,37 @@
-"""Normalize raw declarations, responses and administration into aligned channel rows."""
+"""Ingest labelled responses and indexed schedules against a validated design."""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
-from copy import deepcopy
+from collections.abc import Mapping
 from dataclasses import dataclass
 from numbers import Integral, Real
 
 import numpy as np
 import pandas as pd
+import xarray as xr
 
-from pyfcirt.common.validation import identifier, identifiers, require_frame
-from pyfcirt.data.inputs import (
-    CategoryScale,
-    ComparisonColumn,
-    FCInput,
-    ItemInput,
-    ModelDeclaration,
-    ResponseTable,
-    UnitIntervalScale,
-    fc_membership_table,
-    parse_design,
-    parse_item_design,
+from pyfcirt.common.validation import identifier, identifiers
+from pyfcirt.data.design import _RESPONSE_FORMATS as _RESPONSE_FORMATS
+from pyfcirt.data.design import (
+    UNIT_COLUMNS,
+    DesignChannel,
+    UnitRecord,
+    _frame,
+    _integer,
+    _missing,
+    _records,
+    _sequence,
+    normalize_design,
 )
+from pyfcirt.data.inputs import ComparisonColumn, FCInput, ItemInput, ResponseTable
 
 OBSERVED_STATUSES = frozenset({"answered", "missing", "refused", "not_administered"})
 SCHEDULE_STATUSES = (OBSERVED_STATUSES - {"answered"}) | {"scheduled"}
-UNIT_COLUMNS = {"fc": "block_id", "items": "item_id"}
 _RESPONSE_STATES = {
     "observed": ("answered", OBSERVED_STATUSES),
     "generate": ("scheduled", SCHEDULE_STATUSES),
 }
-_RESPONSE_FORMATS = frozenset({"rank", "pick", "mole", None})
 _RESPONSE_KEYS = ("person_id", "unit_id")
 _PAIR_POSITIONS = ("position_1", "position_2")
 _PAIR_FIELDS = (*_PAIR_POSITIONS, "pair_reversed")
@@ -51,460 +50,20 @@ _FORMAT_SPECS = {
 _FORMATS = frozenset().union(*_FORMAT_SPECS.values())
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
-class NormalizedChannel:
-    """Validated channel with its local administration and comparison positions."""
+@dataclass(frozen=True, slots=True)
+class ResponseChannel:
+    """Local response rows linked to their administration and person order."""
 
     channel: str
-    tables: Mapping[str, pd.DataFrame]
+    responses: pd.DataFrame
+    administration: pd.DataFrame
     input_format: str | None
-    people: tuple
+    people: tuple[str | int, ...]
 
-
-def _missing(value):
-    if not pd.api.types.is_scalar(value):
-        return False
-    result = pd.isna(value)
-    return isinstance(result, (bool, np.bool_)) and bool(result)
-
-
-def _integer(value, context):
-    if (
-        isinstance(value, (bool, np.bool_))
-        or not isinstance(value, Real)
-        or not np.isfinite(value)
-        or value != int(value)
-    ):
-        raise ValueError(f"{context} must be a finite integer; got {value!r}")
-    return int(value)
-
-
-def _frame(value, required, name):
-    require_frame(value, required, name)
-    if not value.columns.is_unique:
-        raise ValueError(f"{name} has duplicate columns")
-    result = value.copy(deep=True).reset_index(drop=True)
-    for column in result:
-        # Only object cells need inspection; frozen model declarations remain shared.
-        if (name == "design" and column == "model") or not pd.api.types.is_object_dtype(
-            result[column]
-        ):
-            continue
-        kinds = {type(v) for v in result[column].to_numpy()}
-        immutable = all(
-            kind in {str, int, float, bool, complex, type(None)}
-            or issubclass(kind, (np.integer, np.floating, np.bool_, np.str_))
-            for kind in kinds
-        )
-        if not immutable:
-            result[column] = pd.Series([deepcopy(v) for v in result[column]], dtype=object)
-    return result
-
-
-def _records(rows, columns=None):
-    """Keep heterogeneous label types and nested events out of pandas coercion."""
-    return pd.DataFrame(rows, columns=columns, dtype=object)
-
-
-def _sequence(values, context):
-    if isinstance(values, (str, bytes)) or not isinstance(values, Sequence | np.ndarray):
-        raise TypeError(f"{context} must be an ordered sequence")
-    if isinstance(values, np.ndarray) and values.ndim != 1:
-        raise ValueError(f"{context} must be one-dimensional")
-    return tuple(values)
-
-
-def _categories(values, context):
-    values = tuple(identifier(v, f"{context} category") for v in _sequence(values, context))
-    if len(values) < 2 or len(set(values)) != len(values):
-        raise ValueError(f"{context} must contain at least two unique ordered categories")
-    return values
-
-
-def _mapping_design(value, *, fc):
-    if not isinstance(value, Mapping):
-        raise TypeError("design must be a canonical DataFrame, design string or design mapping")
-    allowed = {"traits", "blocks", "keying"} if fc else {"traits"}
-    if set(value) - allowed or not (allowed - {"keying"}) <= value.keys():
-        raise ValueError(f"design mapping fields must be {sorted(allowed)}")
-    traits = value["traits"]
-    if not isinstance(traits, Mapping) or not traits:
-        raise TypeError("design.traits must be a nonempty mapping")
-    assignments = {}
-    for raw_trait, raw_members in traits.items():
-        trait = identifier(raw_trait, "trait")
-        members = _sequence(raw_members, f"Trait {trait!r} members")
-        if not members:
-            raise ValueError(f"Trait {trait!r} needs at least one member")
-        for raw_member in members:
-            member = identifier(raw_member, "statement_id" if fc else "item_id")
-            if fc and member in assignments:
-                raise ValueError(f"Statement {member!r} has multiple trait assignments")
-            assignments.setdefault(member, []).append(trait)
-    if not fc:
-        return _records(
-            [(item, trait) for item, values in assignments.items() for trait in values],
-            ["item_id", "trait"],
-        )
-    declared_blocks = value["blocks"]
-    if not isinstance(declared_blocks, Mapping) or not declared_blocks:
-        raise TypeError("design.blocks must be a nonempty mapping")
-    keying = value.get("keying")
-    if keying is None:
-        keying = {}
-    elif not isinstance(keying, Mapping):
-        raise TypeError("design.keying must be a mapping")
-    for statement in keying:
-        identifier(statement, "keying statement_id")
-    if set(keying) - set(assignments):
-        raise ValueError("keying refers to unknown statements")
-    blocks = {}
-    for raw_block, raw_members in declared_blocks.items():
-        block = identifier(raw_block, "block_id")
-        members = _sequence(raw_members, f"Block {block!r} members")
-        if len(members) < 2:
-            raise ValueError(f"Block {block!r} needs at least two distinct statements")
-        blocks[block] = [identifier(member, "statement_id") for member in members]
-    return fc_membership_table(
-        blocks, {statement: traits[0] for statement, traits in assignments.items()}, keying
-    )
-
-
-def _design_table(source, *, fc):
-    value = source.design
-    defaults, options = {}, {}
-    if isinstance(value, pd.DataFrame):
-        required = (
-            ("block_id", "position", "statement_id", "trait", "keying")
-            if fc
-            else ("item_id", "trait")
-        )
-        table = _frame(value, required, "design")
-    elif isinstance(value, str):
-        if fc:
-            table, declarations = parse_design(value)
-            defaults, options = declarations["defaults"], declarations["blocks"]
-        else:
-            table = parse_item_design(value)
-    else:
-        table = _mapping_design(value, fc=fc)
-    if table.empty:
-        raise ValueError("design must contain at least one unit")
-    for column in ("block_id", "statement_id", "trait") if fc else ("item_id", "trait"):
-        table[column] = pd.Series(identifiers(table[column], f"design.{column}"), dtype=object)
-    if not fc:
-        if table.duplicated(["item_id", "trait"]).any():
-            raise ValueError("Duplicate item/trait design rows")
-    else:
-        table["position"] = [_integer(v, "position") for v in table.position]
-        table["keying"] = [_integer(v, "keying") for v in table.keying]
-        if not table.keying.isin((-1, 1)).all():
-            raise ValueError("keying must be -1 or +1")
-        if table.duplicated(["block_id", "statement_id"]).any():
-            raise ValueError("A statement may appear only once in a block")
-        optional = [column for column in ("location_side", "text") if column in table]
-        checked = table if optional else table.loc[table.statement_id.duplicated(keep=False)]
-        for statement, rows in checked.groupby("statement_id", sort=False):
-            if rows.trait.nunique() != 1 or rows.keying.nunique() != 1:
-                raise ValueError(f"Conflicting trait or keying for statement {statement!r}")
-            for column in optional:
-                if rows[column].nunique(dropna=False) != 1:
-                    raise ValueError(f"Conflicting {column} for statement {statement!r}")
-        codes, labels = pd.factorize(table.block_id, sort=False)
-        positions = table.position.to_numpy()
-        order = np.lexsort((positions, codes))
-        sizes = np.bincount(codes)
-        expected = np.arange(len(table)) - np.repeat(sizes.cumsum() - sizes, sizes) + 1
-        bad = np.flatnonzero((sizes[codes[order]] < 2) | (positions[order] != expected))
-        if len(bad):
-            block = labels.tolist()[codes[order[bad[0]]]]
-            raise ValueError(f"Block {block!r}: positions must be 1..K with K >= 2")
-        table = table.iloc[order].reset_index(drop=True)
-    if "location_side" in table:
-        values = [
-            None if _missing(v) else _integer(v, "location_side") for v in table.location_side
-        ]
-        if any(v is not None and v not in (-1, 0, 1) for v in values):
-            raise ValueError("location_side must be -1, 0 or +1")
-        table["location_side"] = pd.Series(values, dtype=object)
-    return table, defaults, options
-
-
-def _scale_record(value, *, unit, required=False):
-    if value is None:
-        if required:
-            raise ValueError(f"Unit {unit!r} requires its complete declared scale")
-        return dict(kind="none", categories=(), higher_prefers="first", labels=None)
-    if not isinstance(value, CategoryScale | UnitIntervalScale):
-        raise TypeError(f"Unit {unit!r}: scale must be CategoryScale or UnitIntervalScale")
-    if not isinstance(value.higher_prefers, str) or value.higher_prefers not in {"first", "second"}:
-        raise ValueError("scale.higher_prefers must be 'first' or 'second'")
-    if isinstance(value, UnitIntervalScale):
-        return dict(
-            kind="unit_interval", categories=(), higher_prefers=value.higher_prefers, labels=None
-        )
-    categories = _categories(value.categories, f"Unit {unit!r} categories")
-    labels = value.labels
-    if labels is not None:
-        labels = _sequence(labels, "scale.labels")
-        if len(labels) != len(categories) or any(
-            not isinstance(v, str) or not v.strip() for v in labels
-        ):
-            raise ValueError("scale.labels must contain one nonempty string per category")
-    return dict(
-        kind="category", categories=categories, higher_prefers=value.higher_prefers, labels=labels
-    )
-
-
-def model_declaration(value, *, channel):
-    """Accept only current declarations; scientific resolution belongs to layout."""
-    from pyfcirt.models.specification import MEASUREMENT_MODELS
-
-    names = tuple(name for name, model in MEASUREMENT_MODELS.items() if model.channel == channel)
-    if isinstance(value, str | ModelDeclaration):
-        name = value if isinstance(value, str) else value.name
-        if name not in names:
-            raise ValueError(f"Unknown model {name!r}; expected one of {names!r}")
-        options = {} if isinstance(value, str) else value.options
-        return MEASUREMENT_MODELS[name](**options)
-    if not any(type(value) is MEASUREMENT_MODELS[name] for name in names):
-        raise TypeError(f"Model must be one of the declarations {names!r}")
-    return value
-
-
-def _measurement_options(values, *, channel, context):
-    """Normalize every declaration through the same constructors and response_format vocabulary."""
-    result = dict(values)
-    if isinstance(result.get("model"), ModelDeclaration):
-        context = f"{context}, line {result['model'].line}"
-    try:
-        if "model" in result:
-            result["model"] = model_declaration(result["model"], channel=channel)
-        if "response_format" in result and (
-            result["response_format"] is not None
-            and (
-                not isinstance(result["response_format"], str)
-                or result["response_format"] not in _RESPONSE_FORMATS
-            )
-        ):
-            raise ValueError("response_format must be rank, pick, mole or None")
-    except (TypeError, ValueError) as error:
-        raise type(error)(f"{context}: {error}") from error
-    return result
-
-
-def _design_row_options(columns, positions, *, channel, context):
-    """Require declarations repeated across the same unit to agree."""
-    from pyfcirt.models.priors import PriorPreparation
-
-    result = {}
-    for field, values in columns.items():
-        declared = []
-        for value in values[positions]:
-            if _missing(value) and not (field == "response_format" and value is None):
-                continue
-            setting = _measurement_options({field: value}, channel=channel, context=context)
-            declared.append(setting[field])
-        if not declared:
-            continue
-        # Agreement includes identification, independently of parameter sharing.
-        comparable = (
-            [(type(value), PriorPreparation.key(vars(value))) for value in declared]
-            if field == "model"
-            else declared
-        )
-        if any(value != comparable[0] for value in comparable[1:]):
-            raise ValueError(f"{context}: conflicting {field} declarations")
-        result[field] = declared[0]
-    return result
-
-
-def _unit_overrides(declarations, groups, *, channel):
-    """Validate override identities and normalize only explicitly supplied fields."""
-    column = UNIT_COLUMNS[channel]
-    fc = channel == "fc"
-    if not isinstance(declarations, Mapping):
-        raise TypeError(f"Unit overrides must be a mapping keyed by {column}")
-    fields = {"model", "response_format", "scale"} if fc else {"model", "categories"}
-    overrides = {}
-    for label, override in declarations.items():
-        unit = identifier(label, column)
-        if unit not in groups:
-            raise ValueError(f"Unknown {column} {unit!r} in overrides")
-        context = f"{'Block' if fc else 'Item'} {unit!r}"
-        if not isinstance(override, Mapping):
-            raise TypeError(f"{context}: override must be a mapping")
-        if unknown := override.keys() - fields:
-            raise ValueError(f"{context}: unknown override fields {sorted(unknown, key=repr)!r}")
-        overrides[unit] = _measurement_options(override, channel=channel, context=context)
-    return overrides
-
-
-def _resolved_units(design, *, channel, defaults, wildcard, inline_options, overrides):
-    """Yield effective unit options in design order using the declared precedence."""
-    if legacy := {"block_type", "item_type", "task"}.intersection(design.columns):
-        raise ValueError(
-            f"Unsupported legacy design columns {sorted(legacy)}; "
-            "use 'model' and 'response_format' columns"
-        )
-    resolved_defaults = _measurement_options(defaults, channel=channel, context="Input defaults")
-    resolved_defaults.update(
-        _measurement_options(wildcard, channel=channel, context="String wildcard defaults")
-    )
-    column = UNIT_COLUMNS[channel]
-    groups = design.groupby(column, sort=False, observed=True).indices
-    overrides = _unit_overrides(overrides, groups, channel=channel)
-    design_options = {
-        field: design[field].to_numpy()
-        for field in (("model", "response_format", "scale") if channel == "fc" else ("model",))
-        if field in design
-    }
-    labels = design[column].to_numpy()
-    for positions in groups.values():
-        unit = labels[positions[0]]
-        context = f"Unit {unit!r}"
-        inline = _measurement_options(
-            inline_options.get(unit, {}), channel=channel, context=context
-        )
-        inline.update(
-            _design_row_options(design_options, positions, channel=channel, context=context)
-        )
-        yield unit, len(positions), resolved_defaults | inline | overrides.get(unit, {})
-
-
-def _block_scale(unit, size, model, response_format, scale, *, beta, comparison_input):
-    """Normalize the scale of a block and validate its declared response support."""
-    if scale is None and response_format is None and not beta:
-        # Declare binary support even when only one category was observed.
-        scale = CategoryScale((0, 1))
-    record = _scale_record(scale, unit=unit, required=response_format is None)
-    if response_format is None:
-        if size != 2 and not (model.comparison_based and comparison_input):
-            raise ValueError("Raw block-level intensity responses require exactly two statements")
-        if not (model.comparison_based or model.graded_events):
-            raise ValueError(
-                f"{type(model).__name__} requires a rank, pick or mole response_format"
-            )
-    if (
-        response_format is not None
-        and record["kind"] != "none"
-        and not (
-            record["kind"] == "category"
-            and record["categories"] == (0, 1)
-            and record["higher_prefers"] == "first"
-        )
-    ):
-        raise ValueError(
-            f"Unit {unit!r}: {response_format} requires scale omitted or "
-            "CategoryScale((0, 1), higher_prefers='first'); "
-            "use response_format=None for other preference scales"
-        )
-    return record
-
-
-def _item_scale(unit, categories):
-    """Normalize consecutive low-to-high item codes before building a unit record."""
-    categories = _categories(categories, f"Item {unit!r}")
-    if any(not isinstance(value, int) for value in categories) or any(
-        upper != lower + 1 for lower, upper in zip(categories[:-1], categories[1:], strict=True)
-    ):
-        raise ValueError(
-            f"Item {unit!r}: categories must be consecutive integers in increasing order"
-        )
-    return dict(kind="category", categories=categories, higher_prefers="first", labels=None)
-
-
-def _unit_record(unit, model, *, channel, response_format, size, scale, beta):
-    """Build one unit record from resolved and normalized declarations."""
-    continuous = scale["kind"] == "unit_interval"
-    if beta and not (continuous and response_format is None):
-        raise ValueError(
-            "Beta models require an explicit unit-interval scale and response_format=None"
-        )
-    if continuous and not beta:
-        raise ValueError(
-            f"{type(model).__name__} is categorical and cannot use a unit-interval scale"
-        )
-    if model.category_count is not None and len(scale["categories"]) != model.category_count:
-        raise ValueError(
-            f"{type(model).__name__} requires exactly {model.category_count} "
-            "complete item categories"
-        )
-    return dict(
-        channel=channel,
-        unit_id=unit,
-        model=model,
-        response_format=response_format,
-        size=size,
-        scale=scale,
-        likelihood_kind="rank" if model.augmented_ranking else "beta" if beta else "categorical",
-    )
-
-
-def _block_units(source, design, defaults, options):
-    """Build FC unit records from their effective declarations."""
-    input_format = source.responses.format
-    comparison_input = isinstance(input_format, str) and input_format.startswith("comparison_")
-    rows = []
-    for unit, size, resolved in _resolved_units(
-        design,
-        channel="fc",
-        defaults=dict(
-            model=source.model, response_format=source.response_format, scale=source.scale
-        ),
-        wildcard=defaults,
-        inline_options=options,
-        overrides=source.blocks,
-    ):
-        model, response_format = resolved["model"], resolved["response_format"]
-        beta = getattr(model, "link", "").startswith("beta_")
-        scale = _block_scale(
-            unit,
-            size,
-            model,
-            response_format,
-            resolved["scale"],
-            beta=beta,
-            comparison_input=comparison_input,
-        )
-        rows.append(
-            _unit_record(
-                unit,
-                model,
-                channel="fc",
-                response_format=response_format,
-                size=size,
-                scale=scale,
-                beta=beta,
-            )
-        )
-    return _records(rows)
-
-
-def _item_units(source, design, defaults, options):
-    """Build single-item records from their effective declarations."""
-    rows = []
-    for unit, _, resolved in _resolved_units(
-        design,
-        channel="items",
-        defaults=dict(model=source.model),
-        wildcard=defaults,
-        inline_options=options,
-        overrides=source.items,
-    ):
-        scale = _item_scale(unit, resolved.get("categories", source.categories))
-        rows.append(
-            _unit_record(
-                unit,
-                resolved["model"],
-                channel="items",
-                response_format=None,
-                size=1,
-                scale=scale,
-                beta=False,
-            )
-        )
-    return _records(rows)
+    @property
+    def tables(self) -> Mapping[str, pd.DataFrame]:
+        """Expose the normalized response tables for inspection."""
+        return {"responses": self.responses, "administration": self.administration}
 
 
 def _wide_rows(response_table, *, unit_column):
@@ -602,7 +161,7 @@ def _normalize_id_columns(rows, columns):
             rows[column] = pd.Series(identifiers(rows[column], f"responses.{column}"), dtype=object)
 
 
-def _source_rows(table, units, order, *, unit_column, purpose):
+def _source_rows(table, units, *, unit_column, purpose):
     storage_format = table.format
     if not isinstance(storage_format, str) or storage_format not in _FORMATS:
         raise ValueError(
@@ -631,8 +190,6 @@ def _source_rows(table, units, order, *, unit_column, purpose):
     if any(unit not in units for unit in rows[unit_column].unique()):
         raise ValueError("Responses contain unknown units")
     rows["unit_id"] = rows[unit_column].astype(object)
-    if storage_format == "statement_rank":
-        rows = _statement_ranks(rows, units, order)
     if purpose == "generate":
         if "response" in rows and any(not _missing(v) for v in rows.response):
             raise ValueError("Generation schedules cannot contain response values")
@@ -647,7 +204,7 @@ def _statement_ranks(frame, units, order):
         positions = selected.pop("_position")
         if (positions < 0).any() or not positions.is_unique:
             raise ValueError(f"Person {person!r}, block {block!r}: duplicate or unknown statements")
-        size = units[block]["size"]
+        size = units[block].size
         preference = [None] * size
         for position, value in zip(positions, selected["rank"], strict=True):
             if _missing(value):
@@ -669,7 +226,8 @@ def _statement_ranks(frame, units, order):
     return _records(rows, fields)
 
 
-def _normalize_order(value, context, *, size, response_format, expected):
+def _normalize_order(value, context, unit, expected):
+    size, response_format = unit.size, unit.response_format
     if isinstance(value, str):
         try:
             value = json.loads(value)
@@ -847,31 +405,28 @@ _SCALAR_RESPONSE_TYPES = {
 }
 
 
-def _response_values(rows, unit, *, label, reverse):
+def _response_values(rows, unit, *, reverse):
     """Normalize one unit's values and orient comparisons to its presentation order."""
     raw = rows.response.to_numpy()
     result = np.full(len(raw), None, dtype=object)
 
     def context(index):
-        return f"Person {rows.person_id.iloc[index]!r}, unit {label!r}"
+        return f"Person {rows.person_id.iloc[index]!r}, unit {unit.unit_id!r}"
 
-    response_format = unit["response_format"]
+    response_format = unit.response_format
     if reverse is None and response_format is not None:
-        size = unit["size"]
+        size = unit.size
         expected = {"rank": set(range(size)), "pick": {0}, "mole": {0, size - 1}}[response_format]
         result[:] = [
-            _normalize_order(
-                value, context(i), size=size, response_format=response_format, expected=expected
-            )
-            for i, value in enumerate(raw)
+            _normalize_order(value, context(i), unit, expected) for i, value in enumerate(raw)
         ]
         return result
 
-    scale = unit["scale"]
+    scale = unit.scale
     if response_format is not None:
         continuous, categories = False, (0, 1)
     else:
-        continuous, categories = scale["kind"] == "unit_interval", scale["categories"]
+        continuous, categories = scale.kind == "unit_interval", scale.categories
 
     def normalize(value, index):
         return _normalize_scalar(
@@ -952,21 +507,24 @@ def _orient_comparisons(frame, order, *, comparison):
 
 def normalize_responses(
     responses: ResponseTable | None,
-    units: Mapping,
+    units: Mapping[str | int, UnitRecord],
     *,
-    unit_column: str,
+    channel: str,
     purpose: str,
     order: pd.Series | None = None,
     administration: pd.DataFrame | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame, tuple]:
+) -> ResponseChannel:
     """Align responses to administration, including an omitted scoring channel."""
+    unit_column = UNIT_COLUMNS[channel]
     if responses is None:
         frame = pd.DataFrame(columns=_RESPONSE_KEYS)
         comparison = False
     else:
-        frame = _source_rows(responses, units, order, unit_column=unit_column, purpose=purpose)
+        frame = _source_rows(responses, units, unit_column=unit_column, purpose=purpose)
+        if responses.format == "statement_rank":
+            frame = _statement_ranks(frame, units, order)
         comparison = responses.format.startswith("comparison")
-    active_status, allowed_statuses = _RESPONSE_STATES[purpose]
+    active_status, _ = _RESPONSE_STATES[purpose]
     generate = purpose == "generate"
     keys, reverse = _orient_comparisons(frame, order, comparison=comparison)
     values = np.full(len(frame), None, dtype=object)
@@ -975,8 +533,8 @@ def normalize_responses(
         if (
             not comparison
             and unit_column == UNIT_COLUMNS["fc"]
-            and unit["response_format"] is None
-            and unit["size"] != 2
+            and unit.response_format is None
+            and unit.size != 2
         ):
             raise ValueError("block-level intensity responses require two statements")
         if generate:
@@ -984,16 +542,9 @@ def normalize_responses(
         values[selected] = _response_values(
             frame.iloc[selected],
             unit,
-            label=label,
             reverse=None if reverse is None else reverse[selected],
         )
-    states, parents = _response_statuses(
-        frame,
-        pd.notna(values),
-        administration,
-        active_status=active_status,
-        allowed_statuses=allowed_statuses,
-    )
+    states, parents = _response_statuses(frame, pd.notna(values), administration, purpose)
     normalized = frame[keys].reset_index(drop=True).assign(response=values, status=states)
     if comparison:
         normalized["pair_reversed"] = reverse
@@ -1004,11 +555,14 @@ def normalize_responses(
     people = tuple(
         dict.fromkeys((*normalized.person_id.unique(), *administration.person_id.unique()))
     )
-    return normalized, administration, people
+    return ResponseChannel(
+        channel, normalized, administration, None if responses is None else responses.format, people
+    )
 
 
-def _response_statuses(frame, present, administration, *, active_status, allowed_statuses):
+def _response_statuses(frame, present, administration, purpose):
     """Resolve row status and link responses to explicit administration when supplied."""
+    active_status, allowed_statuses = _RESPONSE_STATES[purpose]
     default = (
         np.where(present, "answered", "missing")
         if active_status == "answered"
@@ -1072,57 +626,110 @@ def _complete_administration(normalized, administration, parents, *, active_stat
     return administration, parents
 
 
-def normalize_channel(source: FCInput | ItemInput, *, purpose: str) -> NormalizedChannel:
-    """Normalize a declared input, retaining complete support and actual missingness."""
-    if not isinstance(source.responses, ResponseTable):
-        raise TypeError("responses must be ResponseTable")
-    fc = isinstance(source, FCInput)
-    design, defaults, options = _design_table(source, fc=fc)
-    if fc:
-        units = _block_units(source, design, defaults, options)
-        channel = "fc"
-    else:
-        units = _item_units(source, design, defaults, options)
-        channel = "items"
-    unit_column = UNIT_COLUMNS[channel]
-    by_unit = units.set_index("unit_id").to_dict("index")
+def normalize_channel(
+    source: FCInput | ItemInput, *, purpose: str, design: DesignChannel | None = None
+) -> ResponseChannel:
+    """Normalize a complete input against its resolved catalogue."""
+    if design is None:
+        design = normalize_design(source)
+    frame = design.design
     order = (
-        _statement_order(design.block_id, design.statement_id, design.position)
-        if fc and has_statement_rows(getattr(source.responses, "format", None))
+        _statement_order(frame.block_id, frame.statement_id, frame.position)
+        if design.channel == "fc" and has_statement_rows(source.responses.format)
         else None
     )
-    responses, administration, people = normalize_responses(
+    return normalize_responses(
         source.responses,
-        by_unit,
-        unit_column=unit_column,
+        design.units,
+        channel=design.channel,
         purpose=purpose,
         order=order,
         administration=normalize_administration(
             source.administration,
-            by_unit,
-            unit_column=unit_column,
+            design.units,
+            unit_column=UNIT_COLUMNS[design.channel],
             allowed_statuses=_RESPONSE_STATES[purpose][1],
         ),
     )
-    tables = dict(
-        design=design,
-        units=units,
-        responses=responses,
-        administration=administration,
-    )
-    if fc and source.statement_features is not None:
-        features = _frame(source.statement_features, ("statement_id",), "statement_features")
-        features["statement_id"] = identifiers(
-            features.statement_id, "statement_features.statement_id"
+
+
+def _labelled_administration(value, channels):
+    if value is None:
+        return {}
+    if isinstance(value, pd.DataFrame):
+        if "channel" in value:
+            if set(value.channel) - set(channels):
+                raise ValueError("administration contains an unknown channel")
+            return {
+                name: rows.drop(columns="channel")
+                for name, rows in value.groupby("channel", sort=False)
+            }
+        if len(channels) != 1:
+            raise ValueError("Mixed administration requires a channel column or fc/items mapping")
+        return {channels[0]: value}
+    if not isinstance(value, Mapping) or set(value) - set(channels):
+        raise TypeError("administration must be a Dataset, DataFrame or fc/items table mapping")
+    return value
+
+
+def normalize_new_channels(
+    constant: xr.Dataset,
+    units: Mapping[str, Mapping[str | int, UnitRecord]],
+    responses: ResponseTable | Mapping[str, ResponseTable],
+    administration,
+) -> tuple[list[ResponseChannel], tuple, set[str]]:
+    """Align scoring channels and preserve indexed administration order when supplied."""
+    names = tuple(units)
+    if isinstance(responses, ResponseTable):
+        if len(names) != 1:
+            raise ValueError("Mixed new responses require an fc/items mapping")
+        responses = {names[0]: responses}
+    if not isinstance(responses, Mapping) or set(responses) - set(names):
+        raise TypeError("new responses must be ResponseTable or an fc/items mapping")
+    if any(not isinstance(value, ResponseTable) for value in responses.values()):
+        raise TypeError("Each response channel must be a ResponseTable")
+    indexed = isinstance(administration, xr.Dataset)
+    if indexed:
+        rows, people, _ = normalize_indexed_administration(
+            administration, constant, purpose="observed"
         )
-        if features.statement_id.duplicated().any() or set(features.statement_id) - set(
-            design.statement_id
-        ):
-            raise ValueError("statement_features contains duplicate or unknown statements")
-        tables["statement_features"] = features
-    return NormalizedChannel(
-        channel=channel,
-        tables=tables,
-        input_format=source.responses.format,
-        people=people,
-    )
+        # Labels match raw answers. The validated positions stay attached to each row.
+        rows = rows.assign(
+            person_id=np.asarray(people, dtype=object)[rows.person],
+            unit_id=constant.unit_id.values[rows.unit],
+        )
+        channels = constant.unit_channel.values[rows.unit]
+        administration = {name: rows.loc[channels == name] for name in names}
+    else:
+        administration = {
+            name: normalize_administration(
+                rows,
+                units[name],
+                unit_column=UNIT_COLUMNS[name],
+                allowed_statuses=OBSERVED_STATUSES,
+            )
+            for name, rows in _labelled_administration(administration, names).items()
+        }
+        people = ()
+    people = dict.fromkeys(people)
+    channels = []
+    for name in names:
+        fc = name == "fc"
+        source = responses.get(name)
+        input_format = None if source is None else source.format
+        order = (
+            frozen_statement_order(constant) if fc and has_statement_rows(input_format) else None
+        )
+        channel = normalize_responses(
+            source,
+            units[name],
+            channel=name,
+            purpose="observed",
+            order=order,
+            administration=administration.get(name),
+        )
+        people.update(dict.fromkeys(channel.people))
+        channels.append(channel)
+    if not people:
+        raise ValueError("New responses or administration must identify at least one person")
+    return channels, tuple(people), units.keys() - responses.keys()

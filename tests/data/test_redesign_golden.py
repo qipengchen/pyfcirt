@@ -15,9 +15,9 @@ import pyfcirt as fc
 from pyfcirt.covariates.pairwise import PairwiseL1RV
 from pyfcirt.data.generation import prepare_generated, prepare_generation
 from pyfcirt.data.metadata import identity_digest
-from pyfcirt.data.normalization import normalize_channel
 from pyfcirt.data.prepare import prepare_scoring
 from pyfcirt.data.regressions import prepare_priors, prepare_regressions
+from pyfcirt.data.responses import normalize_channel
 from pyfcirt.data.validation import validate_parameters
 from pyfcirt.models.assembly import ModelGraph
 

@@ -27,7 +27,7 @@ from pyfcirt.analysis.output import (
     response_labels,
 )
 from pyfcirt.common.validation import identifiers
-from pyfcirt.data.coordinates import select_units
+from pyfcirt.data.design import select_units
 from pyfcirt.data.encoding import ResponseEncoding, observed_response_view
 
 if TYPE_CHECKING:
@@ -171,9 +171,10 @@ def response_data(
     encoding = ResponseEncoding()
     models = constant.unit_model.values.tolist()
     for index in selected:
-        unit, label = constant.attrs["units"][index], constant.unit_id.values[index]
-        axis = "block" if unit["channel"] == "fc" else "item"
-        if unit["scale"]["kind"] == "unit_interval":
+        unit = prepared.unit_records[index]
+        label = unit.unit_id
+        axis = "block" if unit.channel == "fc" else "item"
+        if unit.scale.kind == "unit_interval":
             raise ValueError(
                 f"{axis.title()} {label!r}: continuous Beta responses have no categories"
             )
@@ -186,19 +187,19 @@ def response_data(
         if axis == "item" and mode == "pairwise":
             raise ValueError(f"Item {label!r}: pairwise representation is unavailable")
         rows = observed_response_view(prepared, unit, mode, encoding)
-        declared = unit["scale"].get("labels")
+        declared = unit.scale.labels
         formatter = (
-            dict(zip(unit["scale"]["categories"], declared, strict=True))
-            if declared and (mode == "pairwise" or unit["response_format"] is None)
+            dict(zip(unit.scale.categories, declared, strict=True))
+            if declared and (mode == "pairwise" or unit.response_format is None)
             else response_label
         )
         rows["category_label"] = response_labels(rows.category, formatter)
-        rows["pair_label"] = comparison_labels(rows.pair, unit["scale"])
+        rows["pair_label"] = comparison_labels(rows.pair, unit.scale.higher_prefers)
         # Missing entries from the other channel must not promote integer IDs to floats.
         tables.append(
             rows.assign(
                 **{axis: pd.Series(label, index=rows.index, dtype=object)},
-                model_response_format=model_response_format(models[index], unit["response_format"]),
+                model_response_format=model_response_format(models[index], unit.response_format),
                 representation=mode,
             )
         )
@@ -549,7 +550,7 @@ def coef(
             columns=columns,
             index=pd.MultiIndex.from_tuples([], names=["unit", "parameter"]),
         )
-    unit_records = constant.attrs["units"]
+    unit_records = prepared.unit_records
     if component == "measurement":
         entries["_entry_order"] = np.arange(len(entries))
         order = relations.unit_index.map(dict(zip(units, range(len(units)), strict=True)))
@@ -572,7 +573,7 @@ def coef(
         entries["position"] = entries.position.astype(object).where(entries.position > 0, pd.NA)
         entries["category"] = pd.Series(
             [
-                unit_records[unit]["scale"]["categories"][category] if category >= 0 else pd.NA
+                unit_records[unit].scale.categories[category] if category >= 0 else pd.NA
                 for unit, category in zip(indices, entries.category_index, strict=True)
             ],
             index=entries.index,
