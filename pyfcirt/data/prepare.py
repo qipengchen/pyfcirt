@@ -43,16 +43,9 @@ from pyfcirt.data.encoding import (
 )
 from pyfcirt.data.inputs import FCInput, ItemInput, ResponseTable
 from pyfcirt.data.parameters import ParameterPlan, compile_parameters, rebind_cohort
-from pyfcirt.data.regressions import (
-    SpecState,
-    TargetCatalogue,
-    declare_priors,
-    declare_regressions,
-    rebind_predictors,
-    replay_predictors,
-    resize_priors,
-)
+from pyfcirt.data.regressions import declare_regressions, rebind_predictors, replay_predictors
 from pyfcirt.data.responses import normalize_channel, normalize_new_channels
+from pyfcirt.data.targets import SpecState, TargetCatalogue, declare_priors, resize_priors
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.models.priors import PriorPreparation
 from pyfcirt.models.specification import PopulationSpec

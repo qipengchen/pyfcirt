@@ -177,9 +177,6 @@ def _model_laws(prepared, fixed, active, *, details):
     }
     laws, known_population = {}, {}
     active_regression_blocks = {block.binding_id for plan, _ in active for block in plan.blocks}
-    strength_templates = {
-        plan.blocks[0].binding_id for plan, _ in active if plan.dif_strength is not None
-    }
     entries_by_binding, templates = {}, {}
     for layout in prepared.parameters.layouts.values():
         owners = layout.entry_data.binding_id.values
@@ -240,7 +237,7 @@ def _model_laws(prepared, fixed, active, *, details):
                 dict.fromkeys(unit_models[unit] for unit in sorted(units))
             )
             label = "R" if kind == "trait_correlation" else kind
-            if role is not None and block.binding_id in strength_templates:
+            if role is not None and block.dif_strength is not None:
                 label += " (template)"
             if role is not None and block.orientation is not None:
                 label += f" ({role})"
@@ -373,11 +370,9 @@ def model_summary(data: RuntimeOwner | PreparedData, *, details: bool = False) -
         for plan, _ in active:
             settings = plan.design.attrs
             lines.append(
-                "  "
-                + "; ".join(
-                    f"{key}={settings[key]}"
-                    for key in ("center_predictors", "standardize", "coefficient_noncentered")
-                )
+                f"  center_predictors={settings['center_predictors']}; "
+                f"standardize={settings['standardize']}; "
+                f"coefficient_noncentered={plan.blocks[0].noncentered}"
             )
 
     lines += _regression_text(active, design.unit_models, fixed, mixed=mixed)

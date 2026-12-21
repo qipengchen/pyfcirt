@@ -93,6 +93,17 @@ def test_dif_summary_is_model_only_and_preserves_signature():
     assert all(p.kind is inspect.Parameter.KEYWORD_ONLY for p in list(parameters.values())[2:])
 
 
+def test_unsupported_coefficient_law_keeps_contrasts_but_rejects_evidence():
+    model = _tirt(pm.StudentT.dist(nu=5))
+    for plan in model.prepared.parameters.person_effect_regressions:
+        (prior,) = plan.dif_priors.values()
+        assert not prior.supports_evidence
+    model.attach_samples(_prior_as_samples(model, draws=80))
+    assert len(model.dif_summary()) == 3
+    with pytest.raises(ValueError, match="supported continuous or spike-and-slab"):
+        model.dif_summary(bayes_factor=True)
+
+
 def test_dif_summary_accepts_positional_or_keyword_contrasts():
     model = _tirt("laplace")
     model.attach_samples(_prior_as_samples(model, draws=20))
@@ -119,6 +130,23 @@ def test_dif_summary_accepts_positional_or_keyword_contrasts():
 def test_bayes_factor_reuses_fitted_groups_and_prior(law):
     prior = pm.Normal.dist(0.12, 0.4) if law == "normal" else law
     model = _tirt(prior)
+    params = model.prepared.parameters
+    for plan, fitted in zip(params.regressions, params.spec_state.regressions, strict=True):
+        assert plan.priors is plan.blocks[0].priors is fitted.law.priors
+        assert plan.dif_strength is plan.blocks[0].dif_strength is fitted.law.dif_strength
+        assert plan.dif_priors is fitted.law.dif_priors
+        assert not plan.standardized_coefficients.flags.writeable
+        assert not fitted.law.roles.flags.writeable
+        assert not {
+            "dif_strength",
+            "resolved_priors",
+            "residual_sd",
+            "noncentered",
+            "coefficient_noncentered",
+        }.intersection(plan.design.attrs)
+        (metadata,) = plan.dif_priors.values()
+        assert metadata.family == ("pairwise_l1" if law == "truncated_l1" else law)
+        assert metadata.supports_evidence and metadata.inclusion_probability is None
     samples = _prior_as_samples(model)
     model.attach_samples(samples)
     options = {"bayes_factor": True, "random_seed": 894}
@@ -286,6 +314,9 @@ def test_continuous_bayes_factor_matches_normal_marginal_likelihood():
 
 def test_spike_and_slab_native_prior_and_posterior_odds(monkeypatch):
     model = _tirt("spike_and_slab", prior_options={"inclusion_prob": 0.25, "slab_sd": 0.4})
+    for plan in model.prepared.parameters.person_effect_regressions:
+        (metadata,) = plan.dif_priors.values()
+        assert metadata.family == "spike_and_slab" and metadata.inclusion_probability == 0.25
     native = model.build()
     assert sum(rv.name.endswith("_included") for rv in native.free_RVs) == 2
     assert sum(rv.name.endswith("_slab") for rv in native.free_RVs) == 2
@@ -402,6 +433,9 @@ def test_dif_profiles_keep_boolean_and_integer_levels_distinct(crossed):
 def test_bf_rejects_divergent_marginal_density_at_zero(law):
     for prior in (pm.HalfCauchy.dist(1), pm.InverseGamma.dist(alpha=0.75, beta=2)):
         model = _tirt(law, prior_options={"strength_prior": prior})
+        assert all(
+            not plan.dif_strength.finite_mean for plan in model.prepared.parameters.regressions
+        )
         model.attach_samples(_prior_as_samples(model, draws=80))
         assert len(model.dif_summary()) == 3
         with pytest.raises(ValueError, match="finite.*density"):

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import xarray as xr
 
+from pyfcirt.covariates.priors import DifPrior, DifStrengthSpec, pool_priors
 from pyfcirt.data.constraints import (
     LocalBlock,
     MeasurementScope,
@@ -23,7 +24,7 @@ from pyfcirt.data.constraints import (
     parameter_block_layout,
 )
 from pyfcirt.data.design import Cohort, MeasurementDesign, UnitRecord, freeze_arrays, readonly
-from pyfcirt.data.regressions import SpecState, apply_prior_overrides, pool_priors
+from pyfcirt.data.targets import FittedRegression, SpecState, apply_prior_overrides
 
 REGRESSION_POOL_FIELDS = ("target_kind", "scale", "trait_index")
 PARAMETER_INDEX_FIELDS = (
@@ -99,6 +100,7 @@ class ParameterBlock:
     scale_power: float = 1.0
     noncentered: bool = False
     centered_roles: tuple[str, ...] = ()
+    dif_strength: DifStrengthSpec | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -145,17 +147,6 @@ class RegressionTarget:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class DifStrengthSpec:
-    """Prepared prior and transform for a shared DIF shrinkage strength."""
-
-    prior: TensorVariable
-    squared: bool
-    pairwise: bool
-    untruncated: TensorVariable | None = None
-    upper: float | None = None
-
-
-@dataclass(frozen=True, slots=True, kw_only=True)
 class RegressionFeature:
     """A predictor and the fitted reference information used in contrasts."""
 
@@ -181,6 +172,7 @@ class PreparedRegression:
     coefficient_positions: np.ndarray
     coefficient_entries: np.ndarray
     targets: tuple[RegressionTarget, ...]
+    dif_priors: Mapping[str, DifPrior]
     standardized_coefficients: np.ndarray | None = None
     dif_strength: DifStrengthSpec | None = None
 
@@ -432,14 +424,16 @@ def _parameter_layout(kind, dims, columns, coordinates):
     )
 
 
-def _parameter_block(block, bindings, entry_maps, regression_priors):
+def _parameter_block(block, bindings, entry_maps, regression_laws):
     scope, _ = bindings[block.binding_id]
-    priors = regression_priors.get(block.binding_id)
+    law = regression_laws.get(block.binding_id)
     scale_kind, scale_power, scale_entries = None, 1.0, None
     noncentered = block.noncentered
-    if priors is None:
+    if law is not None:
+        priors = law.priors
+    else:
         spec = scope.specification
-        priors = spec.priors
+        priors = MappingProxyType(dict(spec.priors))
         if isinstance(scope, (OwnerScope, MeasurementScope)) and block.key in spec.parameter_scales:
             scale_key, scale_power = spec.parameter_scales[block.key]
             other = next(b for b in scope.blocks if b.key == scale_key)
@@ -465,7 +459,10 @@ def _parameter_block(block, bindings, entry_maps, regression_priors):
         shape=tuple(block.shape),
         entry_index=entry_maps[block.binding_id],
         prior_role=block.prior_role,
-        priors=MappingProxyType(dict(priors)),
+        priors=priors,
+        dif_strength=law.dif_strength
+        if law is not None and block.kind == "regression_coefficient"
+        else None,
         component=block.component,
         free_flat=free,
         fixed_for_scoring=block.fixed_for_scoring,
@@ -504,14 +501,14 @@ class RegressionScope:
     person_effects: bool
 
 
-def _coefficient_layout(domain, declaration):
+def _coefficient_layout(domain, declaration: FittedRegression):
     name, pools = declaration.name, declaration.original_pools
-    law, design = declaration.law, declaration.design
+    law, design = pool_priors(declaration.law, pools), declaration.design
     theta = declaration.theta
     person_effects = declaration.person_effects
-    terms = list(design.term.values)
+    terms = design.term.values
     pool_dim, term_dim = f"{name}_pool", f"{name}_term"
-    roles, standardized = law.roles[pools], law.standardized[pools]
+    roles = law.roles
     columns = zip(*declaration.pool_labels(), strict=True)
     labels = MappingProxyType(
         {
@@ -547,18 +544,11 @@ def _coefficient_layout(domain, declaration):
         positions = positions.swapaxes(-1, -2).reshape(roles.shape)
     flat_roles = np.empty(roles.size, dtype=object)
     flat_roles[positions.ravel()] = roles.ravel()
-    noncentered = design.attrs["coefficient_noncentered"]
-    intercept = design.attrs["intercept"]
-    centered = (
-        tuple(dict.fromkeys(roles[:, terms.index(intercept)]))
-        if noncentered and intercept is not None
-        else ()
-    )
     layout = replace(
         layout,
-        noncentered=noncentered,
-        joint_per_pool=law.joint,
-        centered_roles=centered,
+        noncentered=law.noncentered,
+        joint_per_pool=law.joint_per_pool,
+        centered_roles=law.centered_roles,
         prior_role_index=readonly(flat_roles),
     )
     layouts = [layout]
@@ -566,7 +556,7 @@ def _coefficient_layout(domain, declaration):
         fixed = (
             None if law.fixed_scale is None else np.full(len(pools), law.fixed_scale, dtype=float)
         )
-        residual_roles = law.residual_roles[pools]
+        residual_roles = law.residual_roles
         residual = parameter_block_layout(
             (len(pools),),
             "residual_sd",
@@ -583,9 +573,7 @@ def _coefficient_layout(domain, declaration):
         if len(set(law.residual_roles)) > 1:
             residual = replace(residual, prior_role_index=readonly(residual_roles))
         layouts.append(residual)
-    priors = pool_priors(law, pools)
-    layouts = tuple(freeze_prior_shapes(b, priors) for b in layouts)
-    resolved = {role: priors[role] for b in layouts for role in b.prior_shapes}
+    layouts = tuple(freeze_prior_shapes(b, law.priors) for b in layouts)
     entries = RegressionEntries(
         declaration.index,
         layout.binding_id,
@@ -595,12 +583,7 @@ def _coefficient_layout(domain, declaration):
         labels,
         tuple(t.unit_pools for t in declaration.targets),
     )
-    return (
-        layouts,
-        entries,
-        readonly(standardized) if person_effects else None,
-        design.assign_attrs(resolved_priors=resolved),
-    )
+    return layouts, entries, law
 
 
 def _target(target, block):
@@ -617,7 +600,8 @@ def _target(target, block):
 
 
 def _prepared_regression(declaration, grid, bindings):
-    layouts, entries, standardized, design = grid
+    layouts, entries, law = grid
+    design = declaration.design
     positions = entries.positions
     blocks = tuple(bindings[b.binding_id] for b in layouts)
     targets = tuple(
@@ -644,13 +628,12 @@ def _prepared_regression(declaration, grid, bindings):
         blocks=blocks,
         residual_sd_block=residual_blocks[0] if residual_blocks else None,
         priors=coefficient_block.priors,
-        dif_strength=DifStrengthSpec(**metadata["dif_strength"])
-        if "dif_strength" in metadata
-        else None,
+        dif_strength=coefficient_block.dif_strength,
+        dif_priors=law.dif_priors,
         coefficient_positions=positions,
         coefficient_entries=readonly(coefficient_block.entry_index.ravel()[positions]),
         targets=targets,
-        standardized_coefficients=standardized,
+        standardized_coefficients=law.standardized if declaration.person_effects else None,
     )
 
 
@@ -666,13 +649,13 @@ def compile_parameters(
     effective = apply_prior_overrides(structure, spec_state)
     population = effective.population
     offset = population.parameter_set_index + 1
-    grids, regressions, regression_priors, entry_ids = [], [], {}, {}
+    grids, regressions, regression_laws, entry_ids = [], [], {}, {}
     theta = None
     for declaration in spec_state.regressions:
         grid = _coefficient_layout(design, declaration)
         grids.append(grid)
-        local, _, _, fitted = grid
-        regression_priors.update((b.binding_id, fitted.attrs["resolved_priors"]) for b in local)
+        local, _, law = grid
+        regression_laws.update((b.binding_id, law) for b in local)
         for index, labels in enumerate(declaration.entry_ids):
             entry_ids[declaration.binding_start + index] = (
                 labels if declaration.theta else labels[declaration.original_pools]
@@ -866,7 +849,7 @@ def compile_parameters(
         for kind, (dims, columns) in catalogues.items()
     }
     blocks = {
-        binding: _parameter_block(block, bindings, entry_maps, regression_priors)
+        binding: _parameter_block(block, bindings, entry_maps, regression_laws)
         for binding, (_, block) in bindings.items()
     }
     measurements, chunks = _measurement_layouts(design, effective.measurements, blocks, prev_plan)
@@ -913,9 +896,7 @@ def rebind_cohort(plan: ParameterPlan, cohort: Cohort, spec_state: SpecState) ->
         if fitted.theta:
             regression = replace(regression, targets=(_target(fitted.targets[0], None),))
         if fitted.theta or fitted.person_effects:
-            regression = replace(
-                regression, design=fitted.design.assign_attrs(regression.design.attrs)
-            )
+            regression = replace(regression, design=fitted.design)
         regressions.append(regression)
     return replace(
         plan,

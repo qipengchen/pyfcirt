@@ -15,24 +15,26 @@ ANALYSIS_INPUTS = (
     "tests/test_simulation.py tests/test_posterior_approximation.py tests/test_model.py"
 )
 MODEL = "tests/models/test_*.py tests/test_distributions.py tests/test_model.py"
+TRACK3 = (
+    "tests/data/test_covariates.py tests/data/test_redesign_golden.py "
+    "tests/models/test_pairwise.py tests/models/test_population.py "
+    "tests/test_priors.py tests/test_dif_evidence.py tests/test_summary.py "
+    "tests/test_simulation.py tests/test_posterior_approximation.py "
+    f"{DOWNSTREAM} {PREDICTION} tests/test_distributions.py"
+)
 MODEL_RUNTIME = (
-    f"{MODEL} {ANALYSIS_INPUTS} tests/test_gtum_blackjax.py tests/test_priors.py "
-    "tests/test_model_comparison.py tests/data/test_covariates.py tests/data/test_schema.py"
+    f"{MODEL} {ANALYSIS_INPUTS} {TRACK3} tests/test_gtum_blackjax.py "
+    "tests/test_model_comparison.py tests/data/test_schema.py"
 )
 GTUM = "tests/test_gtum_blackjax.py tests/test_inference_runner.py tests/test_model.py"
-REGRESSION = (
-    f"tests/data/test_covariates.py tests/test_summary.py tests/test_priors.py {DOWNSTREAM}"
-)
 
 # Files with narrower or wider consumers override their directory's ordinary scope.
 RULES = {
     "pyfcirt/data/examples.py": "tests/test_datasets.py tests/test_simulation.py",
-    "pyfcirt/data/regressions.py": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
-    "pyfcirt/covariates/effects.py": (
-        f"{REGRESSION} {PREDICTION} tests/models/test_population.py tests/test_dif_evidence.py "
-        "tests/test_distributions.py"
-    ),
-    "pyfcirt/config.py": f"{MODEL} {REGRESSION}",
+    "pyfcirt/data/regressions.py": TRACK3,
+    "pyfcirt/data/targets.py": TRACK3,
+    "pyfcirt/models/graph.py": f"{MODEL} {INFORMATION} {TRACK3}",
+    "pyfcirt/config.py": f"{MODEL} {TRACK3}",
     "pyfcirt/analysis/samples.py": ANALYSIS_INPUTS,
     "pyfcirt/analysis/inputs.py": ANALYSIS_INPUTS,
     "pyfcirt/analysis/publication.py": (
@@ -44,8 +46,8 @@ RULES = {
         "tests/data/test_comparisons.py"
     ),
     "pyfcirt/analysis/output.py": "tests/test_summary.py",
-    "pyfcirt/analysis/description.py": "tests/test_summary.py",
-    "pyfcirt/analysis/dif.py": "tests/test_dif_evidence.py tests/data/test_covariates.py",
+    "pyfcirt/analysis/description.py": f"{TRACK3} tests/test_model.py",
+    "pyfcirt/analysis/dif.py": TRACK3,
     "pyfcirt/analysis/observed.py": (
         "tests/test_summary.py tests/test_plotting.py tests/test_checks.py "
         "tests/data/test_comparisons.py"
@@ -54,7 +56,7 @@ RULES = {
         "tests/test_summary.py tests/test_model.py tests/test_io.py tests/data/test_covariates.py"
     ),
     "pyfcirt/analysis/summary.py": "tests/test_summary.py tests/test_checks.py",
-    "pyfcirt/analysis/traits.py": "tests/test_summary.py",
+    "pyfcirt/analysis/traits.py": TRACK3,
     "pyfcirt/analysis/prediction.py": (
         f"{PREDICTION} {INFORMATION} {DOWNSTREAM} tests/test_model_comparison.py"
     ),
@@ -65,8 +67,8 @@ RULES = {
     "pyfcirt/analysis/__init__.py": (
         f"{PREDICTION} {INFORMATION} tests/test_summary.py tests/test_model_comparison.py"
     ),
-    "pyfcirt/models/priors.py": f"{MODEL} {REGRESSION} {PREDICTION}",
-    "pyfcirt/models/population.py": f"{MODEL} {REGRESSION} {PREDICTION}",
+    "pyfcirt/models/priors.py": f"{MODEL} {TRACK3}",
+    "pyfcirt/models/population.py": f"{MODEL} {TRACK3}",
     "pyfcirt/models/thurstonian/gtum.py": (
         f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_gtum_*.py"
     ),
@@ -83,16 +85,11 @@ RULES = {
     "pyproject.toml": "tests/test_install_env.py tests/test_model.py tests/test_io.py",
 }
 FOLDERS = {
-    "pyfcirt/data": (
-        f"{DATA} {MODEL} {DOWNSTREAM} {PREDICTION} tests/test_priors.py tests/test_summary.py"
-    ),
+    "pyfcirt/data": f"{DATA} {MODEL} {TRACK3}",
     "pyfcirt/models": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_priors.py",
     "pyfcirt/models/thurstonian": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION}",
-    "pyfcirt/covariates": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
-    "pyfcirt/scoring": (
-        "tests/test_scoring.py tests/test_io.py tests/test_posterior_approximation.py "
-        "tests/test_dif_evidence.py tests/test_simulation.py"
-    ),
+    "pyfcirt/covariates": TRACK3,
+    "pyfcirt/scoring": TRACK3,
 }
 CI_FILES = {
     ".github/workflows/ci.yml",

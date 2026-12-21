@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from math import isfinite, prod
-from numbers import Real
 
 import numpy as np
 import pandas as pd
@@ -52,12 +51,16 @@ def category_key(value):
     return type(value), value
 
 
+def _is_continuous(values):
+    return (
+        pd.api.types.is_numeric_dtype(values)
+        and not pd.api.types.is_bool_dtype(values)
+        and not isinstance(values.dtype, pd.CategoricalDtype)
+    )
+
+
 def _numeric(values, context, name, keys):
-    if (
-        not pd.api.types.is_numeric_dtype(values)
-        or pd.api.types.is_bool_dtype(values)
-        or pd.api.types.is_complex_dtype(values)
-    ):
+    if not _is_continuous(values) or pd.api.types.is_complex_dtype(values):
         _feature_error(context, name, keys, [True] * len(keys), "requires real numeric values")
     # Keep Formulae preprocessing at host float64 precision on every backend.
     array = values.to_numpy(dtype="float64")
@@ -71,19 +74,14 @@ def _rescale(values, record):
     return (values - record["center"]) / record["scale"]
 
 
-def _training_features(
-    frame, keys, reference, spec, context, reference_levels, population_reference
-):
+def _training_features(frame, keys, reference, context, *, center, standardize, references):
     records, prior_scales = [], {}
-    effective_references = dict(reference_levels or {})
-    group, group_reference = population_reference
     for name in frame:
         values = frame[name]
         if values.isna().any():
             _feature_error(context, name, keys, values.isna(), "contains missing values")
-        numeric = pd.api.types.is_numeric_dtype(values) and not pd.api.types.is_bool_dtype(values)
-        if numeric and not isinstance(values.dtype, pd.CategoricalDtype):
-            if name in effective_references:
+        if _is_continuous(values):
+            if name in references:
                 raise ValueError(f"{context}: {name!r} must be categorical to set a reference")
             array = _numeric(values, context, name, keys)
             selected = array[reference]
@@ -98,10 +96,10 @@ def _training_features(
                 kind="numeric",
                 dtype="float64",
                 levels=[],
-                center=float(selected.mean()) if spec.center_predictors else 0.0,
-                scale=deviation if spec.standardize_predictors else 1.0,
+                center=float(selected.mean()) if center else 0.0,
+                scale=deviation if standardize else 1.0,
             )
-            prior_scales[name] = 1.0 if spec.standardize_predictors else deviation
+            prior_scales[name] = 1.0 if standardize else deviation
             frame[name] = _rescale(array, record)
         else:
             observed = _category_values(values, context, name, keys)
@@ -110,10 +108,8 @@ def _training_features(
                 levels = _category_values(values.cat.categories.take(codes), context, name, keys)
             else:
                 levels = list(dict.fromkeys(observed))
-            if name == group:
-                effective_references.setdefault(name, group_reference)
-            if name in effective_references:
-                level = effective_references[name]
+            if name in references:
+                level = references[name]
                 try:
                     index = [category_key(value) for value in levels].index(category_key(level))
                 except ValueError:
@@ -127,7 +123,7 @@ def _training_features(
             )
             frame[name] = pd.Categorical(observed, categories=levels, ordered=True)
         records.append(record)
-    return records, prior_scales, effective_references
+    return records, prior_scales
 
 
 def _transformed(frame, records, keys, context):
@@ -250,14 +246,24 @@ def fit_design(
             raise TypeError("reference_rows must contain bool values")
         if reference.shape != (len(frame),) or not reference.any():
             raise ValueError("reference_rows must match keys and select at least one row")
-    records, prior_scales, effective_references = _training_features(
-        frame, identities, reference, spec, context, reference_levels, population_reference
+    references = dict(reference_levels or {})
+    group, group_reference = population_reference
+    if group in frame and not _is_continuous(frame[group]):
+        references.setdefault(group, group_reference)
+    records, prior_scales = _training_features(
+        frame,
+        identities,
+        reference,
+        context,
+        center=spec.center_predictors,
+        standardize=spec.standardize_predictors,
+        references=references,
     )
     levels = None
     if group_columns:
         if any(record["kind"] != "category" for record in records):
             raise ValueError("Crossed DIF groups require categorical columns")
-        frame, levels = _crossed_frame(frame, group_columns, reference_levels=effective_references)
+        frame, levels = _crossed_frame(frame, group_columns, reference_levels=references)
     expression = _GROUP_FACTOR if group_columns else formula
     formulae = import_formulae()
     # Formulas use only validated columns. Capturing this frame would retain the caller's table.
@@ -269,12 +275,6 @@ def fit_design(
     terms = list(matrix.columns)
     if not terms:
         raise ValueError(f"{context} has no design columns; an empty regression is unnecessary")
-    if not include_intercept and "Intercept" in spec.priors:
-        raise ValueError(
-            f"{context}: omit the Intercept prior because the base model provides the intercept"
-        )
-    if unknown := spec.priors.keys() - {*terms, "common"}:
-        raise ValueError(f"{context} has priors for unknown design columns: {sorted(unknown)!r}")
     divisors = {}
     for term in common.terms.values():
         divisor = (
@@ -289,10 +289,6 @@ def fit_design(
                 f"{context}, term {term.name!r}: invalid prior scale; adjust feature units"
             )
         divisors.update({label: divisor for label in term.labels if label in terms})
-    # Native remaining-SD laws are recorded only in resolved_priors by the binder.
-    residual_sd = (
-        float(spec.parameter_residual_sd) if isinstance(spec.parameter_residual_sd, Real) else None
-    )
     result = xr.Dataset(
         {"X": (("row", "term"), values)},
         coords=dict(row=np.arange(len(frame)), term=terms),
@@ -305,10 +301,6 @@ def fit_design(
             include_intercept=include_intercept,
             intercept=intercept,
             prior_scale_divisors=divisors,
-            resolved_priors={},
-            residual_sd=residual_sd,
-            noncentered=spec.deviation_noncentered,
-            coefficient_noncentered=spec.coefficient_noncentered,
             compiler_version=formulae.__version__,
             reference_rows="all" if reference_rows is None else reference.tolist(),
             reference_group=None,

@@ -236,6 +236,11 @@ means the regression has no separate residual scale.
 Explicit coefficient priors and joint contrast priors use fitted units
 directly. The analysis uses the frozen encoder to compare two profiles at
 the same baseline draw, then reports the difference on the parameter scale.
+The fitted law records the native templates, coefficient parameterization,
+scale mask and joint events separately from the encoder. For DIF, preparation
+also records the coefficient families, any spike inclusion probability and
+whether the strength prior permits finite density at zero for a binary contrast.
+Analysis checks the requested contrast against this information.
 A DIF regression may carry a single frozen strength declaration for its
 free coefficient pools. Construction binds the scalar strength once and
 publishes the resulting coefficients in the existing layout. Analysis and

@@ -126,6 +126,67 @@ class CITests(unittest.TestCase):
         self.assertTrue(unknown["fallback"] and unknown["full"])
         self.assertEqual(unknown["tests"], ["tests"])
 
+    def test_track3_selection(self):
+        expected = {
+            "tests/data/test_covariates.py",
+            "tests/data/test_redesign_golden.py",
+            "tests/models/test_pairwise.py",
+            "tests/models/test_population.py",
+            "tests/test_priors.py",
+            "tests/test_dif_evidence.py",
+            "tests/test_summary.py",
+            "tests/test_scoring.py",
+            "tests/test_simulation.py",
+            "tests/test_posterior_approximation.py",
+            "tests/test_composition.py",
+            "tests/test_io.py",
+            "tests/test_predictive.py",
+            "tests/test_checks.py",
+            "tests/test_distributions.py",
+        }
+        owners = [
+            "data/targets.py",
+            "data/regressions.py",
+            "covariates/priors.py",
+            "covariates/design.py",
+            "covariates/specification.py",
+            "covariates/effects.py",
+            "covariates/model.py",
+            "covariates/pairwise.py",
+            "covariates/spike_slab.py",
+            "analysis/dif.py",
+            "analysis/traits.py",
+        ]
+        for owner in owners:
+            with self.subTest(owner=owner):
+                path = f"pyfcirt/{owner}"
+                self.assertTrue((ROOT / path).is_file())
+                plan = ci.select(ROOT, [("M", path)])
+                self.assertFalse(plan["full"], plan["fallback"])
+                self.assertEqual(plan["tests"], sorted(expected))
+        for changes in (
+            [("D", "pyfcirt/covariates/removed.py")],
+            [("R-old", "pyfcirt/data/regressions.py"), ("R100", "pyfcirt/data/targets.py")],
+        ):
+            plan = ci.select(ROOT, changes)
+            self.assertFalse(plan["full"], plan["fallback"])
+            self.assertEqual(plan["tests"], sorted(expected))
+        for owner in (
+            "data/parameters.py",
+            "data/prepare.py",
+            "data/generation.py",
+            "models/graph.py",
+            "models/priors.py",
+            "scoring/scoring.py",
+            "scoring/approximation.py",
+            "analysis/description.py",
+            "model.py",
+        ):
+            with self.subTest(owner=owner):
+                plan = ci.select(ROOT, [("M", f"pyfcirt/{owner}")])
+                self.assertFalse(plan["full"], plan["fallback"])
+                self.assertLessEqual(expected, set(plan["tests"]))
+
     def test_scoring_selection(self):
         required = {"scoring", "posterior_approximation", "io", "dif_evidence", "simulation"}
         for module in ("__init__", "scoring", "approximation"):

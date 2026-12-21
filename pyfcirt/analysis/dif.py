@@ -19,9 +19,6 @@ from pyfcirt.analysis.samples import SampleSource
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design, category_key
 from pyfcirt.covariates.effects import effective_coefficients, offset_parameter
-from pyfcirt.covariates.pairwise import PairwiseL1RV
-from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
-from pyfcirt.models.priors import describe_prior, has_finite_mean
 from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 type PredictorValue = str | int | float | bool
@@ -153,8 +150,6 @@ def _contrast_offsets(matrix, coefficients):
 
 def _check_bf_plan(prepared, plan, matrix, *, group_count):
     """Check that the contrast frees one independent coefficient under the null."""
-    import pymc as pm
-
     models = prepared.design.unit_models
     if (
         group_count != 2
@@ -165,21 +160,11 @@ def _check_bf_plan(prepared, plan, matrix, *, group_count):
     ):
         raise ValueError("Bayes factors require one eligible two-group TIRT coefficient")
     strength = plan.dif_strength
-    # For two groups the marginal null density is proportional to E[lambda].
-    # Default squared strengths are Gamma or bounded truncated Gamma.
-    if strength is not None and not strength.squared and not has_finite_mean(strength.prior):
+    if strength is not None and not strength.finite_mean:
         raise ValueError("Bayes factors require a finite marginal prior density at zero")
-    inclusion = set()
-    for prior in plan.priors.values():
-        op = prior.owner.op
-        if isinstance(op, SpikeAndSlabRV):
-            _, args = describe_prior(prior)
-            probability, _ = (value.item() for _, value in args)
-            inclusion.add(probability)
-            continue
-        if not isinstance(op, (PairwiseL1RV, pm.Normal.rv_type, pm.Laplace.rv_type)):
-            raise ValueError("Bayes factors require a supported continuous or spike-and-slab prior")
-        inclusion.add(None)
+    if any(not prior.supports_evidence for prior in plan.dif_priors.values()):
+        raise ValueError("Bayes factors require a supported continuous or spike-and-slab prior")
+    inclusion = {prior.inclusion_probability for prior in plan.dif_priors.values()}
     if len(inclusion) != 1:
         raise ValueError("Each target requires a common prior inclusion probability")
     return inclusion.pop()
@@ -253,10 +238,10 @@ def _result_columns(plans, tested):
     if tested is None:
         return _DIF_RESULT_COLUMNS
     spike = any(
-        isinstance(prior.owner.op, SpikeAndSlabRV)
+        prior.inclusion_probability is not None
         for plan in plans
         if plan.name in tested
-        for prior in plan.priors.values()
+        for prior in plan.dif_priors.values()
     )
     indicators = ("bf_status", "inclusion_probability") if spike else ()
     return (*_DIF_RESULT_COLUMNS, "BF10", "BF01", *indicators, "bf_scale")

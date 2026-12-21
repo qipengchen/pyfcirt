@@ -18,12 +18,13 @@ from scipy import stats
 import pyfcirt as fc
 from pyfcirt.covariates.design import apply_design, fit_design
 from pyfcirt.covariates.model import RegressionBinding, build_regressions
+from pyfcirt.covariates.priors import CoefficientDefaults, coefficient_law
 from pyfcirt.covariates.specification import DifDeclaration, DifPairwiseSettings
 from pyfcirt.data.parameters import ParameterBlock
 from pyfcirt.data.prepare import prepare_regressions
-from pyfcirt.data.regressions import _coefficient_law
 from pyfcirt.models.graph import ParameterFactory
 from pyfcirt.models.priors import same_prior
+from pyfcirt.models.specification import regression_defaults
 from pyfcirt.runtime import model_runtime
 from tests.helpers import replay_design, runtime_snapshot, supplied_posterior
 
@@ -316,21 +317,16 @@ def test_default_prior_unit_changes_preserve_predictions_and_jacobian_adjusted_d
         replace(spec, data=frame.assign(x=12 * frame.x, z=3 * frame.z)), frame[["id"]]
     )
     standardized = fit_design(replace(spec, standardize_predictors=True), frame[["id"]])
-    base = [(fc.MGPPM(), "loading_magnitude")]
+    base = [
+        CoefficientDefaults(
+            "MGPPM", "loading_magnitude", *regression_defaults(fc.MGPPM(), "loading_magnitude")
+        )
+    ]
     normalized_beta = np.linspace(-0.4, 0.4, raw.sizes["term"])
     log_densities, predictions = [], []
     for design in (raw, changed, standardized):
         factors = np.array([design.attrs["prior_scale_divisors"][t] for t in design.term.values])
-        law = _coefficient_law(
-            spec,
-            design,
-            base,
-            None,
-            theta=False,
-            person_effects=False,
-            joint_prior=None,
-            laplace=False,
-        )
+        _, law = coefficient_law(spec, design, base)
         scales = np.array([_normal_arguments(law.priors[role])[1].eval() for role in law.roles[0]])
         beta = normalized_beta / factors
         predictions.append(design.X.values @ beta)
@@ -377,29 +373,15 @@ def test_only_automatic_priors_convert_the_coefficient_sd(formulae, override):
     spec = fc.Regression("x", frame, id="id")
     design = fit_design(spec, frame[["id"]])
     design.attrs["prior_scale_divisors"]["x"] = 1e-310
-    base = [(fc.MGPPM(), "loading_magnitude")]
-    with pytest.raises(ValueError, match="automatic prior SD"):
-        _coefficient_law(
-            spec,
-            design,
-            base,
-            None,
-            theta=False,
-            person_effects=False,
-            joint_prior=None,
-            laplace=False,
+    base = [
+        CoefficientDefaults(
+            "MGPPM", "loading_magnitude", *regression_defaults(fc.MGPPM(), "loading_magnitude")
         )
+    ]
+    with pytest.raises(ValueError, match="automatic prior SD"):
+        coefficient_law(spec, design, base)
     prior = pm.Normal.dist(mu=0.2, sigma=0.7)
-    law = _coefficient_law(
-        replace(spec, priors={override: prior}),
-        design,
-        base,
-        None,
-        theta=False,
-        person_effects=False,
-        joint_prior=None,
-        laplace=False,
-    )
+    _, law = coefficient_law(replace(spec, priors={override: prior}), design, base)
     slope = list(design.term.values).index("x")
     assert same_prior(law.priors[law.roles[0, slope]], prior)
 
@@ -995,6 +977,41 @@ def test_dif_terms_bind_independent_native_coefficients_from_one_template(
             assert_allclose(rv.owner.op.dist_params(rv.owner)[index].eval(), expected)
 
 
+def test_dif_alignment_validates_each_source_once_and_reuses_equal_ids(formulae, monkeypatch):
+    from unittest.mock import Mock
+
+    from pyfcirt.data import regressions
+    from tests.helpers import mixed_model
+
+    prepared = mixed_model().prepared
+    people = pd.DataFrame(dict(person_id=[2, 1], x=[1, 0]))
+    other = people.assign(x=[-3, 3])
+    validate = Mock(wraps=regressions.identity_index)
+    match = Mock(wraps=regressions.match_rows)
+    monkeypatch.setattr(regressions, "identity_index", validate)
+    monkeypatch.setattr(regressions, "match_rows", match)
+
+    def fit(table):
+        return prepare_regressions(
+            prepared,
+            {
+                ("items", "loading_magnitude"): fc.Regression("x", people, id="person_id"),
+                ("items", "intercept"): fc.Regression("x", table, id="person_id"),
+            },
+            person_effects=True,
+        ).parameters.regressions
+
+    first, second = fit(people)
+    assert validate.call_count == match.call_count == 1
+    assert_array_equal(first.design.X, second.design.X)
+    first, second = fit(other)
+    assert validate.call_count == 3 and match.call_count == 2
+    assert_allclose(first.design.X.values[:, 0], [-0.5, 0.5])
+    assert_allclose(second.design.X.values[:, 0], [3, -3])
+    with pytest.raises(ValueError, match="duplicate IDs"):
+        fit(other.assign(person_id=[1, 1]))
+
+
 def test_dif_public_api_handles_crossed_groups_and_target_options(formulae):
     source = item_input(pd.DataFrame({"item_id": ["a", "b"], "trait": ["A", "A"]}))
     people = pd.DataFrame(
@@ -1465,15 +1482,8 @@ def test_person_effect_slopes_scale_with_training_units_and_keep_explicit_priors
     )
     spec = fc.Regression("x * site", people, id="pid", priors={"site[B]": pm.Normal.dist(sigma=2)})
     matrix = fit_design(spec, people[["pid"]], include_intercept=False)
-    law = _coefficient_law(
-        spec,
-        matrix,
-        [(fc.TIRT(), "thresholds")],
-        None,
-        theta=False,
-        person_effects=True,
-        joint_prior=None,
-        laplace=False,
+    _, law = coefficient_law(
+        spec, matrix, [CoefficientDefaults("TIRT", "thresholds")], dif=DifDeclaration()
     )
     terms = matrix.term.values.tolist()
     assert terms == ["x", "site[B]", "x:site[B]"]
@@ -2060,8 +2070,11 @@ def test_design_requires_training_dataset_and_valid_intercept_spec(interaction_d
     with pytest.raises(TypeError):
         apply_design(training.X, people, np.arange(len(keys)), pd.Index(keys.pid))
     spec = fc.Regression("age - 1", people, id="pid", priors={"Intercept": pm.Normal.dist()})
+    design = fit_design(spec, keys, include_intercept=False)
     with pytest.raises(ValueError, match="Intercept prior"):
-        fit_design(spec, keys, include_intercept=False)
+        coefficient_law(
+            spec, design, [CoefficientDefaults("PopulationSpec", "population_mean")], theta=True
+        )
 
 
 @pytest.mark.parametrize(
@@ -2145,7 +2158,7 @@ def test_regression_preparation_appends_without_refitting_existing_records(formu
         calls.append(declaration)
         return fit_design(declaration, *args, **kwargs)
 
-    monkeypatch.setattr("pyfcirt.data.regressions.fit_design", record_fit)
+    monkeypatch.setattr("pyfcirt.covariates.design.fit_design", record_fit)
     features.loc[:, "x"] = [-100.0, 0.0, 100.0]
     appended = prepare_regressions(frozen, {("items", "loading_magnitude"): spec})
     assert calls == [spec]
@@ -2157,7 +2170,7 @@ def test_regression_preparation_appends_without_refitting_existing_records(formu
     after = appended.parameters.regressions
     assert [plan.name for plan in after] == ["r0", "r1"]
     assert after[0].design.identical(before.design)
-    assert after[0].design.attrs["resolved_priors"] == before.design.attrs["resolved_priors"]
+    assert after[0].priors is before.priors
     assert_array_equal(after[0].coefficient_positions, before.coefficient_positions)
     for old, new in zip(before.targets, after[0].targets, strict=True):
         assert old.binding_id == new.binding_id
@@ -2292,7 +2305,8 @@ def test_native_residual_prior_and_shared_item_entities_are_retained(formulae):
     plan = model.prepared.parameters.regressions[0]
     assert plan.design.sizes["row"] == 2 and plan.coefficient_positions.shape == (2, 1)
     assert plan.design.attrs["prior_scale_divisors"] == {"x": 10.0}
-    assert plan.design.attrs["residual_sd"] is None
+    assert "residual_sd" not in plan.design.attrs
+    assert plan.residual_sd_block.free_flat.size == 2
     layout = next(layout for layout in plan.blocks if layout.key == "residual_sd")
     assert same_prior(plan.priors[layout.prior_role], prior)
 
@@ -2376,7 +2390,10 @@ def test_public_regression_strings_and_mapping_share_frozen_designs(formulae, cu
         prepared.parameters.regressions, string_model.prepared.parameters.regressions, strict=True
     ):
         xr.testing.assert_equal(actual.design, expected.design)
-        assert actual.design.attrs["noncentered"] == expected.design.attrs["noncentered"]
+        assert [target.noncentered for target in actual.targets] == [
+            target.noncentered for target in expected.targets
+        ]
+        assert actual.blocks[0].noncentered == expected.blocks[0].noncentered
         for name in actual.priors:
             assert same_prior(actual.priors[name], expected.priors[name])
     direct = fc.Model(prepared).build()
@@ -2557,7 +2574,10 @@ def test_native_prior_and_regression_latest_call_wins_for_one_location_side(
     if ordinary_last:
         (location,) = model.prepared.parameters.blocks_by_kind["location"]
         assert same_prior(location.priors["location_positive"], native)
-        assert set(active.design.attrs["resolved_priors"]) == set(active.priors)
+        assert set(active.priors) == {
+            role for block in active.blocks for role in block.prior_shapes
+        }
+        assert all(block.priors is active.priors for block in active.blocks)
     graph = model.build()
     assert len([name for name in graph.named_vars if name == "location"]) == 1
     assert np.isfinite(graph.compile_logp(mode="JAX")(graph.initial_point(random_seed=51)))

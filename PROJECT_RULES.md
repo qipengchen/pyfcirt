@@ -54,9 +54,12 @@ changing a boundary. Update this map in the same change when responsibilities mo
 - `pyfcirt/data/constraints.py` applies the model declarations to concrete
   entities. It resolves pair order, components, anchors, local blocks, slots and
   prior shapes in `Structure` and resizes person-dependent blocks.
-- `pyfcirt/data/regressions.py` owns target discovery, free-role selection,
-  pooling, ordinary prior overrides and fitted regression and DIF declarations
-  in `SpecState`. It aligns predictor rows and replays fitted encoders.
+- `pyfcirt/data/targets.py` owns the target catalogue, selectors, exclusions,
+  active declaration state and fitted binding contracts. It applies ordinary
+  overrides, compacts surviving pools and resizes person-dependent priors.
+- `pyfcirt/data/regressions.py` aligns entities, resolves pools and anchors,
+  checks training rank and binds fitted encoders and laws to concrete targets.
+  It replays frozen predictors and rebinds respondent rows.
 - `pyfcirt/data/parameters.py` compiles `Structure` and `SpecState` into one
   `ParameterPlan` with canonical layouts, native blocks, measurement gathers,
   usage relationships, population bindings and prepared regressions. The plan
@@ -125,7 +128,11 @@ results atomically.
 - `pyfcirt/covariates/specification.py` owns Regression declarations/options and formula
   syntax, including the frozen DIF declarations passed to preparation, independently
   of concrete measurement target indices.
-- `pyfcirt/covariates/design.py` fits/applies Formulae encoders and training transforms.
+- `pyfcirt/covariates/design.py` fits and replays Formulae encoders, including
+  training scales, references, typed categories, column identity and pairwise bases.
+- `pyfcirt/covariates/priors.py` resolves fitted coefficient and residual laws
+  from role defaults and overrides. It owns prior slicing, joint events, DIF
+  strengths and prior eligibility for evidence calculations.
 - `pyfcirt/covariates/pairwise.py` owns the normalized pairwise group prior and its RNG.
 - `pyfcirt/covariates/spike_slab.py` owns the point-zero prior declaration and its native
   indicator and slab nodes.

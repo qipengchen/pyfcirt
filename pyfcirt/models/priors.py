@@ -159,7 +159,9 @@ def _labels(op, count) -> tuple[str, ...]:
 
 
 @dataclass(frozen=True, slots=True)
-class _Template:
+class PriorTemplate:
+    """Validated native batch, event, constant arguments and equality key."""
+
     batch: tuple
     event: tuple
     arguments: tuple
@@ -187,7 +189,7 @@ def _inspect(prior):
     shape = tuple(map(int, shape))
     batch_ndim = len(shape) - op.ndim_supp
     key = op, prior.dtype, batch_size, PriorPreparation.key(values)
-    template = _Template(shape[:batch_ndim], shape[batch_ndim:], values, key)
+    template = PriorTemplate(shape[:batch_ndim], shape[batch_ndim:], values, key)
     if context is not None:
         context.templates[prior] = template
     return template
@@ -257,11 +259,12 @@ def same_prior(left: TensorVariable, right: TensorVariable) -> bool:
     return _inspect(left).key == _inspect(right).key
 
 
-def require_proper(prior: TensorVariable, *, role: str) -> None:
-    """Reject native improper laws where the role requires a proper distribution."""
-    _inspect(prior)
+def require_proper(prior: TensorVariable, *, role: str) -> PriorTemplate:
+    """Return the inspected template after excluding improper native laws."""
+    template = _inspect(prior)
     if isinstance(prior.owner.op, (pm.Flat.rv_type, pm.HalfFlat.rv_type)):
         raise ValueError(f"{role} requires a proper prior")
+    return template
 
 
 def positive_prior_bounds(prior: TensorVariable, *, role: str):

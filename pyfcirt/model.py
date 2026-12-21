@@ -24,7 +24,7 @@ from pyfcirt.analysis import (
 )
 from pyfcirt.analysis.inputs import parameter_point
 from pyfcirt.covariates.specification import dif_declarations, regression_declarations
-from pyfcirt.data import generation, regressions
+from pyfcirt.data import generation, targets
 from pyfcirt.data.inputs import (
     ComparisonColumn,
     FCInput,
@@ -334,7 +334,7 @@ class Model(RuntimeOwner):
         Filter by the level of the predicted parameter or by regression kind.
         Prepare the model before calling this method.
         """
-        return regressions.available_covariate_targets(
+        return targets.available_covariate_targets(
             self.prepared.parameters.spec_state, level=level, kind=kind
         )
 

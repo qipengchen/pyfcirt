@@ -19,10 +19,14 @@ assembles four components. The same preparation path serves `Model.prepare()`.
    person labels, typed identity keys and group positions.
 3. **Parameters.** `models/specification.py` declares roles, domains, defaults
    and identification policy. `data/constraints.py` resolves these rules into
-   a concrete `Structure`. `data/regressions.py` selects free roles and binds
-   pools, prior overrides and fitted regressions in `SpecState`.
-   `covariates/design.py` fits predictor encoders and applies the training
-   transforms. In `data/parameters.py`, `compile_parameters()` produces a
+   a concrete `Structure`. `data/targets.py` selects free roles and maintains
+   the active declarations, pool identities and ordinary overrides in `SpecState`.
+   `data/regressions.py` aligns entities, binds pools and anchors, checks
+   training rank and replays the fitted predictors. `covariates/design.py`
+   fits the Formulae encoder and applies the frozen transformations.
+   `covariates/priors.py` resolves the coefficient and residual laws, including
+   DIF strength, joint events and eligibility for evidence calculations.
+   In `data/parameters.py`, `compile_parameters()` produces a
    `ParameterPlan` with the canonical layouts, native blocks, measurement
    gathers, usage relationships, population bindings and fitted regressions.
 4. **Observations.** `data/encoding.py` encodes normalized rows once. The

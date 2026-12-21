@@ -56,11 +56,6 @@ class ParameterFactory:
         self.blocks = prepared.parameters.blocks_by_kind
         self.bindings = {}
         self.reported = set()
-        self._dif_strengths = {
-            plan.blocks[0].binding_id: plan.dif_strength
-            for plan in prepared.parameters.regressions
-            if plan.dif_strength is not None
-        }
 
     def build(self, kinds, *, regressions=None):
         """Construct each final kind once, using its prepared native blocks."""
@@ -144,7 +139,7 @@ class ParameterFactory:
         """Yield native free draws in each prepared prior group."""
         multiple = block.prior_role_index is not None
         strength, upper = None, None
-        if (spec := self._dif_strengths.get(block.binding_id)) is not None:
+        if (spec := block.dif_strength) is not None:
             upper = spec.upper
             name = f"dif_strength_{block.binding_id}"
             strength = bind_prior(

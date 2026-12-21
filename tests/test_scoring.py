@@ -297,7 +297,7 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
         pytest.fail("Scoring must reuse the measurement plan and fitted formulas")
 
     monkeypatch.setattr(prepare, "compile_parameters", reject_rebuild)
-    monkeypatch.setattr(regressions, "fit_design", reject_rebuild)
+    monkeypatch.setattr("pyfcirt.covariates.design.fit_design", reject_rebuild)
     same_people = reference.score_model(data.responses, parameters=point).prepared
     reused = same_people.parameters.theta_regression.targets[0]
     assert np.shares_memory(original.row_index, reused.row_index)
