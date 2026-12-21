@@ -36,7 +36,7 @@ for counts, proportions, and plots.
 | [`model.add_regressions()`](reference/generated/pyfcirt.Model.add_regressions.md) | Add covariates to trait scores or measurement parameters. |
 | [`model.set_population()`](reference/population.md#register-a-grouped-population) | Register the person table and group-specific trait distributions. |
 | [`model.add_dif_terms()`](reference/dif.md#add-dif-terms) | Add respondent predictors to selected measurement parameters, with hierarchical or fixed-strength shrinkage, or a point-zero spike-and-slab prior (experimental). |
-| [`model.prior_predictive()`](reference/generated/pyfcirt.prior_predictive.md) | Check which response patterns the priors imply before fitting. |
+| [`model.prior_predictive()`](reference/generated/pyfcirt.prior_predictive.md) | Check prior response patterns. Stored results change only after all returned groups pass validation. |
 | [`model.fit()`](reference/generated/pyfcirt.Model.fit.md) | Fit the model and save posterior draws for the selected outputs. Request ordinary log likelihoods with `True` or a sequence of names. |
 
 Ranking models with a `reference_statements` option accept tuples, sets and frozensets. See the [measurement model reference](reference/measurement.md).
@@ -53,7 +53,7 @@ See the [Regression reference](reference/generated/pyfcirt.Regression.md).
 | --- | --- |
 | [`model.posterior_predictive()`](reference/generated/pyfcirt.posterior_predictive.md) | Generate replicated responses to compare with observed answers. |
 | [`fc.predictive_view()`](reference/generated/pyfcirt.predictive_view.md) | Select observed and replicated answers for one block or item. |
-| [`model.chi_ppp()`](reference/generated/pyfcirt.chi_ppp.md) | Run a posterior predictive check for categorical responses using a Pearson discrepancy. |
+| [`model.chi_ppp()`](reference/generated/pyfcirt.chi_ppp.md) | Check categorical responses using a Pearson discrepancy at explicitly labelled posterior states. |
 | [`fc.plot_ppp()`](reference/generated/pyfcirt.plot_ppp.md) | Plot results of the posterior predictive check, with group counts when panels are truncated. |
 | [`model.residuals()`](reference/generated/pyfcirt.residuals.md) | Calculate observed-minus-expected responses for an answered form. |
 
@@ -65,7 +65,7 @@ with `model.idata`.
 
 | API | Purpose |
 | --- | --- |
-| [`model.log_likelihood()`](reference/generated/pyfcirt.log_likelihood.md) | Obtain pointwise log likelihoods for the observed responses. |
+| [`model.log_likelihood()`](reference/generated/pyfcirt.log_likelihood.md) | Obtain pointwise log likelihoods for actual responses, reusing cached factors with verified observation identities. |
 | [`fc.waic()`](reference/generated/pyfcirt.waic.md) | Estimate expected predictive accuracy from pointwise log likelihoods. |
 | [`fc.dic()`](reference/generated/pyfcirt.dic.md) | Compute the deviance information criterion from pointwise log likelihoods. |
 

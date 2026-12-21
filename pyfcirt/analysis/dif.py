@@ -14,11 +14,9 @@ import xarray as xr
 from arviz_stats import bayes_factor as arviz_bayes_factor
 from arviz_stats import eti
 
-from pyfcirt.analysis.output import (
-    final_parameter_sources,
-    measurement_entry_labels,
-    posterior_samples,
-)
+from pyfcirt.analysis.inputs import resolve_runtime, sample_source
+from pyfcirt.analysis.labels import measurement_entry_labels
+from pyfcirt.analysis.samples import SampleSource, final_parameter_sources
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design
 from pyfcirt.covariates.model import effective_coefficients, offset_parameter
@@ -130,22 +128,15 @@ def _profiles(plans, at, contrasts):
     return pairs, encode
 
 
-def _draw_reader(model):
-    from pyfcirt.model import model_runtime
-
-    posterior = posterior_samples(model.idata)
-    fixed = model_runtime(model).fixed_reference
-    prepared = model.prepared
-    sample_dims = ("chain", "draw")
+def _draw_reader(samples: SampleSource):
+    posterior = samples.posterior
     sample_shape = (posterior.sizes["chain"], posterior.sizes["draw"])
     cache = {}
 
     def read(kind, entries):
         if kind not in cache:
-            layout = prepared.parameters.layouts[kind]
-            source, _, dimensions = next(
-                final_parameter_sources(prepared, {kind: layout}, fixed, posterior, sample_dims)
-            )
+            layout = samples.prepared.parameters.layouts[kind]
+            source, _, dimensions = next(final_parameter_sources(samples, {kind: layout}))
             cache[kind] = (
                 source[kind]
                 .transpose(*dimensions, *layout.dims)
@@ -266,23 +257,18 @@ def _bf_fields(posterior, prior):
     return {"BF10": evidence[:, 0], "BF01": evidence[:, 1]}
 
 
-def _bf_prior_reader(model, pairs, *, draws, random_seed):
-    from pyfcirt.model import model_runtime
-
-    if len(pairs) != 1:
-        raise ValueError("Select one categorical contrast to compute Bayes factors")
+def _bf_prior_reader(runtime, *, fixed, draws, random_seed):
     if isinstance(draws, bool) or not isinstance(draws, Integral) or draws < 40:
         raise ValueError("prior_draws must be an integer of at least 40")
     random_seed = validate_seed(random_seed)
-    runtime = model_runtime(model)
-    if runtime.prior_conditioning() != "full prior" or runtime.fixed_reference is not None:
+    if runtime.prior_conditioning() != "full prior" or fixed is not None:
         raise ValueError("Bayes factors require the original calibration fit")
 
     @cache
     def read():
         import pymc as pm
 
-        coefficient = model.build()["regression_coefficient"]
+        coefficient = runtime.bindings.model["regression_coefficient"]
         return pm.draw(coefficient, draws=int(draws), random_seed=random_seed).reshape(draws, -1)
 
     return read
@@ -331,17 +317,16 @@ def summarize_dif(
     pairs, encode = _profiles(
         plans, {} if at is None else at, {} if contrasts is None else contrasts
     )
-    prior_reader = (
-        _bf_prior_reader(
-            model,
-            pairs,
-            draws=prior_draws,
-            random_seed=random_seed,
+    runtime = resolve_runtime(model)
+    fixed = runtime.fixed_reference
+    prior_reader = None
+    if bayes_factor:
+        if len(pairs) != 1:
+            raise ValueError("Select one categorical contrast to compute Bayes factors")
+        prior_reader = _bf_prior_reader(
+            runtime, fixed=fixed, draws=prior_draws, random_seed=random_seed
         )
-        if bayes_factor
-        else None
-    )
-    read = _draw_reader(model)
+    read = _draw_reader(sample_source(model, fixed))
     coefficients = {plan.name: _coefficients(plan, read) for plan in plans}
     results = []
     for kind, bindings in prepared.parameters.person_effect_pools.items():

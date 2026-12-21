@@ -12,8 +12,10 @@ Compare observed and replicated Pearson discrepancies at matched posterior state
 : Fitted MCMC model with observed categorical responses.
 
 `predictions` : xarray.DataTree or None
-: Existing replicas from this fit. If omitted and `draws=None`, stored
-  replicas are reused when available.
+: Existing replicas from this fit, with explicit, nonempty, unique `chain`
+  and `draw` labels. Selected states also carry the paired `source_chain`
+  and `source_draw` labels. If omitted and `draws=None`, stored replicas are
+  reused when available.
 
 `blocks`, `items` : sequence or None
 : Limit the check by block or item ID.

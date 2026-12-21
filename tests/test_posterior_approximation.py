@@ -368,7 +368,8 @@ def test_default_posterior_scoring_updates_jointly_and_reuses_subset(monkeypatch
     masked_name = prior.var_names[0]
     with monkeypatch.context() as patch:
         patch.setattr(
-            "pyfcirt.scoring.scoring.posterior_samples", lambda _: posterior.set_coords(masked_name)
+            "pyfcirt.analysis.inputs.posterior_samples",
+            lambda *a, **k: posterior.set_coords(masked_name),
         )
         with pytest.raises(ValueError, match=r"retain_calibration=True"):
             calibration.posterior_approximation()

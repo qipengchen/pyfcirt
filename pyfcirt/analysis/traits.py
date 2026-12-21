@@ -7,9 +7,9 @@ from typing import TYPE_CHECKING, Literal
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.output import fixed_entries
-from pyfcirt.analysis.summary import summary_options, summary_samples
-from pyfcirt.common.validation import has_labelled_axes
+from pyfcirt.analysis.inputs import resolve_runtime, summary_source
+from pyfcirt.analysis.samples import fixed_entries, select_sample_axes
+from pyfcirt.analysis.summary import summary_options
 
 if TYPE_CHECKING:
     from pyfcirt.model import Model
@@ -98,12 +98,8 @@ def trait_summary(
 
     if type(by_group) is not bool:
         raise TypeError("by_group must be a bool")
-    from pyfcirt.model import Model, model_runtime
-
-    if not isinstance(data, Model):
-        raise TypeError("trait_summary requires the current Model for population layouts")
-    posterior, method = summary_samples(data, idata)
-    prepared = data.prepared
+    source = summary_source(data, resolve_runtime(data), idata)
+    prepared = source.prepared
     if not len(prepared.coords["person"]):
         raise ValueError("Marginal moments require at least one current person")
     options, statistics = summary_options(
@@ -140,29 +136,14 @@ def trait_summary(
             local_positions.reshape(positions.shape),
         )
         required.append("regression_coefficient")
-    fixed = model_runtime(data).fixed_reference
-    nodes = {key: fixed_entries(layouts[key], fixed) for key in required}
+    nodes = {key: fixed_entries(layouts[key], source.fixed) for key in required}
     if coefficient_entries is not None:
         nodes["regression_coefficient"] = tuple(
             value.ravel()[coefficient_entries] for value in nodes["regression_coefficient"]
         )
     # Unknown reference values are zero only for evaluating invariant outputs.
     nodes = {key: (np.where(known, value, 0), known) for key, (value, known) in nodes.items()}
-    coords = selection["coords"] or {}
-    sample_selection = {dim: labels for dim, labels in coords.items() if dim in {"chain", "draw"}}
-    if sample_selection:
-        if not {"chain", "draw"} <= posterior.coords.keys():
-            raise ValueError("Sample selection requires a labelled posterior")
-        # Preserve source labels and transform only the requested joint states.
-        posterior = posterior.sel(sample_selection)
-        # Native scalar selection keeps the label as a coordinate; restore its sample axis.
-        posterior = posterior.expand_dims(
-            [dim for dim in ("chain", "draw") if dim not in posterior.dims]
-        )
-        if any(posterior.sizes[dim] == 0 for dim in ("chain", "draw")):
-            raise ValueError("Sample selection must retain at least one chain and draw")
-        if not has_labelled_axes(posterior, ("chain", "draw")):
-            raise ValueError("Sample selection requires unique chain and draw labels")
+    posterior, coords = select_sample_axes(source.posterior, selection["coords"])
     trait_count = len(prepared.coords["trait"])
     shapes = ((trait_count,), (trait_count,), (trait_count, trait_count))
     names = ("trait_mean", "trait_sd", "trait_correlation")
@@ -186,7 +167,7 @@ def trait_summary(
         combined=False,
         keep_dataset=True,
         sample_dims=[],
-    ).sel({dim: labels for dim, labels in coords.items() if dim not in {"chain", "draw"}})
+    ).sel(coords)
     output_positions = {name: value.values.ravel() for name, value in selectors.data_vars.items()}
     moment_index = {name: index for index, name in enumerate(names)}
     known = [_fixed_moments(prepared, nodes, selected, regression) for selected in indices]
@@ -208,7 +189,7 @@ def trait_summary(
         and not nodes[key][1].all()
         and (key != "covariance" or free_positions.keys() != {"trait_mean"})
     ]
-    if stochastic and method != "mcmc":
+    if stochastic and source.inference_method != "mcmc":
         raise NotImplementedError("Trait summaries require MCMC posterior samples")
     for key in stochastic:
         if key not in posterior:

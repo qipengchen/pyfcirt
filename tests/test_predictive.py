@@ -89,6 +89,28 @@ def test_prior_predictive_is_actual_prior_and_never_posterior(save_responses):
     assert "prior_predictive" in fc.predictive_view(result, item="ordinal")
 
 
+def test_late_unstored_prior_response_failure_preserves_entire_tree(monkeypatch):
+    from pyfcirt.models.assembly import ModelGraph
+
+    model = mixed_model()
+    model.idata["prior"] = xr.Dataset({"previous": 1})
+    model.idata["prior_predictive"] = xr.Dataset({"previous": 2})
+    previous = model.idata
+    before = previous.copy(deep=True)
+    original_draws = ModelGraph.prior_draws
+    dim = model.prepared.batches[-1].obs_dim
+
+    def invalid_responses(self, **kwargs):
+        sampled = original_draws(self, **kwargs)
+        return sampled.assign_coords({dim: [f"wrong-{i}" for i in range(sampled.sizes[dim])]})
+
+    monkeypatch.setattr(ModelGraph, "prior_draws", invalid_responses)
+    with pytest.raises(ValueError, match=f"prior_predictive: output coordinate '{dim}'"):
+        model.prior_predictive(draws=2, random_seed=18, store=True, save_responses=False)
+    assert model.idata is previous
+    xr.testing.assert_identical(model.idata, before)
+
+
 def test_covariate_ancestors_do_not_change_forward_likelihood_given_final_nodes(
     supplied_model, monkeypatch
 ):
@@ -453,7 +475,7 @@ def test_prediction_boolean_controls_are_strict(operation):
 
 
 def test_prediction_requires_genuine_nonempty_sample_axes():
-    from pyfcirt.analysis.output import posterior_samples
+    from pyfcirt.analysis.samples import posterior_samples
 
     cases = [
         xr.DataTree(),
@@ -705,6 +727,71 @@ def test_attachment_checks_full_calibration_conditions_as_well_as_structural_ent
     model.attach_samples(xr.DataTree.from_dict({"posterior": posterior}))
     xr.testing.assert_equal(model.idata["posterior"].to_dataset(), posterior)
     assert model._built is None
+
+
+@pytest.mark.parametrize(
+    ("damage", "message"),
+    [
+        ("conflict", "obs_person_index.*conflicts"),
+        ("missing_origin", "Missing prepared.*obs_person_index"),
+        ("duplicate", "obs"),
+        ("unknown", "obs"),
+        ("float", "string or integer"),
+        ("unlabelled", "obs"),
+        ("transposed", "chain.*draw.*obs"),
+    ],
+)
+def test_complete_likelihood_cache_requires_prepared_observation_identities(
+    supplied_model, damage, message
+):
+    model = supplied_model
+    cache = _complete_likelihood_cache(model)
+    if damage == "conflict":
+        cache = cache.assign_coords(obs_person_index=cache.obs_person_index + 1)
+    elif damage == "missing_origin":
+        cache = cache.drop_vars("obs_person_index")
+    elif damage == "duplicate":
+        cache = cache.isel(obs=[0] * cache.sizes["obs"])
+    elif damage == "unknown":
+        cache = cache.assign_coords(obs=[f"unknown-{i}" for i in range(cache.sizes["obs"])])
+    elif damage == "float":
+        cache = cache.assign_coords(obs=np.arange(cache.sizes["obs"], dtype=float))
+    elif damage == "unlabelled":
+        cache = cache.drop_vars("obs")
+    else:
+        cache = cache.transpose("obs", "chain", "draw")
+    model.idata["log_likelihood"] = cache
+    before = model.idata.copy(deep=True)
+    with pytest.raises(ValueError, match=message):
+        model.log_likelihood(progressbar=False)
+    xr.testing.assert_identical(model.idata, before)
+
+
+def _complete_likelihood_cache(model):
+    posterior = model.idata["posterior"]
+    coords = {"chain": posterior.chain, "draw": posterior.draw, "obs": model.prepared.coords["obs"]}
+    response = xr.DataArray(
+        np.zeros(tuple(map(len, coords.values()))),
+        dims=tuple(coords),
+        coords=coords,
+        attrs={"complete_observations": 1},
+    )
+    return model.prepared.annotate_coordinates(response.to_dataset(name="response")).assign_attrs(
+        posterior_run_id=model.idata.attrs["posterior_run_id"]
+    )
+
+
+def test_complete_likelihood_cache_cannot_supply_actual_responses(supplied_model):
+    from pyfcirt.data.generation import prepare_generation
+
+    schedule = fc.generation_schedule(supplied_model, person_ids=[1, 2])
+    model = fc.Model(prepare_generation(supplied_model.prepared, schedule))
+    model.attach_samples(
+        xr.DataTree.from_dict({"posterior": supplied_model.idata["posterior"].to_dataset()})
+    )
+    model.idata["log_likelihood"] = _complete_likelihood_cache(model)
+    with pytest.raises(ValueError, match="actual observed responses"):
+        model.log_likelihood(store=False, progressbar=False)
 
 
 @pytest.mark.parametrize("complete_cache", [False, True])

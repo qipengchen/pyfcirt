@@ -9,23 +9,18 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from pyfcirt.analysis.description import (
+from pyfcirt.analysis.inputs import resolve_prepared_inputs, resolve_runtime, summary_source
+from pyfcirt.analysis.labels import (
     MEASUREMENT_GROUP,
-    measurement_table,
-    model_response_format,
-)
-from pyfcirt.analysis.output import (
-    compact_indexer,
     comparison_labels,
     entity_labels,
-    entries_by_kind,
-    fixed_entries,
     measurement_entry_labels,
-    posterior_samples,
-    resolve_prepared_inputs,
+    measurement_table,
+    model_response_format,
     response_label,
     response_labels,
 )
+from pyfcirt.analysis.samples import compact_indexer, entries_by_kind, fixed_entries
 from pyfcirt.common.validation import identifiers
 from pyfcirt.data.design import select_units
 from pyfcirt.data.encoding import ResponseEncoding, observed_response_view
@@ -57,7 +52,7 @@ def data_coverage(
     """
     if by not in {"model", "block", "item"}:
         raise ValueError("by must be 'model', 'block' or 'item'")
-    prepared = resolve_prepared_inputs(data)
+    prepared, _, _ = resolve_prepared_inputs(data)
     administration = prepared.observations.administration
     table = measurement_table(prepared)
     group_index = table.index.to_numpy()
@@ -142,7 +137,7 @@ def response_data(
         TypeError: data or its selection inputs have invalid types.
         ValueError: A selection, representation or group table is invalid.
     """
-    prepared = resolve_prepared_inputs(data)
+    prepared, _, _ = resolve_prepared_inputs(data)
     design = prepared.design
     selected = select_units(design, blocks, items)
     modes = representation if isinstance(representation, Mapping) else {}
@@ -317,23 +312,14 @@ def _empty_statistics(options):
     return columns[kind]
 
 
-def summary_samples(model, idata):
-    """Select the saved samples or validate an external trace against this model."""
-    from pyfcirt.model import model_runtime
-
-    if idata is not None:
-        posterior = model_runtime(model).checked_samples(idata)
-    else:
-        idata = model.idata
-        posterior = posterior_samples(idata) if "posterior" in idata else xr.Dataset()
-    return posterior, idata.attrs.get("inference_method", "mcmc")
-
-
-def _entry_tables(prepared, layouts, masks, fields, options, columns, posterior, method, fixed):
+def _entry_tables(source, masks, fields, options, columns):
     """Summarize canonical entries once; labels and usage never identify sample values."""
     from arviz_base import extract
     from arviz_stats import summary
 
+    prepared = source.prepared
+    layouts = prepared.parameters.layouts
+    posterior = source.posterior
     options = dict(options)
     selection = {key: options.pop(key, None) for key in ("var_names", "filter_vars", "coords")}
     allowed = extract(
@@ -383,7 +369,7 @@ def _entry_tables(prepared, layouts, masks, fields, options, columns, posterior,
             positions = np.flatnonzero(mask)
         if not len(positions):
             continue
-        values, known = fixed_entries(layout, fixed)
+        values, known = fixed_entries(layout, source.fixed)
         values, known = values.ravel(), known.ravel()
         tables[name] = pd.DataFrame(
             {field: layout.entry_data[field].values.ravel()[positions] for field in fields},
@@ -395,7 +381,7 @@ def _entry_tables(prepared, layouts, masks, fields, options, columns, posterior,
         free = positions[~known[positions]]
         if not len(free):
             continue
-        if method != "mcmc":
+        if source.inference_method != "mcmc":
             raise NotImplementedError("Coefficient summaries require MCMC posterior samples")
         if name not in posterior:
             raise ValueError(f"Missing required final posterior variable: {name}")
@@ -481,16 +467,13 @@ def coef(
         TypeError: data or the supplied posterior has an invalid type.
         ValueError: The requested component, selections or samples are invalid.
     """
-    from pyfcirt.model import Model, model_runtime
-
-    if not isinstance(data, Model):
-        raise TypeError("coef requires the matching Model and its prepared parameter catalogue")
+    runtime = resolve_runtime(data)
     if component not in {"measurement", "regression"}:
         raise ValueError("component must be measurement or regression")
     if component == "regression" and (blocks is not None or items is not None):
         raise ValueError("blocks/items do not select regression coefficients")
-    posterior, method = summary_samples(data, idata)
-    prepared, design = data.prepared, data.prepared.design
+    source = summary_source(data, runtime, idata)
+    prepared, design = source.prepared, source.prepared.design
     options, columns = summary_options(
         dict(summary_kwargs, var_names=var_names, coords=coords, kind=kind),
         fmt="wide",
@@ -498,7 +481,6 @@ def coef(
         ci_kind=ci_kind,
     )
     layouts = prepared.parameters.layouts
-    runtime = model_runtime(data)
     point_scoring = runtime.point_calibrated
     masks = {}
     for name, layout in layouts.items():
@@ -529,17 +511,7 @@ def coef(
             "scale",
         )
     )
-    entries, formatting = _entry_tables(
-        prepared,
-        layouts,
-        masks,
-        fields,
-        options,
-        columns,
-        posterior,
-        method,
-        runtime.fixed_reference,
-    )
+    entries, formatting = _entry_tables(source, masks, fields, options, columns)
     if entries.empty:
         return pd.DataFrame(
             columns=columns,

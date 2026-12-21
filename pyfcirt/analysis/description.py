@@ -8,33 +8,12 @@ from typing import TYPE_CHECKING, NamedTuple
 import numpy as np
 import pandas as pd
 
-from pyfcirt.analysis.output import fixed_entries, resolve_prepared_inputs
+from pyfcirt.analysis import inputs, labels, samples
 from pyfcirt.models.priors import PriorPreparation, describe_prior
 
 if TYPE_CHECKING:
     from pyfcirt.data.prepare import PreparedData
     from pyfcirt.model import Model
-
-
-def model_response_format(model, response_format):
-    return f"{model} / {response_format}" if response_format else model
-
-
-MEASUREMENT_GROUP = ("channel", "model_response_format", "link", "size", "n_categories")
-
-
-def measurement_table(prepared):
-    design = prepared.design
-    table = pd.DataFrame(
-        prepared.measurement_overview,
-        columns=["size", "link", "link_multiplier", "n_categories", "n_response_categories"],
-    )
-    models, formats = design.unit_models, design.response_formats
-    return table.rename_axis("unit_index").assign(
-        channel=design.unit_channels,
-        unit=design.unit_ids,
-        model_response_format=list(map(model_response_format, models, formats)),
-    )
 
 
 def _value_text(value, *, details=False):
@@ -130,7 +109,7 @@ def _model_laws(prepared, fixed, active, *, details):
     for layout in prepared.parameters.layouts.values():
         owners = layout.entry_data.binding_id.values
         entries_by_binding.update(pd.RangeIndex(len(owners)).groupby(owners))
-        templates[layout.kind] = fixed_entries(layout, fixed)
+        templates[layout.kind] = samples.fixed_entries(layout, fixed)
 
     supplied_covariance = "covariance" in fixed
     for block in prepared.parameters.blocks:
@@ -246,9 +225,7 @@ def model_summary(data: Model | PreparedData, *, details: bool = False) -> str:
         TypeError: If data is neither a Model nor PreparedData.
     """
 
-    from pyfcirt.model import Model, model_runtime
-
-    prepared = resolve_prepared_inputs(data)
+    prepared, fixed, posterior_calibrated = inputs.resolve_prepared_inputs(data)
     design = prepared.design
     unit_ids = design.unit_ids
     models = list(dict.fromkeys(design.unit_models))
@@ -280,7 +257,9 @@ def model_summary(data: Model | PreparedData, *, details: bool = False) -> str:
     )
 
     lines.append("Measurements:")
-    groups = measurement_table(prepared).groupby(list(MEASUREMENT_GROUP), sort=False, dropna=False)
+    groups = labels.measurement_table(prepared).groupby(
+        list(labels.MEASUREMENT_GROUP), sort=False, dropna=False
+    )
     for (channel, response_format, link, size, categories), group in groups:
         noun = "block" if channel == "fc" else "item"
         unit = group.index[0]
@@ -299,9 +278,7 @@ def model_summary(data: Model | PreparedData, *, details: bool = False) -> str:
         if details:
             lines.append("    IDs: " + repr(tuple(group.unit)))
 
-    runtime = model_runtime(data) if isinstance(data, Model) else None
-    fixed = (runtime.fixed_reference if runtime is not None else prepared.fixed_parameters) or {}
-    posterior_calibrated = runtime is not None and runtime.posterior_calibrated
+    fixed = fixed or {}
     if posterior_calibrated:
         lines.append("Calibration: posterior approximation")
     active = []

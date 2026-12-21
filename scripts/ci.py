@@ -10,6 +10,10 @@ DATA = "tests/data/test_*.py"
 DOWNSTREAM = "tests/test_composition.py tests/test_scoring.py tests/test_io.py"
 PREDICTION = "tests/test_predictive.py tests/test_checks.py"
 INFORMATION = "tests/test_information*.py tests/test_reliability.py"
+ANALYSIS_INPUTS = (
+    f"{PREDICTION} {INFORMATION} {DOWNSTREAM} tests/test_summary.py tests/test_dif_evidence.py "
+    "tests/test_simulation.py tests/test_posterior_approximation.py tests/test_model.py"
+)
 MODEL = "tests/models/test_*.py tests/test_distributions.py tests/test_model.py"
 REGRESSION = (
     f"tests/data/test_covariates.py tests/test_summary.py tests/test_priors.py {DOWNSTREAM}"
@@ -20,6 +24,19 @@ RULES = {
     "pyfcirt/data/examples.py": "tests/test_datasets.py tests/test_simulation.py",
     "pyfcirt/data/regressions.py": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
     "pyfcirt/config.py": f"{MODEL} {REGRESSION}",
+    "pyfcirt/analysis/samples.py": ANALYSIS_INPUTS,
+    "pyfcirt/analysis/inputs.py": ANALYSIS_INPUTS,
+    "pyfcirt/analysis/publication.py": (
+        f"{PREDICTION} {DOWNSTREAM} tests/test_model.py tests/test_gtum_blackjax.py "
+        "tests/test_simulation.py tests/test_information.py tests/test_model_comparison.py"
+    ),
+    "pyfcirt/analysis/labels.py": (
+        "tests/test_summary.py tests/test_dif_evidence.py tests/test_plotting.py "
+        "tests/data/test_comparisons.py"
+    ),
+    "pyfcirt/analysis/output.py": "tests/test_summary.py",
+    "pyfcirt/analysis/description.py": "tests/test_summary.py",
+    "pyfcirt/analysis/dif.py": "tests/test_dif_evidence.py tests/data/test_covariates.py",
     "pyfcirt/analysis/summary.py": "tests/test_summary.py tests/test_checks.py",
     "pyfcirt/analysis/traits.py": "tests/test_summary.py",
     "pyfcirt/analysis/prediction.py": (
@@ -37,7 +54,6 @@ RULES = {
     "pyfcirt/models/thurstonian/gtum.py": (
         f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_gtum_*.py"
     ),
-    "pyfcirt/analysis/output.py": f"{DOWNSTREAM} {PREDICTION} tests/test_model.py",
     "pyfcirt/model.py": f"{MODEL} {DOWNSTREAM} {PREDICTION} tests/test_summary.py",
     "pyfcirt/__init__.py": f"{MODEL} {DOWNSTREAM} {PREDICTION} tests/test_summary.py",
     "pyfcirt/simulation.py": "tests/test_simulation.py tests/test_datasets.py",
@@ -65,7 +81,12 @@ CI_FILES = {
 R_API_FILES = {
     "pyfcirt/__init__.py",
     "pyfcirt/model.py",
+    "pyfcirt/analysis/samples.py",
+    "pyfcirt/analysis/publication.py",
+    "pyfcirt/analysis/inputs.py",
+    "pyfcirt/analysis/labels.py",
     "pyfcirt/analysis/output.py",
+    "pyfcirt/analysis/prediction.py",
     "pyfcirt/analysis/summary.py",
     "pyfcirt/analysis/dif.py",
     "pyfcirt/analysis/description.py",
@@ -150,7 +171,7 @@ def select(root, changes, *, full=False):
                     plan["fallback"].append(f"Missing test mapping {pattern} for {name}")
                 tests.update(p.relative_to(root).as_posix() for p in matches if p.is_file())
             reason = "declared owner and downstream tests"
-        elif name.startswith("docs/") or name == "README.md":
+        elif name.startswith("docs/") or name in {"README.md", "PROJECT_RULES.md"}:
             reason = "documentation syntax and local links only"
             if path.is_file() and path.suffix in {".md", ".ipynb"}:
                 docs.add(name)

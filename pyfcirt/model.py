@@ -23,15 +23,15 @@ from pyfcirt.analysis import (
     summary,
     traits,
 )
-from pyfcirt.analysis.output import (
+from pyfcirt.analysis.inputs import parameter_point
+from pyfcirt.analysis.publication import (
     POSTERIOR_DEPENDENT_GROUPS,
     finalize_samples,
-    parameter_point,
-    posterior_samples,
     prepare_outputs,
     replace_output_groups,
     validate_attached_samples,
 )
+from pyfcirt.analysis.samples import posterior_samples
 from pyfcirt.covariates.specification import dif_declarations, regression_declarations
 from pyfcirt.data import generation, regressions
 from pyfcirt.data.inputs import (
@@ -42,7 +42,6 @@ from pyfcirt.data.inputs import (
 )
 from pyfcirt.data.prepare import PreparedData, prepare_priors, prepare_regressions
 from pyfcirt.models.assembly import ModelGraph
-from pyfcirt.models.population import population_output_attrs
 from pyfcirt.models.priors import PriorPreparation
 from pyfcirt.models.specification import PopulationSpec
 from pyfcirt.scoring import scoring
@@ -200,7 +199,6 @@ class Model:
             if calibration.point_source is not None:
                 idata.attrs["point_source"] = calibration.point_source
         person_snapshot = None if person_data is None else person_data.copy(deep=True)
-        self._output_attrs = population_output_attrs(len(prepared.cohort.people))
         self._idata, self._prepared, self._person_data = idata, prepared, person_snapshot
         self._pending_inputs.clear()
         self._pending_population = None
@@ -321,7 +319,7 @@ class Model:
                 if name in idata and (name == "sample_stats" or name not in self.idata)
             },
             attrs=attrs,
-            verified_posterior=posterior,
+            verified_groups={"posterior": posterior},
             posterior_batch_verified=(
                 assume_same_batch or idata.attrs.get("scoring_batch_identity") is not None
             ),
@@ -747,12 +745,11 @@ class ModelRuntime:
             raise ValueError("Recursive scoring samples require the calibration_evidence group")
         return posterior
 
-    def publish_outputs(self, groups, **options) -> None:
+    def publish_outputs(self, groups=None, **options) -> None:
         self._model._idata = prepare_outputs(
             self._model.prepared,
             self._model.idata,
             groups,
-            variable_attrs=self._model._output_attrs,
             **options,
         )
 
@@ -767,7 +764,6 @@ class ModelRuntime:
                     self._model.prepared
                 ),
             },
-            variable_attrs=self._model._output_attrs,
         )
         return self._model.idata
 

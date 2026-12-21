@@ -13,12 +13,13 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from pyfcirt.analysis.output import (
+from pyfcirt.analysis.inputs import resolve_runtime
+from pyfcirt.analysis.publication import pool_log_likelihood, prepare_output
+from pyfcirt.analysis.samples import (
     matches_cached_samples,
-    pool_log_likelihood,
     posterior_samples,
-    prepare_output,
     source_coords,
+    take_states,
 )
 from pyfcirt.common.validation import has_labelled_axes, validate_seed
 from pyfcirt.data.design import select_units
@@ -57,21 +58,6 @@ def _select_states(posterior: xr.Dataset, draws: int | None, seed) -> xr.Dataset
         )
     )
     return take_states(posterior, chain * per_chain + draw, chains=[0], draws=np.arange(draws))
-
-
-def take_states(posterior, positions, *, chains, draws):
-    """Select the stacked sample axis and keep its original labels."""
-    selected = posterior.stack(state=("chain", "draw"), create_index=False).isel(state=positions)
-    return (
-        selected.assign_coords(
-            state=draws,
-            source_chain=selected.variables["chain"],
-            source_draw=selected.variables["draw"],
-        )
-        .drop_vars(["chain", "draw"])
-        .rename(state="draw")
-        .expand_dims(chain=chains)
-    )
 
 
 def native_forward(
@@ -113,11 +99,8 @@ def native_forward(
     return sampled.assign_coords(source_coords(final))
 
 
-def _prediction_result(model, groups, *, source, attrs, store, save_responses=True):
+def _prediction_result(prepared, runtime, groups, *, source, attrs, store, save_responses=True):
     """Publish prepared observations and support with prior or posterior predictions."""
-    from pyfcirt.model import model_runtime
-
-    prepared = model.prepared
     predictive = f"{source}_predictive"
     for dataset in groups.values():
         dataset.attrs = dict(attrs)
@@ -125,9 +108,18 @@ def _prediction_result(model, groups, *, source, attrs, store, save_responses=Tr
     names = [name for name in groups[predictive] if name in observed]
     if names:
         groups["observed_data"] = observed[names]
-    stored = set()
+    candidates = {name: prepare_output(prepared, dataset, name) for name, dataset in groups.items()}
+    metadata = prepared.result_metadata
+    design = metadata["design"]
+    support = {
+        path: dataset for path, dataset in metadata.items() if path.startswith("response_support/")
+    }
+    support["design"] = design[["unit_block", "unit_item", "obs_unit", "obs_batch"]].assign_coords(
+        block=design.block, item=design.item
+    )
+    result = xr.DataTree.from_dict(candidates | support, name=f"{source}_prediction")
     if store:
-        selected = groups if save_responses else {"prior": groups["prior"]}
+        selected = candidates if save_responses else {"prior": candidates["prior"]}
         remove = (
             ("prior", predictive)
             if source == "prior"
@@ -139,34 +131,15 @@ def _prediction_result(model, groups, *, source, attrs, store, save_responses=Tr
                 "discrepancy",
             )
         )
-        model_runtime(model).publish_outputs(selected, remove=remove)
-        stored = selected.keys()
-    groups = {
-        name: model.idata[name].to_dataset()
-        if name in stored
-        else prepare_output(prepared, ds, name)
-        for name, ds in groups.items()
-    }
-    metadata = prepared.result_metadata
-    design = metadata["design"]
-    groups["design"] = design[["unit_block", "unit_item", "obs_unit", "obs_batch"]].assign_coords(
-        block=design.block, item=design.item
-    )
-    groups.update(
-        (path, support)
-        for path, support in metadata.items()
-        if path.startswith("response_support/")
-    )
-    return xr.DataTree.from_dict(groups, name=f"{source}_prediction")
+        runtime.publish_outputs(verified_groups=selected, remove=remove)
+    return result
 
 
-def sample_responses(model, posterior, batches, outputs, *, draws, seed, progressbar):
+def sample_responses(runtime, posterior, batches, outputs, *, run, draws, seed, progressbar):
     """Draw selected response RVs and graph outputs at validated posterior states."""
-    from pyfcirt.model import model_runtime
-
     response_names = [batch.response_name for batch in batches]
     evaluated = native_forward(
-        model_runtime(model).bindings,
+        runtime.bindings,
         posterior,
         [*response_names, *outputs],
         sample_names=response_names,
@@ -178,8 +151,8 @@ def sample_responses(model, posterior, batches, outputs, *, draws, seed, progres
         prediction_run_id=uuid4().hex,
         posterior_selection="all" if draws is None else "balanced random without replacement",
     )
-    if "posterior_run_id" in model.idata.attrs:
-        attrs["posterior_run_id"] = model.idata.attrs["posterior_run_id"]
+    if run is not None:
+        attrs["posterior_run_id"] = run
     evaluated.attrs = attrs
     return evaluated
 
@@ -198,6 +171,7 @@ def posterior_predictive(
         raise TypeError("include_probabilities and store must be boolean")
     seed = validate_seed(random_seed)
     posterior = posterior_samples(model.idata, mcmc=True)
+    runtime = resolve_runtime(model)
     batches = model.prepared.batches
     optional = {}
     if include_probabilities:
@@ -209,31 +183,32 @@ def posterior_predictive(
             )
             optional.setdefault(group, []).extend(batch.distribution_names)
     evaluated = sample_responses(
-        model,
+        runtime,
         posterior,
         batches,
         [name for names in optional.values() for name in names],
+        run=model.idata.attrs.get("posterior_run_id"),
         draws=draws,
         seed=seed,
         progressbar=progressbar,
     )
     groups = {"posterior_predictive": evaluated[[batch.response_name for batch in batches]]}
     groups.update({group: evaluated[names] for group, names in optional.items()})
-    return _prediction_result(model, groups, source="posterior", attrs=evaluated.attrs, store=store)
+    return _prediction_result(
+        model.prepared, runtime, groups, source="posterior", attrs=evaluated.attrs, store=store
+    )
 
 
 def prior_predictive(
     model: Model, *, draws=500, random_seed=None, save_responses=False, store=True
 ) -> xr.DataTree:
     """Sample actual parameter and response priors, excluding calibration auxiliaries."""
-    from pyfcirt.model import model_runtime
-
     if isinstance(draws, (bool, np.bool_)) or not isinstance(draws, Integral) or draws <= 0:
         raise ValueError("draws must be a positive integer")
     if not isinstance(save_responses, bool) or not isinstance(store, bool):
         raise TypeError("save_responses and store must be boolean")
     seed = validate_seed(random_seed)
-    runtime = model_runtime(model)
+    runtime = resolve_runtime(model)
     conditioning = runtime.prior_conditioning()
     bindings = runtime.bindings.evaluation()
     response_names = [batch.response_name for batch in model.prepared.batches]
@@ -241,7 +216,8 @@ def prior_predictive(
     sampled = bindings.prior_draws(draws=int(draws), random_seed=seed)
     groups = dict(prior=sampled[parameter_names], prior_predictive=sampled[response_names])
     return _prediction_result(
-        model,
+        model.prepared,
+        runtime,
         groups,
         source="prior",
         attrs={"conditioning": conditioning},
@@ -258,37 +234,34 @@ def response_log_densities(bindings, posterior, batches, *, progressbar):
 
 def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArray:
     """Evaluate missing marginal factors at the current posterior's final nodes."""
-    from pyfcirt.model import model_runtime
-
     if not isinstance(store, bool):
         raise TypeError("store must be boolean")
     posterior = posterior_samples(model.idata, mcmc=True)
     prepared = model.prepared
+    batches = prepared.batches
+    if not batches or any(batch.y is None for batch in batches):
+        raise ValueError("Log likelihood requires actual observed responses")
     obs = pd.Index(prepared.coords["obs"])
     cached = positions = None
     run = model.idata.attrs.get("posterior_run_id")
     group = model.idata.get("log_likelihood")
     stored = group.data_vars.get("response") if group is not None else None
-    if (
-        stored is not None
-        and matches_cached_samples(stored, posterior, run, group.attrs.get("posterior_run_id"))
-        and has_labelled_axes(stored, ("obs",))
+    if stored is not None and matches_cached_samples(
+        stored, posterior, run, group.attrs.get("posterior_run_id")
     ):
+        if stored.dims != ("chain", "draw", "obs") or not has_labelled_axes(stored, ("obs",)):
+            raise ValueError("Cached response requires labelled, unique chain, draw and obs axes")
+        checked = prepare_output(prepared, group.to_dataset(), "log_likelihood", attached=True)
+        stored = checked["response"]
         labels = stored.indexes["obs"]
         if stored.attrs.get("complete_observations", False) and labels.equals(obs):
             return stored
-        known = obs.get_indexer(labels)
-        if (known >= 0).all():
-            positions = np.full(len(obs), -1, dtype=np.intp)
-            positions[known] = np.arange(len(known), dtype=np.intp)
-            cached = stored.reset_coords(drop=True)
-    batches = prepared.batches
-    if not batches or any(batch.y is None for batch in batches):
-        raise ValueError("Log likelihood requires actual observed responses")
+        positions = labels.get_indexer(obs)
+        cached = stored.reset_coords(drop=True)
     missing = [
         batch for batch in batches if positions is None or (positions[batch.obs_slice] < 0).any()
     ]
-    runtime = model_runtime(model)
+    runtime = resolve_runtime(model)
     values = (
         response_log_densities(runtime.bindings, posterior, missing, progressbar=progressbar)
         if missing

@@ -19,7 +19,7 @@ from pytensor.graph.replace import graph_replace, vectorize_graph
 from pytensor.graph.traversal import ancestors
 from scipy.special import ndtr
 
-from pyfcirt.analysis.output import posterior_samples
+from pyfcirt.analysis.samples import posterior_samples
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.models.priors import default_transform
 

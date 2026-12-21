@@ -11,7 +11,7 @@ import jax.numpy as jnp
 import xarray as xr
 from numpy.typing import ArrayLike
 
-from pyfcirt.analysis.output import posterior_samples, read_parameter_point
+from pyfcirt.analysis.inputs import read_parameter_point, sample_source
 from pyfcirt.analysis.prediction import jax_key, native_forward
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.data.generation import (
@@ -96,7 +96,13 @@ def simulate(
         runtime = model_runtime(model)
         prepared = model.prepared
         point, selected_draw = _generation_point(
-            model, source, parameters, draw, selection, existing_people=administration is None
+            model,
+            runtime,
+            source,
+            parameters,
+            draw,
+            selection,
+            existing_people=administration is None,
         )
         if source == "prior":
             runtime.prior_conditioning()
@@ -151,13 +157,12 @@ def simulate(
     return result
 
 
-def _generation_point(model, source, parameters, draw, selection, *, existing_people):
+def _generation_point(model, runtime, source, parameters, draw, selection, *, existing_people):
     """Select and align the supplied point or one actual posterior draw."""
-    from pyfcirt.model import model_runtime
-
     point = selected_draw = None
     if source == "posterior":
-        posterior = posterior_samples(model.idata)
+        samples = sample_source(model, runtime.fixed_reference)
+        posterior = samples.posterior
         if draw is None:
             index = int(
                 jax.random.randint(
@@ -168,9 +173,7 @@ def _generation_point(model, source, parameters, draw, selection, *, existing_pe
                 posterior.chain.values[index // posterior.sizes["draw"]],
                 posterior.draw.values[index % posterior.sizes["draw"]],
             )
-        point = read_parameter_point(
-            model, posterior=posterior, draw=draw, include_person=existing_people
-        )
+        point = read_parameter_point(samples, draw=draw, include_person=existing_people)
         selected_draw = tuple(draw)
     elif source == "fixed":
         point = simulation_parameter_point(model.prepared, parameters)
@@ -178,7 +181,7 @@ def _generation_point(model, source, parameters, draw, selection, *, existing_pe
             point = validate_parameters(
                 model.prepared,
                 point,
-                fixed_parameters=model_runtime(model).fixed_reference,
+                fixed_parameters=runtime.fixed_reference,
                 include_theta=True,
             )
 

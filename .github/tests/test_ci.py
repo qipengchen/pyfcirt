@@ -41,6 +41,25 @@ class CITests(unittest.TestCase):
                 self.assertEqual(bool(plan["fallback"]), fallback)
                 self.assertFalse(plan["package"])
 
+    def test_analysis_owners_select_direct_and_downstream_tests(self):
+        cases = {
+            "samples": {"summary", "checks", "predictive", "posterior_approximation", "io"},
+            "publication": {"predictive", "model", "gtum_blackjax", "information", "io"},
+            "inputs": {"summary", "information", "dif_evidence", "scoring", "simulation"},
+            "labels": {"summary", "dif_evidence", "plotting"},
+            "output": {"summary"},
+        }
+        for module, required in cases.items():
+            with self.subTest(module=module):
+                plan = ci.select(
+                    ROOT, [("M", f"pyfcirt/analysis/{module}.py"), ("M", "PROJECT_RULES.md")]
+                )
+                self.assertFalse(plan["full"], plan["fallback"])
+                self.assertEqual(plan["docs"], ["PROJECT_RULES.md"])
+                self.assertTrue(
+                    {f"tests/test_{name}.py" for name in required} <= set(plan["tests"])
+                )
+
     def test_shared_data_includes_downstream_without_full(self):
         plan = ci.select(ROOT, [("M", "pyfcirt/data/prepare.py")])
         for name in (
@@ -91,7 +110,12 @@ class CITests(unittest.TestCase):
             "r/pyfcirt/tests/tirt.R",
             "pyfcirt/__init__.py",
             "pyfcirt/model.py",
+            "pyfcirt/analysis/samples.py",
+            "pyfcirt/analysis/publication.py",
+            "pyfcirt/analysis/inputs.py",
+            "pyfcirt/analysis/labels.py",
             "pyfcirt/analysis/output.py",
+            "pyfcirt/analysis/prediction.py",
             "pyfcirt/analysis/summary.py",
             "pyfcirt/analysis/dif.py",
             "pyfcirt/analysis/description.py",

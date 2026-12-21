@@ -237,6 +237,8 @@ def test_information_point_rejects_conflicting_source_and_malformed_theta(suppli
     import pyfcirt as fc
     from pyfcirt.analysis.information import parameter_point_for_information
 
+    runtime = model_runtime(supplied_model)
+
     point = fc.parameter_point(supplied_model)
     for parameters, draw, theta, exception, message in [
         (point, ("supplied", 3), None, ValueError, "mutually exclusive"),
@@ -276,9 +278,9 @@ def test_information_point_rejects_conflicting_source_and_malformed_theta(suppli
         ),
     ]:
         with pytest.raises(exception, match=message):
-            parameter_point_for_information(supplied_model, parameters, draw, theta)
+            parameter_point_for_information(supplied_model, runtime, parameters, draw, theta)
     reordered = point.theta.sel(person=np.array([2, 1], dtype=object)).transpose()
-    actual = parameter_point_for_information(supplied_model, point, None, reordered)
+    actual = parameter_point_for_information(supplied_model, runtime, point, None, reordered)
     xr.testing.assert_identical(actual.theta, point.theta)
 
 

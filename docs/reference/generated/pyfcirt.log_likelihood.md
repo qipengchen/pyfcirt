@@ -26,6 +26,11 @@ xarray.DataArray
 
 ## Notes
 
+Cache reuse requires the current posterior run and its full chain and draw
+labels. Even a complete cache requires actual responses. A matching cache with
+malformed dimensions, duplicate or unknown observation labels, or missing or
+conflicting observation origins raises `ValueError` before any results are stored.
+
 Likelihood is conditional on the fitted parameters and person traits. TIRTRank returns the observed event's marginal log probability, while ordinary pair models return their comparison factors. Compare criteria only for the same observations and observation unit.
 
 ## Examples

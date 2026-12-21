@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import pandas as pd
 import xarray as xr
 
-from pyfcirt.analysis.output import parameter_point, posterior_samples, read_parameter_point
+from pyfcirt.analysis.inputs import read_parameter_point, sample_source
 from pyfcirt.data.prepare import Calibration, prepare_scoring
 from pyfcirt.models.assembly import ModelGraph
 from pyfcirt.scoring.approximation import PosteriorApproximation
@@ -47,7 +47,8 @@ def posterior_approximation(
             transforms = previous.transforms
     bindings = state.bindings
     native, dependencies = bindings.calibration_source()
-    posterior = posterior_samples(model.idata)
+    source = sample_source(model, state.fixed)
+    posterior = source.posterior
     if var_names is None:
         var_names = bindings.calibration_groups(native, dependencies)
         if not var_names:
@@ -71,7 +72,7 @@ def posterior_approximation(
         eligible=set().union(*dependencies.values()),
     )
     finals, free = bindings.calibration_complement(native, dependencies, approximation.var_names)
-    point = read_parameter_point(model, posterior=posterior, names=sorted(finals))
+    point = read_parameter_point(source, names=sorted(finals))
     fixed = state.fixed
     if fixed is not None:
         free -= fixed.data_vars.keys()
@@ -120,10 +121,16 @@ def score_model(
             raise ValueError("approximation requires posterior calibration")
         if parameters is not None:
             fixed, point_source = parameters, "explicit_parameters"
-        elif (fixed := model_runtime(reference).scoring_point_reference()) is not None:
-            point_source = "fixed_parameters"
         else:
-            fixed, point_source = parameter_point(reference, include_person=False), "posterior_mean"
+            runtime = model_runtime(reference)
+            fixed = runtime.scoring_point_reference()
+            if fixed is not None:
+                point_source = "fixed_parameters"
+            else:
+                fixed = read_parameter_point(
+                    sample_source(reference, runtime.fixed_reference), include_person=False
+                )
+                point_source = "posterior_mean"
         conditioning = Calibration(fixed, "fixed_final_point", point_source)
     elif calibration == "posterior":
         if parameters is not None:

@@ -128,13 +128,23 @@ results atomically.
 
 ### Results and analysis
 
-- `pyfcirt/analysis/output.py` resolves analysis inputs and owns validated posterior access, final
-  parameter sources, labelled draw selection, point extraction and validated
-  result-tree construction. It projects prepared entry labels, provides shared
-  result and sample-coordinate helpers, and builds replacements for
-  posterior-dependent results. ModelRuntime publishes the validated tree.
+- `pyfcirt/analysis/samples.py` owns model-independent posterior validation,
+  labelled sample selection, provenance matching, final parameter sources and
+  structural fixed entries. `SampleSource` carries the prepared layouts, draws,
+  fixed reference and inference method for one operation.
+- `pyfcirt/analysis/publication.py` validates attached samples and result groups,
+  pools likelihood batches and constructs complete replacement trees.
+  ModelRuntime publishes the validated tree.
+- `pyfcirt/analysis/inputs.py` is the sole runtime import boundary from analysis
+  to the model. It resolves prepared data, calibration references and current or
+  external samples, and extracts labelled final parameter points.
+- `pyfcirt/analysis/labels.py` projects prepared measurement, response and entity
+  identities into display labels and measurement overview tables.
+- `pyfcirt/analysis/output.py` selects posterior entries for the R interface
+  and exports coordinate labels without losing integer precision.
 - `pyfcirt/analysis/prediction.py` evaluates retained expressions for prediction
-  and pooled marginal response log likelihood.
+  and marginal response log likelihood. It checks cache eligibility and builds
+  the complete prediction before requesting storage of the selected groups.
 - `pyfcirt/analysis/summary.py` presents data and response summaries and coefficient
   statistics using existing entries, usage relationships and native ArviZ.
 - `pyfcirt/analysis/description.py` renders text descriptions of the prepared model and priors.

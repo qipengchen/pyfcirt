@@ -1014,9 +1014,9 @@ def test_trait_summary_transforms_each_draw_before_native_statistics(
     monkeypatch.setattr(
         fc, "parameter_point", lambda *a, **k: pytest.fail("summary used point means")
     )
-    import pyfcirt.analysis.output as output
+    from pyfcirt.analysis import inputs
 
-    monkeypatch.setattr(output, "read_parameter_point", lambda *a, **k: pytest.fail("point means"))
+    monkeypatch.setattr(inputs, "read_parameter_point", lambda *a, **k: pytest.fail("point means"))
     draws = _reference_trait_draws(values, grouped=True, regression=regression, by_group=by_group)
     expected = azs.summary(
         draws, fmt="xarray", kind="stats", ci_prob=0.95, ci_kind="hdi", round_to="none"
@@ -2078,7 +2078,7 @@ def test_r_posterior_label_export_roundtrips_large_integers_and_literal_strings(
     [((None, None), ""), ((None, "A"), "A (worst)"), (("A", None), "A (best)")],
 )
 def test_response_label_formats_partial_best_worst_choices(value, label):
-    from pyfcirt.analysis.output import response_label
+    from pyfcirt.analysis.labels import response_label
 
     assert response_label(value) == label
 

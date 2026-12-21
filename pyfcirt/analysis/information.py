@@ -12,7 +12,7 @@ import xarray as xr
 from jax.scipy.special import polygamma
 from rich.progress import track
 
-from pyfcirt.analysis.output import read_parameter_point
+from pyfcirt.analysis.inputs import read_parameter_point, resolve_runtime, sample_source
 
 FISHER_BATCH_SIZE = 64
 
@@ -141,20 +141,19 @@ def _aggregate_information(matrices, person, unit, *, n_persons, n_units):
     return block, block.sum(axis=1)
 
 
-def parameter_point_for_information(model, parameters, draw, theta, *, posterior=None):
+def parameter_point_for_information(model, runtime, parameters, draw, theta, *, mcmc=False):
     from pyfcirt.data.validation import constrain_parameter_point, validate_parameters
-    from pyfcirt.model import model_runtime
 
     if parameters is not None and draw is not None:
         raise ValueError("parameters and draw are mutually exclusive")
-    fixed = model_runtime(model).fixed_reference
     if parameters is None:
-        point = read_parameter_point(model, posterior=posterior, draw=draw, theta=theta)
-        return constrain_parameter_point(point, model.prepared.parameters.layouts, fixed)
+        source = sample_source(model, runtime.fixed_reference, mcmc=mcmc)
+        point = read_parameter_point(source, draw=draw, theta=theta)
+        return constrain_parameter_point(point, source.prepared.parameters.layouts, source.fixed)
     return validate_parameters(
         model.prepared,
         parameters,
-        fixed_parameters=fixed,
+        fixed_parameters=runtime.fixed_reference,
         include_theta=True,
         theta=theta,
     )
@@ -177,12 +176,11 @@ def information(
     An explicit parameter point supports upstream MAP/VI/SMC analyses without
     introducing an estimator adapter or interpreting optimizer-space covariance.
     """
-    from pyfcirt.model import model_runtime
 
     if not isinstance(include_intermediates, bool) or not isinstance(store, bool):
         raise TypeError("include_intermediates and store must be boolean")
-    point = parameter_point_for_information(model, parameters, draw, theta)
-    runtime = model_runtime(model)
+    runtime = resolve_runtime(model)
+    point = parameter_point_for_information(model, runtime, parameters, draw, theta)
     built = runtime.bindings
     prepared = built.prepared
     trait_count = len(prepared.coords["trait"])

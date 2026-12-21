@@ -10,15 +10,18 @@ import jax.numpy as jnp
 import numpy as np
 import xarray as xr
 
-from pyfcirt.analysis.output import (
+from pyfcirt.analysis.inputs import resolve_runtime
+from pyfcirt.analysis.prediction import native_forward, sample_responses
+from pyfcirt.analysis.publication import prepare_output
+from pyfcirt.analysis.samples import (
+    SAMPLE_AXES,
     SOURCE_COORDS,
     matches_cached_samples,
     posterior_samples,
-    prepare_output,
     source_coords,
+    take_states,
 )
-from pyfcirt.analysis.prediction import native_forward, sample_responses, take_states
-from pyfcirt.common.validation import validate_seed
+from pyfcirt.common.validation import has_labelled_axes, validate_seed
 
 
 def _prediction_states(model, predictions):
@@ -32,6 +35,8 @@ def _prediction_states(model, predictions):
         raise ValueError("Predictions must declare posterior_run_id")
     if replicas.attrs["posterior_run_id"] != run:
         raise ValueError("Predictions belong to a different posterior operation")
+    if not has_labelled_axes(replicas, SAMPLE_AXES):
+        raise ValueError("Prediction sample labels must be explicit and unique")
     sources = source_coords(replicas)
     positions = None
     if sources:
@@ -148,11 +153,9 @@ def _grouping(prepared, groupby, selected):
 
 
 def _pearson_event_terms(
-    model, batches, posterior, replicas, probabilities, *, positions, native_logs, progressbar
+    runtime, batches, posterior, replicas, probabilities, *, positions, native_logs, progressbar
 ):
     """Gather matched event terms, evaluating missing log probabilities in one call."""
-    from pyfcirt.model import model_runtime
-
     terms, missing = [None] * len(batches), {}
     for index, batch in enumerate(batches):
         replicated = replicas[batch.response_name]
@@ -182,7 +185,7 @@ def _pearson_event_terms(
                     posterior, positions, chains=replicas.chain.values, draws=replicas.draw.values
                 )
             evaluated = native_forward(
-                model_runtime(model).bindings, posterior, missing, progressbar=progressbar
+                runtime.bindings, posterior, missing, progressbar=progressbar
             )
         for name, (index, batch, codes) in missing.items():
             log_p = evaluated[name].transpose("chain", "draw", batch.obs_dim, batch.category_dim)
@@ -229,7 +232,6 @@ def chi_ppp(
         NotImplementedError: If selected responses are Beta or posterior draws are not MCMC.
     """
     from pyfcirt.data.design import select_units
-    from pyfcirt.model import model_runtime
 
     prepared = model.prepared
     design = prepared.design
@@ -258,16 +260,18 @@ def chi_ppp(
         raise ValueError("draws cannot select states again when predictions are supplied")
     if predictions is None and draws is None and "posterior_predictive" in model.idata:
         predictions = model.idata
+    runtime = resolve_runtime(model)
     fresh = predictions is None
     positions = None
     if fresh:
         seed = validate_seed(random_seed)
         posterior = posterior_samples(model.idata, mcmc=True)
         replicas = sample_responses(
-            model,
+            runtime,
             posterior,
             batches,
             [batch.log_probability_name for batch in batches],
+            run=model.idata.attrs.get("posterior_run_id"),
             draws=draws,
             seed=seed,
             progressbar=progressbar,
@@ -283,7 +287,7 @@ def chi_ppp(
         if probabilities is not None:
             probabilities = prepare_output(prepared, probabilities, "response_probabilities")
     log_terms = _pearson_event_terms(
-        model,
+        runtime,
         batches,
         posterior,
         replicas,
@@ -368,9 +372,7 @@ def chi_ppp(
                 },
                 attrs=result.attrs,
             )
-        model_runtime(model).publish_outputs(
-            groups, remove=("posterior_predictive_checks", "discrepancy")
-        )
+        runtime.publish_outputs(groups, remove=("posterior_predictive_checks", "discrepancy"))
     return result
 
 
@@ -418,7 +420,6 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
         ValueError: If observed responses or usable posterior samples are missing.
         NotImplementedError: If the posterior was obtained by a method other than MCMC.
     """
-    from pyfcirt.model import model_runtime
 
     posterior = posterior_samples(model.idata, mcmc=True)
     prepared = model.prepared
@@ -434,7 +435,7 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
     if missing := [name for name in expected if name not in evaluated]:
         evaluated.update(
             native_forward(
-                model_runtime(model).bindings, posterior, missing, progressbar=progressbar
+                resolve_runtime(model).bindings, posterior, missing, progressbar=progressbar
             ).data_vars
         )
     result = {}

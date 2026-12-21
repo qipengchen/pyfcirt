@@ -284,6 +284,7 @@ def test_prediction_operation_and_source_label_guards(supplied_model):
         ("unknown_source", "source labels"),
         ("probability_run", "different prediction_run_id"),
         ("probability_labels", "different sample labels"),
+        ("implicit_draw", "explicit and unique"),
     ]:
         changed = predictions.copy(deep=True)
         replicas = changed["posterior_predictive"].to_dataset()
@@ -307,6 +308,8 @@ def test_prediction_operation_and_source_label_guards(supplied_model):
             replicas = replicas.assign_coords(source_draw=("draw", [3, 999]))
         elif case == "probability_run":
             changed["response_probabilities"].attrs["prediction_run_id"] = "other"
+        elif case == "implicit_draw":
+            replicas = replicas.drop_vars("draw")
         else:
             changed["response_probabilities"] = (
                 changed["response_probabilities"]
@@ -527,7 +530,7 @@ def test_ordered_predictive_draws_get_native_indicator_mcse(supplied_model):
 def test_response_checks_reject_generation_schedules_and_empty_actual_forms(monkeypatch):
     from dataclasses import replace
 
-    from pyfcirt.analysis.output import pool_log_likelihood
+    from pyfcirt.analysis.publication import pool_log_likelihood
     from tests.helpers import mixed_inputs, supplied_posterior, workflow_point
 
     sources = mixed_inputs()

@@ -10,7 +10,7 @@ from pyfcirt.config import set_platform
 from pyfcirt.analysis.checks import chi_ppp, residuals
 from pyfcirt.analysis.comparison import dic, waic
 from pyfcirt.analysis.information import information
-from pyfcirt.analysis.output import parameter_point
+from pyfcirt.analysis.inputs import parameter_point
 from pyfcirt.analysis.prediction import (
     log_likelihood,
     posterior_predictive,
