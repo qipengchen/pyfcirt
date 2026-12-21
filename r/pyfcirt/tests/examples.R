@@ -32,6 +32,8 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
                blocks = custom$blocks, administration = custom$administration,
                statement_features = custom$statement_features)
   pairs$prepare()
-  stopifnot(pairs$data_coverage()$model_response_format == "TIRT",
+  features <- attr(pairs, "python")$prepared$design$statement_features
+  stopifnot(reticulate::py_len(features) == ncol(custom$statement_features) - 1L,
+            pairs$data_coverage()$model_response_format == "TIRT",
             pairs$data_coverage()$n_answered == 27L)
 }

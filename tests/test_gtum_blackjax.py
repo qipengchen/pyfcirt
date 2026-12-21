@@ -37,7 +37,7 @@ def gtum_model(*, block_effect=False, fixed_parameters=None):
         ),
         model=fc.GTUM(block_effect=block_effect),
     )
-    return fc.Model(fc.PreparedInputs.from_inputs(source, fixed_parameters=fixed_parameters))
+    return fc.Model(fc.PreparedData.from_inputs(source, fixed_parameters=fixed_parameters))
 
 
 @pytest.mark.parametrize("regression", [False, True])
@@ -70,7 +70,7 @@ def test_conditional_target_population_guard_reads_the_current_frozen_recipe(reg
         if regression
         else None
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     if formulas is not None:
         model.add_regressions(formulas)
     if regression:
@@ -141,8 +141,11 @@ def test_conditional_target_rejects_an_unanswered_non_gtum_unit():
         model=fc.GTUM(),
         blocks={"unanswered": {"model": fc.TIRT()}},
     )
-    prepared = fc.PreparedInputs.from_inputs(inputs)
-    assert tuple(type(spec) for spec in prepared.measurement_specs) == (fc.GTUM, fc.TIRT)
+    prepared = fc.PreparedData.from_inputs(inputs)
+    assert tuple(type(m.specification) for m in prepared.parameters.measurements) == (
+        fc.GTUM,
+        fc.TIRT,
+    )
     assert [batch.unit_index for batch in prepared.batches] == [0]
     with pytest.raises(ValueError, match="original logistic GTUM"):
         _require_gtum(model_runtime(fc.Model(prepared)).bindings)

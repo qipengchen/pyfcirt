@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 import numpy as np
+import pandas as pd
 import xarray as xr
 
 from pyfcirt.common.validation import fixed_values_match, identifiers
 from pyfcirt.models.population import PopulationFactory
-
-if TYPE_CHECKING:
-    from pyfcirt.data.prepare import PreparedInputs
 
 
 def _require_finite_real(value, message):
@@ -19,7 +15,7 @@ def _require_finite_real(value, message):
         raise ValueError(message)
 
 
-def align_point_axes(constant, point, shapes, *, sample_dims=(), exact=False):
+def align_point_axes(coords, point, shapes, *, sample_dims=(), exact=False):
     """Check each shared physical axis once per source, aligning explicit points only."""
     axes, reorder = {}, {}
     for name, dims in shapes.items():
@@ -30,7 +26,7 @@ def align_point_axes(constant, point, shapes, *, sample_dims=(), exact=False):
                 raise ValueError(f"{name}: expected final dimensions {expected}, received {actual}")
         axes.update(dict.fromkeys(dims, name))
     for dim, name in axes.items():
-        actual, expected = point.get_index(dim), constant.get_index(dim)
+        actual, expected = point.get_index(dim), pd.Index(coords[dim])
         if dim not in point.coords or not actual.is_unique or len(actual) != len(expected):
             raise ValueError(f"{name}: final coordinates for {dim!r} must match the frozen design")
         if not exact:
@@ -42,17 +38,17 @@ def align_point_axes(constant, point, shapes, *, sample_dims=(), exact=False):
     return point.isel(reorder) if reorder else point
 
 
-def align_ability(constant, theta):
+def align_ability(coords, theta):
     if not isinstance(theta, xr.DataArray):
         raise TypeError("theta must be a labelled DataArray")
     dims = ("person", "trait")
-    theta = align_point_axes(constant, theta.to_dataset(name="theta"), {"theta": dims}).theta
+    theta = align_point_axes(coords, theta.to_dataset(name="theta"), {"theta": dims}).theta
     _require_finite_real(theta, "theta: fixed values must be finite real numbers")
     return theta.transpose(*dims)
 
 
 def validate_parameters(
-    prepared: PreparedInputs,
+    prepared,
     point: xr.Dataset,
     *,
     scoring: bool = False,
@@ -63,10 +59,10 @@ def validate_parameters(
     """Validate one final parameter point against the prepared axes and constraints."""
     if not isinstance(point, xr.Dataset) or {"chain", "draw"}.intersection(point.dims):
         raise TypeError("parameters must be a final-parameter Dataset without chain/draw")
-    constant = prepared.constant_data
+    coords = prepared.coords
     required = {
         layout.kind: layout
-        for layout in prepared.parameters
+        for layout in prepared.parameters.layouts.values()
         if not scoring or layout.fixed_for_scoring
     }
     if scoring:
@@ -86,9 +82,9 @@ def validate_parameters(
                 )
             shapes["theta"] = ("person", "trait")
         else:
-            values["theta"] = align_ability(constant, theta)
+            values["theta"] = align_ability(coords, theta)
     shapes.update({name: layout.dims for name, layout in required.items() if name in point})
-    aligned = align_point_axes(constant, point, shapes)
+    aligned = align_point_axes(coords, point, shapes)
     for name, dims in shapes.items():
         value = aligned[name].transpose(*dims)
         layout = required.get(name)
@@ -111,8 +107,8 @@ def constrain_parameter_point(point, layouts, fixed_parameters):
     """Check final values after their parameter axes and fixed entries are verified."""
     result = point.reset_coords(drop=True)
     if fixed_parameters is not None:
-        result = xr.merge(
-            (result, fixed_parameters), compat="equals", join="exact", combine_attrs="override"
+        result = result.merge(
+            fixed_parameters, compat="equals", join="exact", combine_attrs="override"
         )
     validate_parameter_support(point, layouts, fixed=fixed_parameters)
     return result
@@ -189,15 +185,22 @@ def validate_parameter_support(parameters, layouts, *, fixed=None):
 def calibration_values(prepared, parameters, *, partial=False, existing=None):
     """Validate and detach calibration values, optionally retaining a fixed snapshot."""
     if existing is not None:
-        names = {layout.kind for layout in prepared.parameters if layout.fixed_for_scoring}
+        names = {
+            layout.kind
+            for layout in prepared.parameters.layouts.values()
+            if layout.fixed_for_scoring
+        }
         existing = existing[list(names & existing.data_vars.keys())]
     point = validate_parameters(
         prepared, parameters, scoring=not partial, fixed_parameters=existing
     )
     if partial:
         # A partly updated final node can require an actual native RV as a constant.
-        native = parameters.drop_vars(point.data_vars.keys(), errors="ignore")
-        if any(not np.isfinite(value.values).all() for value in native.data_vars.values()):
+        native = {name: value for name, value in parameters.data_vars.items() if name not in point}
+        if any(not np.isfinite(value.values).all() for value in native.values()):
             raise ValueError("Fixed native calibration values must be finite")
-        point = xr.merge((point, native), compat="equals", join="exact")
+        # Keep the validated auxiliary labels even when every native RV is already final.
+        point = point.merge(
+            xr.Dataset(native, coords=parameters.coords), join="exact", compat="equals"
+        )
     return point.copy(deep=True)

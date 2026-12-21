@@ -14,9 +14,8 @@ from scipy import stats
 import pyfcirt as fc
 from pyfcirt.covariates.pairwise import PairwiseL1RV
 from pyfcirt.data.generation import prepare_generated, prepare_generation
-from pyfcirt.data.metadata import identity_digest
-from pyfcirt.data.prepare import prepare_scoring
-from pyfcirt.data.regressions import prepare_priors, prepare_regressions
+from pyfcirt.data.prepare import prepare_priors, prepare_regressions, prepare_scoring
+from pyfcirt.data.projection import identity_digest
 from pyfcirt.data.responses import normalize_channel
 from pyfcirt.data.validation import validate_parameters
 from pyfcirt.models.assembly import ModelGraph
@@ -147,10 +146,10 @@ def _assert_contract(state, *, calibration, batch, native, coords, uses, sizes):
     assert state.scoring_batch_identity == batch
     assert ModelGraph.calibration_coordinates(state) == native
     assert identity_digest(state.output_coords) == coords
-    assert identity_digest(state.parameter_uses) == uses
+    assert identity_digest(state.parameters.uses) == uses
     metadata = state.result_metadata
     assert {name: dict(group.sizes) for name, group in metadata.items()} == sizes
-    xr.testing.assert_identical(metadata["parameter_uses"], state.parameter_uses)
+    xr.testing.assert_identical(metadata["parameter_uses"], state.parameters.uses)
 
 
 def _assert_items(state):
@@ -174,7 +173,7 @@ def _mixed():
         {"traits": {"A": ["1"], "B": ["2"]}, "blocks": {"1": ["1", "2"]}},
         fc.ResponseTable(pd.DataFrame({"1": [[1, 2], [2, 1]]}, index=[8, 9]), format="block_wide"),
     )
-    state = fc.PreparedInputs.from_inputs((items, pairs))
+    state = fc.PreparedData.from_inputs((items, pairs))
     _assert_contract(
         state,
         calibration="c83f91f5a4a5a4c61f94b0f5363ada8fba0db8707b6dcc2d287f36f0289a9923",
@@ -190,8 +189,8 @@ def _mixed():
 def test_item_first_typed_catalogues():
     state = _mixed()
     design = fc.Model(state).idata["design"].to_dataset()
-    assert state.constant_data.unit_id.values.tolist() == [1, "1"]
-    assert state.constant_data.statement_label.values.tolist() == [1, "1", "2"]
+    assert state.design.unit_ids.tolist() == [1, "1"]
+    assert state.design.statement_labels.tolist() == [1, "1", "2"]
     assert design.item.item() == 1 and design.block.item() == "1"
     assert_array_equal(design.statement, [1, 2])
     assert_array_equal(design.fc_statement, [[1, 2]])
@@ -201,8 +200,8 @@ def test_item_first_typed_catalogues():
         design.sel(statement=0)
     assert_array_equal(state.output_coords.loading_statement_index, [-1, 1, 2])
     assert_array_equal(state.output_coords.obs_person_index, [0, 1, 1, 0])
-    assert_array_equal(state.parameter_uses.entry_index, [0, 0, 0, 0, 1, 2, 0, 1])
-    assert_array_equal(state.parameter_uses.unit_index, [0] * 4 + [1] * 4)
+    assert_array_equal(state.parameters.uses.entry_index, [0, 0, 0, 0, 1, 2, 0, 1])
+    assert_array_equal(state.parameters.uses.unit_index, [0] * 4 + [1] * 4)
 
 
 def test_shared_loadings_ordered_thresholds_and_dependent_bounds():
@@ -223,7 +222,7 @@ def test_shared_loadings_ordered_thresholds_and_dependent_bounds():
         model=fc.DichotomousIRT(kind="1PL"),
         items={"z": {"model": fc.DichotomousIRT(kind="4PL")}},
     )
-    state = fc.PreparedInputs.from_inputs((pairs, items))
+    state = fc.PreparedData.from_inputs((pairs, items))
     _assert_contract(
         state,
         calibration="fc560796f917dfc1c828713ab121f40bc26adbe81e728becab26400f42874b8f",
@@ -263,19 +262,19 @@ def test_shared_loadings_ordered_thresholds_and_dependent_bounds():
             "parameter_data/threshold": {"threshold_id": 6},
         },
     )
-    uses = state.parameter_uses
+    uses = state.parameters.uses
     for kind in ("loading", "statement_effect", "residual_variance"):
         entries = uses.entry_index.values[uses.kind.values == kind]
         assert_array_equal(entries[:4], [0, 1, 1, 2])
     assert_array_equal(
         uses.entry_index.values[uses.kind.values == "loading"], [0, 1, 1, 2, 3, 3, 4]
     )
-    loading = state.parameter_layouts["loading"]
+    loading = state.parameters.layouts["loading"]
     assert loading.fixed[3] == 0.7 and loading.entry_data.shared.values[3]
-    thresholds = state.parameter_layouts["threshold"].entry_data
+    thresholds = state.parameters.layouts["threshold"].entry_data
     assert_array_equal(thresholds.ordered_group_index, [0, 0, 0, 1, 1, 1])
     assert_array_equal(thresholds.threshold_position, [0, 1, 2] * 2)
-    upper = state.parameter_layouts["upper_asymptote"].entry_data
+    upper = state.parameters.layouts["upper_asymptote"].entry_data
     assert upper.lower_kind.values[2] == "lower_asymptote"
     assert upper.lower_entry_index.values[2] == 2
     point = xr.Dataset(
@@ -315,7 +314,7 @@ def test_reversed_pairs_and_partial_rankings():
     source = fc.FCInput(design, fc.ResponseTable(rows, format="comparison_long"))
     normalized = normalize_channel(source, purpose="observed")
     with pytest.warns(UserWarning, match="Statements without observed comparisons"):
-        state = fc.PreparedInputs.from_inputs(source)
+        state = fc.PreparedData.from_inputs(source)
     _assert_contract(
         state,
         calibration="2904a03d8f84fce89421b8cf2a29b25877aaab41b63836996b46a37d99a78040",
@@ -353,7 +352,7 @@ def test_reversed_pairs_and_partial_rankings():
     assert_array_equal(support.pairs, [[0, 1], [1, 2]])
     assert_array_equal(support.pattern, [[0, 0], [0, 1], [1, 0], [1, 1]])
     assert_array_equal(support.pattern.values[state.batches[0].y], [[1, 0]])
-    assert_array_equal(state.constant_data.observation_source_obs_index, [0, 0, 0])
+    assert_array_equal(state.design_dataset.observation_source_obs_index, [0, 0, 0])
     partial = fc.FCInput(
         {"traits": design["traits"], "blocks": {"best": list("abcd"), "ends": list("abcd")}},
         fc.ResponseTable(
@@ -365,7 +364,7 @@ def test_reversed_pairs_and_partial_rankings():
         response_format="pick",
         blocks={"ends": {"response_format": "mole"}},
     )
-    ranked = fc.PreparedInputs.from_inputs(partial)
+    ranked = fc.PreparedData.from_inputs(partial)
     _assert_contract(
         ranked,
         calibration="b357945f651c7b57883132c0ef8d9b966f633e7543fdbc154d05be005e99cc30",
@@ -405,7 +404,7 @@ def test_reversed_pairs_and_partial_rankings():
 
 
 def test_tirt_rank_observed_regions_and_marginal_support():
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         fc.FCInput(
             {"traits": {"T": list("abcd")}, "blocks": {"b": list("abcd")}},
             fc.ResponseTable(
@@ -454,7 +453,7 @@ def test_tirt_rank_observed_regions_and_marginal_support():
     events = batch.events
     assert batch.likelihood_kind == "rank" and batch.obs_slice == slice(0, 2)
     assert_array_equal(state.output_coords.obs_person_index, [0, 1])
-    assert_array_equal(state.constant_data.observation_source_obs_index, [0, 1])
+    assert_array_equal(state.design_dataset.observation_source_obs_index, [0, 1])
     assert_array_equal(batch.y, [2, 9])
     # The two observed cones have distinct bases, with the middle statements unordered.
     eye = np.eye(4)
@@ -495,7 +494,7 @@ def test_conditional_population_keeps_absent_group_grid():
             pd.DataFrame({"xy": [[1, 2], [2, 1]] * 3}, index=range(6)), format="block_wide"
         ),
     )
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         (_items(range(6)), pairs),
         person_data=people,
         population=fc.PopulationSpec(group="site", reference_group="R", regression_by_group=True),
@@ -583,22 +582,25 @@ def test_conditional_population_keeps_absent_group_grid():
         },
     )
     for current in (state, scored):
-        population = current.population
+        population = current.parameters.population
         assert population.groups == ("R", "S") and population.reference_group == "R"
         assert population.regression_by_group and population.theta_parameterization == "conditional"
         assert_array_equal(population.centered_index, [1])
         assert_array_equal(population.noncentered_index, [0])
         assert_array_equal(
-            current.theta_regression.coefficient_positions, [[0, 2], [1, 3], [4, 6], [5, 7]]
+            current.parameters.theta_regression.coefficient_positions,
+            [[0, 2], [1, 3], [4, 6], [5, 7]],
         )
-        entries = current.parameter_layouts["regression_coefficient"].entry_data
+        entries = current.parameters.layouts["regression_coefficient"].entry_data
         assert_array_equal(entries.regression_coefficient_id, range(8))
         assert_array_equal(entries.population_group_index, [0] * 4 + [1] * 4)
         assert_array_equal(entries.trait_index, [0, 1] * 4)
         assert_array_equal(entries.term, ["x", "x", "z", "z"] * 2)
-    assert_array_equal(scored.population.person_group, [1, 1])
-    assert_array_equal(scored.theta_regression.targets[0].pool_index, [[2, 3], [2, 3]])
-    assert_allclose(scored.population.predictors, [[-1.0, 1 / 3], [3.0, 25 / 3]])
+    assert_array_equal(scored.cohort.person_group, [1, 1])
+    assert_array_equal(scored.parameters.theta_regression.targets[0].pool_index, [[2, 3], [2, 3]])
+    assert_allclose(
+        scored.parameters.theta_regression.design.X.values, [[-1.0, 1 / 3], [3.0, 25 / 3]]
+    )
 
 
 def test_middle_pool_replacement_preserves_sparse_ids_and_prior_slices():
@@ -666,8 +668,8 @@ side + ~ a b c d e f g h""",
     for dim in ("regression_coefficient_id", "regression_sd_id"):
         assert_array_equal(before.coords[dim], [0, 1, 2])
         assert_array_equal(after.coords[dim], [0, 2])
-    (original,) = before.regressions
-    (remaining,) = after.regressions
+    (original,) = before.parameters.regressions
+    (remaining,) = after.parameters.regressions
     assert [t.pool_index.item() for t in original.targets] == [0, 1, 2, 0]
     assert [t.pool_index.item() for t in remaining.targets] == [0, 1, 0]
     assert [t.unit_indices for t in remaining.targets] == [(0,), (2,), (3,)]
@@ -720,13 +722,13 @@ def test_learned_pairwise_dif_with_fully_anchored_binding_and_replay():
         },
     )
     for current in (state, scored):
-        assert current.dif_anchors == {("intercept", "site"): ("a",)}
-        (plan,) = current.person_effect_regressions
+        assert current.parameters.dif_anchors == {("intercept", "site"): ("a",)}
+        (plan,) = current.parameters.person_effect_regressions
         (prior,) = plan.priors.values()
         assert isinstance(prior.owner.op, PairwiseL1RV)
         assert plan.dif_strength.squared
         assert isinstance(plan.dif_strength.prior.owner.op, pm.Gamma.rv_type)
-        assert len(current.blocks_by_kind["item_intercept"]) == 2
+        assert len(current.parameters.blocks_by_kind["item_intercept"]) == 2
         (target,) = plan.targets
         assert target.unit_indices == (1,)
         anchored, active = (
@@ -734,8 +736,8 @@ def test_learned_pairwise_dif_with_fully_anchored_binding_and_replay():
         )
         assert not anchored.effects
         assert_array_equal(active.effects[0].person, current.batches[1].person)
-    training = state.person_effect_regressions[0].design
-    replay = scored.person_effect_regressions[0].design
+    training = state.parameters.person_effect_regressions[0].design
+    replay = scored.parameters.person_effect_regressions[0].design
     assert replay.attrs["encoder"] is training.attrs["encoder"]
     assert_allclose(replay.X, training.X.values[[0, 2]])
     assert_allclose(replay.X, [[0.0, 0.0], [-np.sqrt(0.5), -np.sqrt(1.5)]])
@@ -761,7 +763,7 @@ def test_gtum_person_block_effect_relabel_resize_and_incompatible_prior():
         _gtum_responses(["p", "q"]),
         model=fc.GTUM(block_effect=True),
     )
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     _assert_contract(
         state,
         calibration="664f7a779ac31cebba05dcd88bf89d9353526a49ae8cf6a153fcd0968a5f9561",
@@ -799,18 +801,18 @@ def test_gtum_person_block_effect_relabel_resize_and_incompatible_prior():
     for current, labels in ((state, ["p", "q"]), (relabelled, [7, 8]), (resized, [7, 8, 9])):
         assert_array_equal(current.coords["person"], labels)
         count = len(labels)
-        entries = current.parameter_layouts["person_block_effect"].entry_data
+        entries = current.parameters.layouts["person_block_effect"].entry_data
         assert_array_equal(entries.person_index, list(range(count)) * 2)
         assert_array_equal(entries.block_index, np.repeat([0, 1], count))
-        assert current.person_keys[-1] not in current.observed_person_keys
+        assert current.cohort.person_keys[-1] not in current.observed_person_keys
         assert_array_equal(current.observed_data.administration_status.values[-2:], ["missing"] * 2)
         for index, batch in enumerate(current.batches):
             slot = next(s for s in batch.slots if s.kind == "person_block_effect")
             assert_array_equal(batch.person, np.repeat(range(count - 1), (3, 6)[index]))
             assert_array_equal(slot.entry_index, index * count + batch.person)
     assert (
-        relabelled.parameter_layouts["person_block_effect"]
-        is state.parameter_layouts["person_block_effect"]
+        relabelled.parameters.layouts["person_block_effect"]
+        is state.parameters.layouts["person_block_effect"]
     )
     vector = replace(
         source,
@@ -821,7 +823,7 @@ def test_gtum_person_block_effect_relabel_resize_and_incompatible_prior():
             },
         ),
     )
-    constrained = fc.PreparedInputs.from_inputs(vector)
+    constrained = fc.PreparedData.from_inputs(vector)
     with pytest.raises(ValueError, match="shape|broadcast"):
         prepare_scoring(constrained, _gtum_responses([7, 8, 9]))
 
@@ -835,7 +837,7 @@ def test_statement_features_are_aligned_and_excluded_from_design():
         {"traits": {"A": list("ac"), "B": ["b"]}, "blocks": {"b": list("abc")}},
         fc.ResponseTable(pd.DataFrame({"b": [[1, 2, 3]]}, index=["p"]), format="block_wide"),
     )
-    state = fc.PreparedInputs.from_inputs(replace(source, statement_features=features))
+    state = fc.PreparedData.from_inputs(replace(source, statement_features=features))
     _assert_contract(
         state,
         calibration="cea168a6da5e0c1d01684ff5d3b12ac8635e1f412f1de59c5cc25a9cffd20bfa",
@@ -866,17 +868,14 @@ def test_statement_features_are_aligned_and_excluded_from_design():
             "parameter_data/statement_intercept": {"statement_intercept_id": 3},
         },
     )
-    plain = fc.PreparedInputs.from_inputs(source)
+    plain = fc.PreparedData.from_inputs(source)
     assert plain.calibration_identity == state.calibration_identity
-    constant = state.constant_data
-    assert constant.attrs["statement_features"] == [
-        {"name": "text", "variable": "statement_feature_0"},
-        {"name": 7, "variable": "statement_feature_1"},
-    ]
-    assert constant.statement_feature_0.values[0] == "alpha"
-    assert_array_equal(constant.statement_feature_0.isnull(), [False, True, True])
-    assert pd.isna(constant.statement_feature_1.values[0])
-    assert constant.statement_feature_1.values[1:].tolist() == [4, True]
+    columns = state.design.statement_features
+    assert list(columns) == ["text", 7]
+    assert columns["text"][0] == "alpha"
+    assert_array_equal(pd.isna(columns["text"]), [False, True, True])
+    assert pd.isna(columns[7][0])
+    assert columns[7][1:].tolist() == [4, True]
     design = state.result_metadata["design"]
     assert "statement_features" not in design.attrs
     assert not any(name.startswith("statement_feature_") for name in design.variables)
@@ -910,20 +909,18 @@ def test_generation_schedule_round_trip():
     assert_array_equal(schedule.schedule_person, [0, 0, 1, 1])
     assert_array_equal(schedule.schedule_unit, [0, 1, 0, 1])
     assert_array_equal(result.coords["person"], [31, 30])
-    assert (
-        template.data.attrs["purpose"] == "generate" and result.data.attrs["purpose"] == "observed"
-    )
+    assert template.observations.purpose == "generate" and result.observations.purpose == "observed"
     assert all(b.y is None for b in template.batches)
     for batch in result.batches:
         assert_array_equal(batch.y, [1, 0])
     assert_array_equal(result.observed_data.response_status, ["answered"] * 4)
-    assert_array_equal(result.constant_data.observation_source_response_row_index, range(4))
+    assert_array_equal(result.design_dataset.observation_source_response_row_index, range(4))
     assert result.fixed_parameters is None
 
 
 def test_input_mutation_and_prior_only_update_share_readonly_buffers():
     source = _items([1, 2])
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     _assert_items(state)
     source.design.loc[0, "trait"] = "changed"
     source.responses.frame.loc[1, "a"] = 0
@@ -933,8 +930,8 @@ def test_input_mutation_and_prior_only_update_share_readonly_buffers():
         assert_array_equal(current.coords["trait"], ["A", "B"])
         assert_array_equal(current.batches[0].y, [1, 1])
         assert not current.batches[0].y.flags.writeable
-    for kind, layout in state.parameter_layouts.items():
-        other = updated.parameter_layouts[kind]
+    for kind, layout in state.parameters.layouts.items():
+        other = updated.parameters.layouts[kind]
         assert not layout.fixed.flags.writeable and not other.fixed.flags.writeable
         assert np.shares_memory(layout.fixed, other.fixed)
     for original, candidate in zip(state.batches, updated.batches, strict=True):
@@ -944,12 +941,14 @@ def test_input_mutation_and_prior_only_update_share_readonly_buffers():
 
 
 def test_failed_preparation_is_atomic():
-    state = fc.PreparedInputs.from_inputs(_items([1, 2]))
+    state = fc.PreparedData.from_inputs(_items([1, 2]))
     _assert_items(state)
     model = fc.Model(state)
     graph = model.build()
     before = model.idata.copy(deep=True)
-    data = state.data.copy(deep=True)
+    data = xr.DataTree.from_dict(
+        {**state.result_metadata, "observed_data": state.observed_data}
+    ).copy(deep=True)
     bad = {"items.intercept": pm.Normal.dist(), "items.typo": pm.Normal.dist()}
     features = pd.DataFrame({"item_id": list("ab"), "x": [1, 2], "twice": [2, 4]})
     regression = fc.Regression("x + twice", features, id="item_id")
@@ -963,5 +962,7 @@ def test_failed_preparation_is_atomic():
         model.add_regressions("items.intercept ~ x + twice", item_data=features)
     assert model.prepared is state and model.build() is graph
     xr.testing.assert_identical(model.idata, before)
-    xr.testing.assert_identical(state.data, data)
+    xr.testing.assert_identical(
+        xr.DataTree.from_dict({**state.result_metadata, "observed_data": state.observed_data}), data
+    )
     _assert_items(state)

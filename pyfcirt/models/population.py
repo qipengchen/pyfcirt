@@ -36,12 +36,12 @@ class PopulationFactory:
             "covariance", correlation * scale[..., :, None] * scale[..., None, :]
         )
         person_mean, person_covariance = wrap_jax(cls.moments, allow_eval=False)(
-            layout.person_group,
+            layout.cohort.person_group,
             mean,
             covariance,
             regression_mean=None if regression is None else regression.mean,
         )
-        person_count, trait_count = len(layout.person_group), covariance_layout.shape[-1]
+        person_count, trait_count = len(layout.cohort.people), covariance_layout.shape[-1]
         if layout.theta_parameterization == "centered":
             theta = pm.MvNormal(
                 "theta",
@@ -70,7 +70,7 @@ class PopulationFactory:
     @classmethod
     def _conditional_ability(cls, layout, person_mean, person_covariance):
         """Build the centered draw and conditional noncentered traits."""
-        person_count = len(layout.person_group)
+        person_count = len(layout.cohort.people)
         centered_count, remaining_count = (
             len(layout.centered_index),
             len(layout.noncentered_index),

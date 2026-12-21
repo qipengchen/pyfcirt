@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, fields, replace
+from functools import cached_property
 from numbers import Real
 from types import MappingProxyType
 from typing import Literal
@@ -12,6 +13,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 import xarray as xr
+from scipy.cluster.hierarchy import DisjointSet
 
 from pyfcirt.common.validation import align_rows, identifier, identifiers, require_frame
 from pyfcirt.data.inputs import (
@@ -27,6 +29,8 @@ from pyfcirt.data.inputs import (
     parse_design,
     parse_item_design,
 )
+from pyfcirt.models.priors import PriorPreparation
+from pyfcirt.models.specification import PopulationSpec
 
 UNIT_COLUMNS = {"fc": "block_id", "items": "item_id"}
 _RESPONSE_FORMATS = frozenset({"rank", "pick", "mole", None})
@@ -56,23 +60,6 @@ class UnitRecord:
     input_format: str | None = None
     unit_index: int = -1
 
-    def to_metadata(self) -> dict:
-        """Project the labelled dataset attributes without live model objects."""
-        return dict(
-            channel=self.channel,
-            unit_index=self.unit_index,
-            response_format=self.response_format,
-            size=self.size,
-            input_format=self.input_format,
-            likelihood_kind=self.likelihood_kind,
-            scale=dict(
-                kind=self.scale.kind,
-                higher_prefers=self.scale.higher_prefers,
-                categories=list(self.scale.categories),
-                labels=None if self.scale.labels is None else list(self.scale.labels),
-            ),
-        )
-
 
 @dataclass(frozen=True, slots=True)
 class DesignChannel:
@@ -82,6 +69,188 @@ class DesignChannel:
     design: pd.DataFrame
     units: Mapping[str | int, UnitRecord]
     statement_features: pd.DataFrame | None = None
+
+
+def readonly(values):
+    """Expose a read-only view of a prepared NumPy array."""
+    result = np.asarray(values).view()
+    result.flags.writeable = False
+    return result
+
+
+def freeze_arrays(dataset):
+    """Make owned preparation buffers safe to share with xarray results."""
+    indexes = dataset.indexes
+    for name, variable in dataset.variables.items():
+        # IndexVariable.data can materialize a cast of the whole label column.
+        values = indexes[name].values if name in indexes else variable.data
+        if isinstance(values, np.ndarray):
+            values.flags.writeable = False
+
+
+@dataclass(frozen=True, slots=True)
+class PopulationDomain:
+    specification: PopulationSpec
+    groups: tuple[str | int, ...]
+    reference_group: str | int | None
+    theta_parameterization: str
+
+    @property
+    def labels(self):
+        return readonly(_labels(self.groups or ("all",)))
+
+    def recipe(self, regression=None):
+        spec = self.specification
+        return dict(
+            group=spec.group,
+            groups=list(self.groups),
+            reference_group=self.reference_group,
+            regression_by_group=spec.regression_by_group,
+            theta_residual_scale=spec.theta_residual_scale,
+            regression=regression,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class Cohort:
+    people: np.ndarray
+    person_keys: tuple[str, ...]
+    person_group: np.ndarray
+
+    def __post_init__(self):
+        if (
+            self.people.ndim != 1
+            or self.people.shape != self.person_group.shape
+            or len(self.people) != len(self.person_keys)
+        ):
+            raise ValueError("Conflicting preparation dimension 'person'")
+        self.people.flags.writeable = self.person_group.flags.writeable = False
+
+
+@dataclass(frozen=True, slots=True)
+class OwnershipGroup:
+    name: str
+    channel: Literal["fc", "items"]
+    units: tuple[int, ...]
+    statement_indices: np.ndarray
+    item_indices: np.ndarray | None
+
+
+@dataclass(frozen=True)
+class MeasurementDesign:
+    """Person-independent entity axes, unit membership and identification inputs."""
+
+    traits: np.ndarray
+    blocks: np.ndarray
+    items: np.ndarray
+    statements: np.ndarray
+    statement_labels: np.ndarray
+    statement_channels: np.ndarray
+    statement_trait: np.ndarray
+    statement_keying: np.ndarray
+    statement_location_side: np.ndarray
+    statement_fix_loading: np.ndarray
+    statement_fix_var: np.ndarray
+    units: tuple[UnitRecord, ...]
+    unit_block: np.ndarray
+    unit_item: np.ndarray
+    fc_statement: np.ndarray
+    fc_size: np.ndarray
+    item_q: np.ndarray
+    item_location_side: np.ndarray
+    item_fix_loading: np.ndarray
+    item_statement: np.ndarray
+    pair_positions: np.ndarray
+    pair_unit: np.ndarray
+    pair_statement_1: np.ndarray
+    pair_statement_2: np.ndarray
+    statement_features: Mapping[str | int, np.ndarray] | None
+    population: PopulationDomain
+    centered_index: np.ndarray
+    noncentered_index: np.ndarray
+
+    def __post_init__(self):
+        for field in fields(self):
+            value = getattr(self, field.name)
+            if isinstance(value, np.ndarray):
+                value.flags.writeable = False
+        axes = (
+            self.traits,
+            self.blocks,
+            self.items,
+            self.statements,
+            self.pair_unit,
+            self.centered_index,
+            self.noncentered_index,
+        )
+        if any(axis.ndim != 1 for axis in axes):
+            raise ValueError("Measurement axes must be one-dimensional")
+        n, m, k = len(self.items), len(self.traits), len(self.pair_unit)
+        partition = np.concatenate((self.centered_index, self.noncentered_index))
+        if not np.array_equal(np.sort(partition), np.arange(m)):
+            raise ValueError("Centered and noncentered indices must partition the trait axis")
+        dimensions = (
+            ((len(self.units),), (self.unit_block, self.unit_item)),
+            (
+                (len(self.statements),),
+                (
+                    self.statement_labels,
+                    self.statement_channels,
+                    self.statement_trait,
+                    self.statement_keying,
+                    self.statement_location_side,
+                    self.statement_fix_loading,
+                    self.statement_fix_var,
+                    *(self.statement_features or {}).values(),
+                ),
+            ),
+            ((len(self.blocks),), (self.fc_size,)),
+            ((len(self.blocks), int(self.fc_size.max(initial=0))), (self.fc_statement,)),
+            ((n, m), (self.item_q, self.item_location_side, self.item_fix_loading)),
+            ((n,), (self.item_statement,)),
+            ((k, 2), (self.pair_positions,)),
+            ((k,), (self.pair_statement_1, self.pair_statement_2)),
+        )
+        for shape, arrays in dimensions:
+            if any(value.shape != shape for value in arrays):
+                raise ValueError(f"Conflicting preparation dimensions, expected {shape}")
+
+    @cached_property
+    def owners(self) -> tuple[OwnershipGroup, ...]:
+        return _ownership(self)
+
+    @cached_property
+    def units_by_channel(self):
+        channels = {}
+        for unit in self.units:
+            channels.setdefault(unit.channel, {})[unit.unit_id] = unit
+        return MappingProxyType(
+            {name: MappingProxyType(values) for name, values in channels.items()}
+        )
+
+    @cached_property
+    def unit_ids(self):
+        return readonly(_labels([unit.unit_id for unit in self.units]))
+
+    @cached_property
+    def unit_channels(self):
+        return readonly([unit.channel for unit in self.units])
+
+    @cached_property
+    def unit_models(self):
+        return readonly([type(unit.model).__name__ for unit in self.units])
+
+    @cached_property
+    def response_formats(self):
+        return readonly([unit.response_format or "" for unit in self.units])
+
+    @cached_property
+    def centered_traits(self):
+        return readonly(self.traits[self.centered_index])
+
+    @cached_property
+    def noncentered_traits(self):
+        return readonly(self.traits[self.noncentered_index])
 
 
 def _missing(value):
@@ -529,10 +698,11 @@ def normalize_design(source: FCInput | ItemInput) -> DesignChannel:
     )
 
 
-def select_units(design: xr.Dataset, blocks=None, items=None) -> list[int]:
+def select_units(design: MeasurementDesign | xr.Dataset, blocks=None, items=None) -> list[int]:
     """Resolve ordered user labels using the typed block/item-to-unit relationship."""
+    live = isinstance(design, MeasurementDesign)
     if blocks is None and items is None:
-        return list(range(design.sizes["unit"]))
+        return list(range(len(design.units) if live else design.sizes["unit"]))
     units = []
     for axis, labels in (("block", blocks), ("item", items)):
         if labels is None:
@@ -540,12 +710,17 @@ def select_units(design: xr.Dataset, blocks=None, items=None) -> list[int]:
         if isinstance(labels, (str, bytes)) or not isinstance(labels, Sequence | np.ndarray):
             raise TypeError("blocks and items must be ordered label sequences")
         labels = tuple(identifier(label, axis) for label in labels)
-        positions = design.get_index(axis).get_indexer(labels)
+        index = (
+            pd.Index(design.blocks if axis == "block" else design.items, dtype=object)
+            if live
+            else design.get_index(axis)
+        )
+        positions = index.get_indexer(labels)
         if len(set(labels)) != len(labels) or np.any(positions < 0):
             raise ValueError(f"Unknown or duplicate {axis} labels: {labels!r}")
-        relation = design[f"unit_{axis}"].values
+        relation = getattr(design, f"unit_{axis}") if live else design[f"unit_{axis}"].values
         members = np.flatnonzero(relation >= 0)
-        inverse = np.full(design.sizes[axis], -1, dtype=np.intp)
+        inverse = np.full(len(index), -1, dtype=np.intp)
         inverse[relation[members]] = members
         selected = inverse[positions]
         if np.any(selected < 0):
@@ -576,8 +751,8 @@ def _group_labels(person_data, group, positions, people):
 
 
 def fit_groups(
-    person_data, person_ids, population
-) -> tuple[dict, np.ndarray, tuple[np.ndarray, pd.Index] | None]:
+    person_data, person_ids, population, *, theta_parameterization="centered"
+) -> tuple[PopulationDomain, np.ndarray, tuple[np.ndarray, pd.Index] | None]:
     """Freeze group order and return the training-row alignment for reuse.
 
     Extra rows and unused columns are ignored; duplicate person IDs always fail.
@@ -601,23 +776,233 @@ def fit_groups(
         reference = groups[0] if reference is None else identifier(reference, group)
         if reference not in groups:
             raise ValueError(f"Unknown reference_group {reference!r}")
-    recipe = dict(
-        group=group,
-        groups=groups,
-        reference_group=reference,
-        regression_by_group=population.regression_by_group,
-        theta_residual_scale=population.theta_residual_scale,
-        regression=None,
-    )
-    return recipe, indices, alignment
+    domain = PopulationDomain(population, tuple(groups), reference, theta_parameterization)
+    return domain, indices, alignment
 
 
 def apply_groups(
-    recipe: Mapping, person_data: pd.DataFrame, positions: np.ndarray, people: pd.Index
+    domain: PopulationDomain, person_data: pd.DataFrame, positions: np.ndarray, people: pd.Index
 ) -> np.ndarray:
     """Encode the group labels of already matched people in the fitted order."""
-    labels = _group_labels(person_data, recipe["group"], positions, people)
-    indices = pd.Index(recipe["groups"], dtype=object).get_indexer(labels)
+    labels = _group_labels(person_data, domain.specification.group, positions, people)
+    indices = pd.Index(domain.groups, dtype=object).get_indexer(labels)
     if (unknown := indices < 0).any():
         raise ValueError(f"Unknown population groups: {labels[unknown].unique()[:10].tolist()!r}")
     return indices
+
+
+def _labels(values):
+    result = np.empty(len(values), dtype=object)
+    result[:] = list(values)
+    return result
+
+
+def _owner_key(specification):
+    """Parameter-sharing compatibility; never use this to compare full declarations.
+
+    Identification choices are pooled and checked later by the constraint builder.
+    """
+    options = {
+        f.name: getattr(specification, f.name) for f in fields(specification) if f.name != "priors"
+    }
+    options.pop("reference_statements", None)
+    options.pop("loading_anchors", None)
+    return type(specification).__name__, PriorPreparation.key(options)
+
+
+def _validate_real(value, column):
+    if isinstance(value, (bool, np.bool_)) or not isinstance(value, Real):
+        raise ValueError(f"{column} must contain real numeric values or missing cells")
+
+
+def _consistent_column(frame, identifier, column):
+    """Align optional design declarations, rejecting conflicting shared values."""
+    values = {}
+    if column not in frame:
+        return values
+    for label, value in zip(frame[identifier], frame[column], strict=True):
+        if pd.isna(value):
+            continue
+        _validate_real(value, column)
+        if label in values and values[label] != value:
+            raise ValueError(f"{identifier} {label!r}: conflicting {column} declarations")
+        values[label] = value
+    return values
+
+
+def _ownership(design: MeasurementDesign):
+    """Connect compatible units by declaration or shared statements."""
+    units, unit_blocks, block_statements = design.units, design.unit_block, design.fc_statement
+    components = DisjointSet(range(len(units)))
+    memberships, declarations = {}, {}
+    for index, unit in enumerate(units):
+        spec = unit.model
+        block = unit_blocks[index]
+        key = unit.channel, _owner_key(spec)
+        declaration = key, PriorPreparation.key(spec.priors)
+        first = declarations.setdefault(declaration, index)
+        if first != index:
+            components.merge(index, first)
+        if block >= 0:
+            for statement in block_statements[block, : unit.size].tolist():
+                first = memberships.setdefault((key, statement), index)
+                if first != index:
+                    components.merge(index, first)
+    owners = []
+    for group in sorted(components.subsets(), key=min):
+        indices = tuple(sorted(group))
+        channel = units[indices[0]].channel
+        items = None
+        if channel == "fc":
+            statements = list(
+                dict.fromkeys(
+                    int(s) for i in indices for s in block_statements[unit_blocks[i]] if s >= 0
+                )
+            )
+        else:
+            items = readonly(design.unit_item[list(indices)])
+            statements = design.item_statement[items]
+        owners.append(
+            OwnershipGroup(
+                f"o{len(owners)}",
+                channel,
+                indices,
+                readonly(np.asarray(statements, dtype=np.int64)),
+                items,
+            )
+        )
+    return tuple(owners)
+
+
+def indexed_units(channels: tuple[DesignChannel, ...]) -> tuple[UnitRecord, ...]:
+    return tuple(
+        replace(unit, unit_index=i)
+        for i, unit in enumerate(unit for channel in channels for unit in channel.units.values())
+    )
+
+
+def prepare_design(
+    channels: tuple[DesignChannel, ...],
+    units: tuple[UnitRecord, ...],
+    population: PopulationDomain,
+    pairs: np.ndarray,
+    *,
+    centered_traits=None,
+) -> MeasurementDesign:
+    """Index normalized entities in first-seen order across channels."""
+    traits, blocks, items, statement_keys = {}, {}, {}, {}
+    designs = {}
+    for channel in channels:
+        name, frame = channel.channel, channel.design
+        designs[name] = frame
+        traits.update(dict.fromkeys(frame.trait))
+        label_column = "statement_id" if name == "fc" else "item_id"
+        statement_keys.update(dict.fromkeys((name, label) for label in frame[label_column]))
+        local_ids = blocks if name == "fc" else items
+        local_ids.update(dict.fromkeys(channel.units))
+    traits, blocks, items, statement_keys = map(list, (traits, blocks, items, statement_keys))
+    identifiers(traits, "trait across channels")
+    statement_index = {key: index for index, key in enumerate(statement_keys)}
+    trait_index = {label: index for index, label in enumerate(traits)}
+    block_index = {label: index for index, label in enumerate(blocks)}
+    item_index = {label: index for index, label in enumerate(items)}
+    unit_block = np.array(
+        [block_index[u.unit_id] if u.channel == "fc" else -1 for u in units], dtype=np.int64
+    )
+    unit_item = np.array(
+        [item_index[u.unit_id] if u.channel == "items" else -1 for u in units], dtype=np.int64
+    )
+    size = len(statement_keys)
+    statement_trait = np.full(size, -1, dtype=np.int64)
+    keying = np.ones(size)
+    location, loading, variance = (np.full(size, np.nan) for _ in range(3))
+    sizes = np.asarray([u.size for u in units if u.channel == "fc"], dtype=np.int64)
+    membership = np.full((len(blocks), sizes.max(initial=0)), -1, dtype=np.int64)
+    fc_design = designs.get("fc")
+    if fc_design is not None:
+        frame = fc_design
+        block_rows = frame.block_id.map(block_index).to_numpy(dtype=np.intp)
+        membership[block_rows, frame.position.to_numpy(dtype=np.intp) - 1] = [
+            statement_index[("fc", label)] for label in frame.statement_id
+        ]
+        first = frame.drop_duplicates("statement_id")
+        indices = [statement_index[("fc", label)] for label in first.statement_id]
+        statement_trait[indices] = first.trait.map(trait_index).to_numpy()
+        keying[indices] = first.keying.to_numpy()
+        if "location_side" in first:
+            location[indices] = first.location_side.to_numpy(dtype=float)
+        for column, target in (("fix_loading", loading), ("fix_var", variance)):
+            for label, value in _consistent_column(frame, "statement_id", column).items():
+                target[statement_index[("fc", label)]] = value
+    features = None
+    for channel in channels:
+        table = channel.statement_features
+        if table is not None:
+            indices = [statement_index[("fc", label)] for label in table.statement_id]
+            columns = {}
+            for column in table.columns:
+                if column != "statement_id":
+                    values = np.full(size, None, dtype=object)
+                    values[indices] = table[column].to_numpy()
+                    columns[column] = readonly(values)
+            features = MappingProxyType(columns)
+    rows = designs["items"].itertuples() if "items" in designs else ()
+    q = np.zeros((len(items), len(trait_index)), dtype=bool)
+    sides, fixed = np.full(q.shape, np.nan), np.full(q.shape, np.nan)
+    for row in rows:
+        item, trait = item_index[row.item_id], trait_index[row.trait]
+        q[item, trait] = True
+        sides[item, trait] = getattr(row, "location_side", np.nan)
+        value = getattr(row, "fix_loading", np.nan)
+        if not pd.isna(value):
+            _validate_real(value, "fix_loading")
+            fixed[item, trait] = value
+    item_statement = np.array([statement_index[("items", item)] for item in items], dtype=np.int64)
+    theta_parameterization = population.theta_parameterization
+    if centered_traits is None:
+        if theta_parameterization == "conditional":
+            centered = set(fc_design.trait) if fc_design is not None else set()
+        else:
+            centered = set(traits) if theta_parameterization == "centered" else set()
+    else:
+        selected = identifiers(centered_traits, "centered_traits")
+        centered = set(selected)
+        if len(centered) != len(selected):
+            raise ValueError("centered_traits contains duplicate trait IDs")
+        if centered - set(traits):
+            raise ValueError(
+                f"centered_traits contains unknown trait IDs: {centered - set(traits)}"
+            )
+    mask = np.array([trait in centered for trait in traits], dtype=bool)
+    pair_unit = pairs[:, 0]
+    pair_members = membership[unit_block[pair_unit, None], pairs[:, 1:]]
+    return MeasurementDesign(
+        traits=_labels(traits),
+        blocks=_labels(blocks),
+        items=_labels(items),
+        statements=np.arange(size, dtype=np.int64),
+        statement_labels=_labels([label for _, label in statement_keys]),
+        statement_channels=np.asarray([channel for channel, _ in statement_keys]),
+        statement_trait=statement_trait,
+        statement_keying=keying,
+        statement_location_side=location,
+        statement_fix_loading=loading,
+        statement_fix_var=variance,
+        units=units,
+        unit_block=unit_block,
+        unit_item=unit_item,
+        fc_statement=membership,
+        fc_size=sizes,
+        item_q=q,
+        item_location_side=sides,
+        item_fix_loading=fixed,
+        item_statement=item_statement,
+        pair_positions=pairs[:, 1:],
+        pair_unit=pair_unit,
+        pair_statement_1=pair_members[:, 0],
+        pair_statement_2=pair_members[:, 1],
+        statement_features=features,
+        population=population,
+        centered_index=np.flatnonzero(mask),
+        noncentered_index=np.flatnonzero(~mask),
+    )

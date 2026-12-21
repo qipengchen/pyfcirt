@@ -13,7 +13,7 @@ import xarray as xr
 
 from pyfcirt.common.validation import fixed_values_match, has_labelled_axes, identifiers
 from pyfcirt.data.design import select_units
-from pyfcirt.data.prepare import PreparedInputs
+from pyfcirt.data.prepare import PreparedData
 from pyfcirt.data.validation import (
     _require_finite_real,
     align_ability,
@@ -60,7 +60,7 @@ def prepare_output(prepared, dataset, name, *, attached=False):
         )
         if subset:
             labels = dataset.get_index(dim)
-            expected = prepared.constant_data.get_index(dim)
+            expected = pd.Index(prepared.coords[dim])
             matches = expected.equals(labels)
             if not matches:
                 positions[dim] = expected.get_indexer(labels)
@@ -181,19 +181,19 @@ def comparison_labels(values, higher_prefers):
     return response_labels(values, lambda pair: response_label(pair, separator=separator))
 
 
-def measurement_pair_labels(constant, pair_index, unit_index):
+def measurement_pair_labels(design, pair_index, unit_index):
     """Use the declared comparison direction for each pair label."""
     result = np.full(len(pair_index), pd.NA, dtype=object)
     positions = np.flatnonzero(pair_index >= 0)
     paired_units = pd.Series(unit_index[positions], index=positions)
-    names = constant.statement_label.values
-    units = constant.attrs["units"]
+    names = design.statement_labels
+    units = design.units
     for unit, rows in paired_units.groupby(paired_units, sort=False):
         pairs, inverse = np.unique(pair_index[rows.index], return_inverse=True)
-        first = constant.pair_statement_1.values[pairs]
-        second = constant.pair_statement_2.values[pairs]
+        first = design.pair_statement_1[pairs]
+        second = design.pair_statement_2[pairs]
         labels = pd.Series(list(zip(names[first], names[second], strict=True)))
-        formatted = comparison_labels(labels, units[unit]["scale"]["higher_prefers"])
+        formatted = comparison_labels(labels, units[unit].scale.higher_prefers)
         result[rows.index] = formatted.to_numpy()[inverse]
     return result
 
@@ -256,13 +256,17 @@ def select_posterior_draws(
         return samples
 
     prepared = model.prepared
-    constant = prepared.constant_data
+    design = prepared.design
     memberships = {
         axis: entries_by_kind(
             prepared.parameter_unit_table(
                 select_units(
-                    constant,
-                    **{f"{axis}s": _draw_label_choices(constant[axis].values, selectors[axis])},
+                    design,
+                    **{
+                        f"{axis}s": _draw_label_choices(
+                            getattr(design, f"{axis}s"), selectors[axis]
+                        )
+                    },
                 )
             )
         )
@@ -270,12 +274,12 @@ def select_posterior_draws(
         if axis in selectors
     }
     labels = {
-        "statement": constant.statement_label.values,
-        "trait": constant.trait.values,
+        "statement": design.statement_labels,
+        "trait": design.traits,
     }
     if "pair" in selectors:
         labels["pair"] = measurement_pair_labels(
-            constant, np.arange(constant.sizes["pair"]), constant.pair_unit.values
+            design, np.arange(len(design.pair_unit)), design.pair_unit
         )
 
     selected = {}
@@ -318,14 +322,14 @@ def entity_labels(indices, labels):
     return result
 
 
-def measurement_entry_labels(constant, entries):
+def measurement_entry_labels(design, entries):
     """Project canonical entry references into display labels and one-based positions."""
     return {
-        "statement": entity_labels(entries.statement_index, constant.statement_label.values),
+        "statement": entity_labels(entries.statement_index, design.statement_labels),
         "pair": measurement_pair_labels(
-            constant, np.asarray(entries.pair_index), np.asarray(entries.unit_index)
+            design, np.asarray(entries.pair_index), np.asarray(entries.unit_index)
         ),
-        "trait": entity_labels(entries.trait_index, constant.trait.values),
+        "trait": entity_labels(entries.trait_index, design.traits),
         "position": np.asarray(entries.threshold_position) + 1,
     }
 
@@ -365,13 +369,13 @@ def read_parameter_point(
     if names is None:
         layouts = {
             name: layout
-            for name, layout in prepared.point_layouts.items()
+            for name, layout in prepared.parameters.point_layouts.items()
             if include_person or layout.fixed_for_scoring
         }
         if include_person and theta is None:
             layouts["theta"] = None
     else:
-        layouts = {name: prepared.parameter_layouts[name] for name in names}
+        layouts = {name: prepared.parameters.layouts[name] for name in names}
     if draw is not None:
         if not isinstance(draw, tuple) or len(draw) != 2:
             raise ValueError("draw must be a (chain_label, draw_label) pair")
@@ -391,7 +395,7 @@ def read_parameter_point(
         ("chain", "draw") if draw is None else (),
     ):
         align_point_axes(
-            prepared.constant_data,
+            prepared.coords,
             source,
             {name: shapes[name] for name in selected},
             sample_dims=sample_dims,
@@ -415,7 +419,7 @@ def read_parameter_point(
 
     result = {name: result[name] for name in layouts}
     if theta is not None:
-        result["theta"] = align_ability(prepared.constant_data, theta)
+        result["theta"] = align_ability(prepared.coords, theta)
     method = model.idata.attrs.get("inference_method", posterior.attrs.get("inference_method"))
     point = xr.Dataset(
         result,
@@ -431,7 +435,7 @@ def read_parameter_point(
 def validate_attached_samples(prepared, idata, *, fixed=None):
     """Validate and annotate externally supplied posterior arrays once."""
     posterior = posterior_samples(idata)
-    layouts = prepared.parameter_layouts
+    layouts = prepared.parameters.layouts
     dimensions = {name: layout.dims for name, layout in layouts.items()}
     dimensions["theta"] = ("person", "trait")
     for name, dims in dimensions.items():
@@ -536,7 +540,7 @@ def pool_log_likelihood(prepared, values, *, cached=None, positions=None):
             retain(batch.obs_slice.start)
             arrays.append(values[batch.response_name].rename({batch.obs_dim: "obs"}))
             start = batch.obs_slice.stop
-    size = prepared.constant_data.sizes["obs"]
+    size = len(prepared.coords["obs"])
     retain(size)
     if not arrays:
         return None
@@ -595,11 +599,11 @@ def finalize_samples(
     )
 
 
-def resolve_prepared_inputs(data: Model | PreparedInputs) -> PreparedInputs:
+def resolve_prepared_inputs(data: Model | PreparedData) -> PreparedData:
     """Resolve prepared data from a model or an already prepared input."""
     from pyfcirt.model import Model
 
     prepared = data.prepared if isinstance(data, Model) else data
-    if not isinstance(prepared, PreparedInputs):
-        raise TypeError("Supply a Model or PreparedInputs; use native ArviZ for bare traces")
+    if not isinstance(prepared, PreparedData):
+        raise TypeError("Supply a Model or PreparedData; use native ArviZ for bare traces")
     return prepared

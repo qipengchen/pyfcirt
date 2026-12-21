@@ -40,7 +40,7 @@ from pyfcirt.data.inputs import (
     ItemInput,
     ResponseTable,
 )
-from pyfcirt.data.prepare import PreparedInputs
+from pyfcirt.data.prepare import PreparedData, prepare_priors, prepare_regressions
 from pyfcirt.models.assembly import ModelGraph
 from pyfcirt.models.population import population_output_attrs
 from pyfcirt.models.priors import PriorPreparation
@@ -94,7 +94,7 @@ class Model:
     """Own runtime preparation and build its native graph only when requested.
 
     Register response tables and prepare them together once. Existing
-    ``PreparedInputs`` are reused.
+    ``PreparedData`` are reused.
     A different design or new respondents belong to another Model.
     Posterior arrays and computed results live only in ``idata``. Graph objects
     and evaluation caches are runtime conveniences and are never serialized.
@@ -102,7 +102,7 @@ class Model:
 
     def __init__(
         self,
-        prepared: PreparedInputs
+        prepared: PreparedData
         | FCInput
         | ItemInput
         | tuple[FCInput | ItemInput, ...]
@@ -125,18 +125,14 @@ class Model:
             self._idata = xr.DataTree()
 
     @property
-    def prepared(self) -> PreparedInputs:
+    def prepared(self) -> PreparedData:
         if self._prepared is None:
             raise ValueError("Prepare the model's data first")
         return self._prepared
 
     def prepare(
         self,
-        inputs: PreparedInputs
-        | FCInput
-        | ItemInput
-        | tuple[FCInput | ItemInput, ...]
-        | None = None,
+        inputs: PreparedData | FCInput | ItemInput | tuple[FCInput | ItemInput, ...] | None = None,
         *,
         marginal_correlation: bool | None = None,
         **preparation_options: Any,
@@ -146,7 +142,7 @@ class Model:
         Args:
             inputs: Prepared inputs or response declarations. None uses registered tables.
             marginal_correlation: Include marginal trait correlation among graph outputs.
-            **preparation_options: Options for PreparedInputs.from_inputs.
+            **preparation_options: Options for PreparedData.from_inputs.
 
         Returns:
             This model with its prepared data and initial result metadata.
@@ -177,17 +173,14 @@ class Model:
             if registered_people is not None:
                 preparation_options["person_data"] = registered_people
         person_data = preparation_options.get("person_data")
-        if isinstance(inputs, PreparedInputs):
+        if isinstance(inputs, PreparedData):
             if preparation_options:
                 raise TypeError("Pass preparation options with input declarations")
             prepared = inputs
         else:
-            prepared = PreparedInputs.from_inputs(inputs, **preparation_options)
+            prepared = PreparedData.from_inputs(inputs, **preparation_options)
         if marginal_correlation is not None:
-            prepared = regressions.prepare_regressions(
-                prepared, marginal_correlation=marginal_correlation
-            )
-        candidate = prepared.data
+            prepared = prepare_regressions(prepared, marginal_correlation=marginal_correlation)
         groups = dict(prepared.result_metadata)
         if (approximation := self._calibration_prior) is not None:
             groups["calibration_evidence"] = xr.Dataset(
@@ -201,11 +194,13 @@ class Model:
                 attrs={"incoming_approximation_id": approximation.fit_id},
             )
         idata = xr.DataTree.from_dict(groups)
-        for name in ("calibration_uncertainty", "point_source"):
-            if name in candidate.attrs:
-                idata.attrs[name] = candidate.attrs[name]
+        if (calibration := prepared.calibration) is not None:
+            if calibration.uncertainty is not None:
+                idata.attrs["calibration_uncertainty"] = calibration.uncertainty
+            if calibration.point_source is not None:
+                idata.attrs["point_source"] = calibration.point_source
         person_snapshot = None if person_data is None else person_data.copy(deep=True)
-        self._output_attrs = population_output_attrs(prepared.constant_data.sizes["person"])
+        self._output_attrs = population_output_attrs(len(prepared.cohort.people))
         self._idata, self._prepared, self._person_data = idata, prepared, person_snapshot
         self._pending_inputs.clear()
         self._pending_population = None
@@ -349,7 +344,9 @@ class Model:
         Filter by the level of the predicted parameter or by regression kind.
         Prepare the model before calling this method.
         """
-        return regressions.available_covariate_targets(self.prepared, level=level, kind=kind)
+        return regressions.available_covariate_targets(
+            self.prepared.parameters.spec_state, level=level, kind=kind
+        )
 
     def add_regressions(
         self,
@@ -387,7 +384,7 @@ class Model:
             options=options,
         )
         self._update_parameters(
-            regressions.prepare_regressions, declarations, qualified_priors=qualified_priors
+            prepare_regressions, declarations, qualified_priors=qualified_priors
         )
 
     def add_dif_terms(
@@ -437,7 +434,7 @@ class Model:
             reference_levels=reference_levels,
         )
         self._update_parameters(
-            regressions.prepare_regressions,
+            prepare_regressions,
             declarations,
             person_effects=True,
             dif_options=dif_options,
@@ -477,7 +474,7 @@ class Model:
         Unrelated roles and respondent-level DIF terms retain their declarations.
         Complete updates before fitting or fixing.
         """
-        self._update_parameters(regressions.prepare_priors, priors)
+        self._update_parameters(prepare_priors, priors)
 
     def _update_parameters(self, prepare, declarations, **options):
         """Prepare a candidate with one prior cache, then publish after validation."""
@@ -664,10 +661,9 @@ class ModelRuntime:
     @property
     def posterior_calibrated(self) -> bool:
         return (
-            self._model.prepared.data.attrs.get("calibration_uncertainty")
-            == scoring.POSTERIOR_CALIBRATION
-            or "calibration_evidence" in self._model.idata
-        )
+            self._model.prepared.calibration is not None
+            and self._model.prepared.calibration.uncertainty == scoring.POSTERIOR_CALIBRATION
+        ) or "calibration_evidence" in self._model.idata
 
     @property
     def fixed_reference(self) -> xr.Dataset | None:
@@ -702,7 +698,7 @@ class ModelRuntime:
         )
 
     def fit_bindings(self, overwrite: bool) -> ModelGraph:
-        if self._model.prepared.data.attrs["purpose"] != "observed":
+        if self._model.prepared.observations.purpose != "observed":
             raise ValueError("Generate real responses before fitting a generation schedule")
         if "posterior" in self._model.idata and not overwrite:
             raise ValueError("A posterior already exists; pass overwrite=True to replace it")
@@ -836,7 +832,7 @@ class ModelRuntime:
         selected = self.sampling_names(var_names)
         required = {"theta"} | {
             layout.kind
-            for layout in self._model.prepared.parameters
+            for layout in self._model.prepared.parameters.layouts.values()
             if len(layout.free_flat) and layout.point_parameter
         }
         if (fixed := self._model.prepared.fixed_parameters) is not None:

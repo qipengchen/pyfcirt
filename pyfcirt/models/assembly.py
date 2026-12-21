@@ -21,14 +21,14 @@ from pytensor.graph.traversal import ancestors, graph_inputs
 from pytensor.tensor.variable import TensorVariable
 
 from pyfcirt.covariates.model import build_regressions
-from pyfcirt.data.metadata import identity_digest
+from pyfcirt.data.projection import identity_digest
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.graph import ParameterFactory, ResponseBinding, register_response, slot_values
 from pyfcirt.models.population import MARGINAL_CORRELATION, PopulationFactory
 from pyfcirt.models.priors import prior_coordinates
 
 if TYPE_CHECKING:
-    from pyfcirt.data.prepare import PreparedInputs
+    from pyfcirt.data.prepare import PreparedData
     from pyfcirt.scoring.approximation import PosteriorApproximation
 
 
@@ -37,7 +37,7 @@ class ModelGraph:
     """Hold actual nodes once; graph objects and caches never become saved state."""
 
     model: pm.Model
-    prepared: PreparedInputs
+    prepared: PreparedData
     parameters: dict[str, TensorVariable]
     responses: tuple[ResponseBinding, ...] = ()
     sampling_outputs: frozenset[str] = frozenset()
@@ -54,10 +54,10 @@ class ModelGraph:
 
     @classmethod
     def build(
-        cls, prepared: PreparedInputs, *, approximation: PosteriorApproximation | None = None
+        cls, prepared: PreparedData, *, approximation: PosteriorApproximation | None = None
     ) -> ModelGraph:
         """Assemble frozen scopes; this is the only actual PyMC construction path."""
-        population = prepared.population
+        population = prepared.parameters.population
         if population.regression_by_group and population.regression_name is None:
             raise ValueError("regression_by_group requires a theta Regression")
         with pm.Model(coords=prepared.coords) as model:
@@ -67,12 +67,14 @@ class ModelGraph:
                 for kind in ("regression_coefficient", "regression_sd")
                 if kind in factory.layouts
             )
-            regressions, person_effects = build_regressions(prepared.regressions, factory.bindings)
+            regressions, person_effects = build_regressions(
+                prepared.parameters.regressions, factory.bindings
+            )
             factory.build(
                 (kind for kind in factory.layouts if kind != "covariance"), regressions=regressions
             )
             theta_regression = None
-            if (plan := prepared.theta_regression) is not None:
+            if (plan := prepared.parameters.theta_regression) is not None:
                 (target,) = plan.targets
                 theta_regression = regressions[target.binding_id, target.prior_role]
             person_mean, person_covariance = PopulationFactory.build(
@@ -82,7 +84,7 @@ class ModelGraph:
             )
             theta = factory.bindings["theta"]
             outputs = factory.bindings.keys() | factory.reported
-            if prepared.marginal_correlation:
+            if prepared.parameters.marginal_correlation:
                 pm.Deterministic(
                     MARGINAL_CORRELATION,
                     wrap_jax(PopulationFactory.marginal_moments, allow_eval=False)(
@@ -131,7 +133,7 @@ class ModelGraph:
         }
         roots.update(fixed)
         # Final point values must remain available even for units with no answers.
-        roots.update(prepared.point_layouts)
+        roots.update(prepared.parameters.point_layouts)
         if approximation is None:
             conditioned = pm.do(model, fixed, make_interventions_shared=False)
         else:
@@ -147,7 +149,7 @@ class ModelGraph:
     @staticmethod
     def calibration_coordinates(prepared):
         """Identify shared native bindings independently of the current respondents."""
-        shared = {layout.kind for layout in prepared.shared_parameters}
+        shared = {layout.kind for layout in prepared.parameters.shared_parameters}
         coordinates = [
             (
                 block.binding_id,
@@ -164,7 +166,7 @@ class ModelGraph:
                     and role not in block.centered_roles,
                 ),
             )
-            for block in prepared.blocks
+            for block in prepared.parameters.blocks
             if block.kind in shared and len(block.free_flat)
             for role, positions in block.prior_groups
             if role in block.priors
@@ -182,7 +184,7 @@ class ModelGraph:
         free = set(native.free_RVs)
         return native, {
             node: free.intersection(ancestors([node]))
-            for layout in self.prepared.shared_parameters
+            for layout in self.prepared.parameters.shared_parameters
             if (node := native.named_vars.get(layout.kind)) is not None
         }
 

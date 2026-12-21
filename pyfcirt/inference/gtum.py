@@ -19,14 +19,15 @@ def _require_gtum(bindings) -> None:
 
     prepared, model = bindings.prepared, bindings.model
     if any(
-        not isinstance(spec, GTUM) or spec.link != "logit" for spec in prepared.measurement_specs
+        not isinstance(measurement.specification, GTUM) or measurement.specification.link != "logit"
+        for measurement in prepared.parameters.measurements
     ):
         raise ValueError("Conditional MH requires original logistic GTUM measurements only")
-    population = prepared.population
+    population = prepared.parameters.population
     if (
         population.theta_parameterization != "centered"
-        or population.recipe["regression"] is not None
-        or population.recipe["groups"]
+        or population.regression_name is not None
+        or population.groups
     ):
         raise NotImplementedError(
             "Conditional MH requires a centered normal population without covariates/groups"
@@ -58,10 +59,9 @@ def _require_gtum(bindings) -> None:
 
 def _trait_slots(bindings):
     """Locate the existing final location entries, padded only for the dimension scan."""
-    constant = bindings.prepared.constant_data
-    layout = bindings.prepared.parameter_layouts["location"]
+    layout = bindings.prepared.parameters.layouts["location"]
     traits = layout.entry_data["trait_index"].values
-    count = np.bincount(traits, minlength=constant.sizes["trait"])
+    count = np.bincount(traits, minlength=len(bindings.prepared.design.traits))
     width = max(1, int(count.max(initial=0)))
     slots, present = np.zeros((len(count), width), np.int64), np.zeros((len(count), width), bool)
     for trait, size in enumerate(count):
@@ -76,8 +76,8 @@ def _conditional_task(bindings):
 
     model = bindings.model
     theta = bindings.parameters["theta"]
-    count = bindings.prepared.constant_data.sizes["person"]
-    traits = bindings.prepared.constant_data.sizes["trait"]
+    count = len(bindings.prepared.cohort.people)
+    traits = len(bindings.prepared.design.traits)
     person_logp = pm.logp(theta, theta)
     bound = pt.zeros(count * traits)
     for response in bindings.responses:

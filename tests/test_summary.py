@@ -108,7 +108,7 @@ def test_data_summary_separates_declared_answers_and_fitted_factor_support():
         },
     )
     with pytest.warns(UserWarning, match="Statements without observed comparisons"):
-        prepared = fc.PreparedInputs.from_inputs(inputs)
+        prepared = fc.PreparedData.from_inputs(inputs)
     summary = fc.data_coverage(prepared, by="block", details=True)
     assert summary.n_obs.to_dict() == {"pairwise": 3, "unanswered": 0, "joint": 2, "continuous": 1}
     assert summary.n_categories.iloc[:3].tolist() == [2, 2, (2, 6)]
@@ -125,15 +125,13 @@ def test_model_summary_reads_class_metadata_without_restoring_prior_graphs(monke
 
     monkeypatch.setattr(fc.Model, "build", unexpected_reconstruction)
     with monkeypatch.context() as context:
-        context.setattr(fc.PreparedInputs, "observed_data", property(unexpected_reconstruction))
+        context.setattr(fc.PreparedData, "observed_data", property(unexpected_reconstruction))
         assert "MGPPM" in model.summary()
     assert fc.data_coverage(model, by="item", details=True).loc["pair", "link"] == "logit"
 
 
 def test_tirt_overview_is_compact_and_distinguishes_blocks_from_comparisons(monkeypatch):
-    model = fc.Model(
-        fc.PreparedInputs.from_inputs(fc.load_example("tirt_study", model="TIRT").data)
-    )
+    model = fc.Model(fc.PreparedData.from_inputs(fc.load_example("tirt_study", model="TIRT").data))
     before = model.idata.copy(deep=True)
     monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary built a graph"))
     text = model.summary()
@@ -180,7 +178,7 @@ def test_joint_fc_summary_has_one_population_and_family_owned_priors():
         ),
         blocks={"dominance": {"model": "TIRT"}},
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(data))
+    model = fc.Model(fc.PreparedData.from_inputs(data))
     text = model.summary()
     assert "TIRT / rank:" in text and "MGPPM / rank:" in text
     assert text.count("theta ~ MvNormal") == 1 and text.count("~ LKJCorr") == 1
@@ -210,7 +208,7 @@ def test_distinct_measurement_laws_are_not_hidden_by_compact_grouping(difference
     blocks["B2"] = {**blocks["B2"], "model": model}
     if difference == "categories":
         blocks["B2"]["scale"] = fc.CategoryScale((0, 1, 2))
-    analysis = fc.Model(fc.PreparedInputs.from_inputs(replace(example.data, blocks=blocks)))
+    analysis = fc.Model(fc.PreparedData.from_inputs(replace(example.data, blocks=blocks)))
     text = analysis.summary()
     overview = fc.data_coverage(analysis)
     if difference == "prior":
@@ -247,7 +245,7 @@ def test_grouped_counts_deduplicate_people_and_preserve_recorded_statuses():
             }
         ),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(data))
+    model = fc.Model(fc.PreparedData.from_inputs(data))
     row = fc.data_coverage(model, details=True).loc["DichotomousIRT"]
     assert row.n_items == 2 and row.n_persons == 4
     assert row.n_answered == 3 and row.n_missing == 1
@@ -267,7 +265,7 @@ def test_generation_summary_retains_unknown_answers_and_absent_channel():
         ),
         administration=pd.DataFrame({"person_id": [1], "item_id": ["a"], "status": ["scheduled"]}),
     )
-    state = fc.PreparedInputs.from_inputs(data, purpose="generate")
+    state = fc.PreparedData.from_inputs(data, purpose="generate")
     result = fc.data_coverage(state, details=True)
     assert result.n_persons.tolist() == [1] and result.n_obs.tolist() == [0]
     assert result[["n_answered", "n_missing", "n_refused", "n_not_administered"]].isna().all().all()
@@ -349,7 +347,7 @@ def test_single_channel_coef_uses_real_parameter_axes(channel, monkeypatch):
     from tests.helpers import mixed_inputs
 
     source = mixed_inputs()[0 if channel == "fc" else 1]
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     values = (
         {"loading": np.ones(9), "statement_intercept": np.zeros(9)}
         if channel == "fc"
@@ -382,7 +380,7 @@ def test_coefficient_empty_selection_and_all_fixed_statistics_require_no_posteri
 
     model = mixed_model()
     fixed = fc.Model(
-        fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=workflow_point(model))
+        fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=workflow_point(model))
     )
     table = fc.coef(fixed, kind="diagnostics_median")
     statistics = ["ess_median", "ess_tail", "r_hat", "mcse_median"]
@@ -398,7 +396,7 @@ def test_coefficient_empty_selection_and_all_fixed_statistics_require_no_posteri
 
 def test_coef_selects_actual_parameter_labels_before_native_statistics():
     model = coefficient_model()
-    layout = next(p for p in model.prepared.parameters if p.kind == "loading")
+    layout = next(p for p in model.prepared.parameters.layouts.values() if p.kind == "loading")
     dimension = layout.dims[0]
     labels = model.prepared.coords[dimension][:1].tolist()
     selected = fc.coef(
@@ -471,7 +469,7 @@ def test_model_summary_reports_sharing_across_distinct_items(items):
         )
         .prepare()
     )
-    slots = model.prepared.parameter_uses
+    slots = model.prepared.parameters.uses
     assert slots.slot_position.values[slots.kind.values == "loading"].tolist() == [0, 1] * len(
         items
     )
@@ -516,7 +514,7 @@ def test_coef_handles_many_parameter_axes_and_preserves_native_formatting(monkey
         columns=["person_id", "item_id", "response"],
     )
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             fc.ItemInput(
                 {"traits": {"trait": item_ids}},
                 fc.ResponseTable(responses, format="item_long"),
@@ -526,7 +524,9 @@ def test_coef_handles_many_parameter_axes_and_preserves_native_formatting(monkey
         )
     )
     layouts = [
-        p for p in model.prepared.parameters if (p.entry_data.component == "measurement").any()
+        p
+        for p in model.prepared.parameters.layouts.values()
+        if (p.entry_data.component == "measurement").any()
     ]
     assert len(layouts) == 2 and sum(p.fixed.size for p in layouts) == 4 * len(item_ids)
     values = {
@@ -565,9 +565,11 @@ def test_shared_statement_statistics_are_computed_once_then_associated_with_bloc
             format="block_long",
         ),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(data))
+    model = fc.Model(fc.PreparedData.from_inputs(data))
     layouts = [
-        p for p in model.prepared.parameters if (p.entry_data.component == "measurement").any()
+        p
+        for p in model.prepared.parameters.layouts.values()
+        if (p.entry_data.component == "measurement").any()
     ]
     values = {
         layout.kind: np.broadcast_to(
@@ -643,9 +645,9 @@ def test_comparison_coefficients_use_the_frozen_pair_dimension(count, names, hig
         response_format=None,
         scale=fc.CategoryScale(tuple(range(count)), higher_prefers=higher_prefers),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(data))
-    constant = model.prepared.data["constant_data"]
-    layout = next(p for p in model.prepared.parameters if p.kind == "threshold")
+    model = fc.Model(fc.PreparedData.from_inputs(data))
+    design = model.prepared.design
+    layout = next(p for p in model.prepared.parameters.layouts.values() if p.kind == "threshold")
     values = np.broadcast_to(
         layout.entry_data.threshold_position.values, (2, 12, *layout.shape)
     ).copy()
@@ -662,11 +664,11 @@ def test_comparison_coefficients_use_the_frozen_pair_dimension(count, names, hig
         separator.join((labels[0], labels[2])),
         separator.join(map(str, names[1:])),
     ]
-    positions = constant.pair_positions.values
+    positions = design.pair_positions
     np.testing.assert_array_equal(positions, [[0, 1], [0, 2], [1, 2]])
     np.testing.assert_array_equal(
-        np.column_stack((constant.pair_statement_1.values, constant.pair_statement_2.values)),
-        constant.fc_statement.values[0, positions],
+        np.column_stack((design.pair_statement_1, design.pair_statement_2)),
+        design.fc_statement[0, positions],
     )
     observed = fc.response_data(model)
     assert observed.pair_label.unique().tolist() == [separator.join(labels[:2])]
@@ -725,8 +727,8 @@ def test_pair_labels_resolve_each_block_membership(members, response_format):
         model="TIRT",
         response_format=response_format,
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
-    layouts = [p for p in model.prepared.parameters if p.kind == "threshold"]
+    model = fc.Model(fc.PreparedData.from_inputs(source))
+    layouts = [p for p in model.prepared.parameters.layouts.values() if p.kind == "threshold"]
     _stored_draws(model, layouts, {"threshold": np.zeros((2, 12, *layouts[0].shape))})
     result = fc.coef(model, var_names="threshold", kind="stats")
     for block, (first, second, third) in blocks.items():
@@ -768,7 +770,7 @@ def _population_model(*, regression=True, grouped=True, group_labels=("ref", "ot
         if grouped
         else fc.PopulationSpec()
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(data, person_data=people, population=population))
+    model = fc.Model(fc.PreparedData.from_inputs(data, person_data=people, population=population))
     if regression:
         model.add_regressions("theta ~ x", person_data=people)
     u = np.linspace(-0.8, 1.1, 24).reshape(2, 12)
@@ -791,11 +793,13 @@ def _population_model(*, regression=True, grouped=True, group_labels=("ref", "ot
             slopes = np.stack([slopes, other], axis=2)
         values["B"] = slopes
         expected_x = [-5, 0, 5, 25, 35] if grouped else [-17, -12, -7, 13, 23]
-        np.testing.assert_allclose(model.prepared.data["covariates/r0"].X.values[:, 0], expected_x)
+        np.testing.assert_allclose(
+            model.prepared.parameters.regressions[0].design.X.values[:, 0], expected_x
+        )
     published = {key: value for key, value in values.items() if key != "B"}
     if regression:
         published["regression_coefficient"] = values["B"].reshape(2, 12, -1)
-    _stored_draws(model, model.prepared.parameters, published)
+    _stored_draws(model, model.prepared.parameters.layouts.values(), published)
     return model, values
 
 
@@ -832,7 +836,9 @@ def test_regression_group_filter_preserves_native_statistics(groups):
     import arviz_stats as azs
 
     model, _ = _population_model(group_labels=("Group A", "Group B"))
-    layout = next(p for p in model.prepared.parameters if p.kind == "regression_coefficient")
+    layout = next(
+        p for p in model.prepared.parameters.layouts.values() if p.kind == "regression_coefficient"
+    )
     metadata = layout.entry_data
     group_indices = [
         model.prepared.coords["population_group"].tolist().index(group)
@@ -1176,7 +1182,7 @@ def test_trait_summary_no_regression_baseline_and_one_trait_fixed_diagonal():
             pd.DataFrame({"person_id": [1], "item_id": ["a"], "response": [1]}), format="item_long"
         ),
     )
-    fixed_model = fc.Model(fc.PreparedInputs.from_inputs(data))
+    fixed_model = fc.Model(fc.PreparedData.from_inputs(data))
     fixed = fc.trait_summary(fixed_model, kind="all")
     assert fixed.trait_correlation.shape == (1, 1, len(fixed.summary))
     assert fixed.trait_correlation.sel(summary="mean").item() == 1
@@ -1220,7 +1226,9 @@ def test_regression_coefficients_use_final_native_nodes_and_resolved_scales(monk
     bindings = dict(model_runtime(model).bindings.parameters)
     before = model.idata.copy(deep=True)
     monkeypatch.setattr(fc.Model, "build", lambda self: pytest.fail("summary assembled a graph"))
-    layout = next(p for p in prepared.parameters if p.kind == "regression_coefficient")
+    layout = next(
+        p for p in prepared.parameters.layouts.values() if p.kind == "regression_coefficient"
+    )
     assert bindings[layout.kind] is graph[layout.kind]
     assert not any("::" in name for name in graph.named_vars)
     entries = layout.entry_data
@@ -1261,7 +1269,7 @@ def test_regression_coefficients_use_final_native_nodes_and_resolved_scales(monk
 def test_fixed_scoring_traits_use_current_people_and_frozen_training_center(monkeypatch):
     reference, values = _population_model()
     entries = {}
-    for layout in reference.prepared.parameters:
+    for layout in reference.prepared.parameters.layouts.values():
         if not layout.fixed_for_scoring:
             continue
         name = layout.kind
@@ -1287,7 +1295,9 @@ def test_fixed_scoring_traits_use_current_people_and_frozen_training_center(monk
         fc.Model, "build", lambda self: pytest.fail("scoring summary built a graph")
     )
     scored = fc.score_model(reference, responses, parameters=point, person_data=people)
-    np.testing.assert_allclose(scored.prepared.data["covariates/r0"].X.values[:, 0], [35, 45])
+    np.testing.assert_allclose(
+        scored.prepared.parameters.regressions[0].design.X.values[:, 0], [35, 45]
+    )
     result = fc.trait_summary(scored, kind="all")
     slope = values["B"][0, 0, 1, 0]
     mean = values["population_mean"][0, 0, 1] + 40 * slope
@@ -1349,9 +1359,7 @@ def _item_regression_draws(mode="single", *, formula="1", options=None, populati
         population = fc.PopulationSpec(
             group="group", reference_group="Group A", regression_by_group=True
         )
-    model = fc.Model(
-        fc.PreparedInputs.from_inputs(source, person_data=people, population=population)
-    )
+    model = fc.Model(fc.PreparedData.from_inputs(source, person_data=people, population=population))
     model.add_regressions(
         f"theta ~ x\nitems.loading_magnitude ~ {formula}",
         person_data=people,
@@ -1362,7 +1370,7 @@ def _item_regression_draws(mode="single", *, formula="1", options=None, populati
     )
     layouts = [
         p
-        for p in model.prepared.parameters
+        for p in model.prepared.parameters.layouts.values()
         if p.kind in {"population_mean", "regression_coefficient", "regression_sd"}
     ]
     values = {}
@@ -1387,7 +1395,9 @@ def test_grouped_population_and_shared_measurement_regressions_use_distinct_inde
     assert set(theta.index.get_level_values("population_group")) == {"Group A", "Group B"}
     shared = result.xs("loading", level="target")
     assert shared.index.get_level_values("population_group").isna().all()
-    layout = next(p for p in model.prepared.parameters if p.kind == "regression_coefficient")
+    layout = next(
+        p for p in model.prepared.parameters.layouts.values() if p.kind == "regression_coefficient"
+    )
     entries = layout.entry_data
     positions = np.flatnonzero(entries.target_kind.values == "loading")
     selected = fc.coef(
@@ -1451,7 +1461,9 @@ def test_filtered_regression_statistics_keep_native_intervals_and_compact_contex
     import arviz_stats as azs
 
     model = _item_regression_draws("mixed")
-    layout = next(p for p in model.prepared.parameters if p.kind == "regression_coefficient")
+    layout = next(
+        p for p in model.prepared.parameters.layouts.values() if p.kind == "regression_coefficient"
+    )
     entries = layout.entry_data
     position = np.flatnonzero(
         (entries.target_kind.values == "loading") & (entries.term.values == "Intercept")
@@ -1488,7 +1500,9 @@ def test_residual_sd_predictor_and_remaining_sd_have_distinct_semantic_labels():
     measurement = result.xs("loading", level="target")
     labels = measurement.index.get_level_values("parameter")
     assert "residual_sd" in labels and "regression_sd" in labels and result.index.is_unique
-    layout = next(p for p in model.prepared.parameters if p.kind == "regression_coefficient")
+    layout = next(
+        p for p in model.prepared.parameters.layouts.values() if p.kind == "regression_coefficient"
+    )
     assert "residual_sd" in layout.entry_data.term.values
     text = model.summary(details=True)
     assert "regression_coefficient" in text and "regression_sd" in text and "residual_sd" in text
@@ -1610,8 +1624,10 @@ def test_response_tables_preserve_integer_ids_across_fc_and_items(first_id):
             format="item_long",
         ),
     )
-    state = fc.PreparedInputs.from_inputs((fc_input, item_input))
-    before = state.data.copy(deep=True)
+    state = fc.PreparedData.from_inputs((fc_input, item_input))
+    from tests.helpers import runtime_snapshot
+
+    before = runtime_snapshot(state)
     long = fc.response_data(state)
     summary = fc.response_counts(long)
     for axis in ("block", "item"):
@@ -1624,7 +1640,7 @@ def test_response_tables_preserve_integer_ids_across_fc_and_items(first_id):
             assert counts.loc[(unit_id, 1), "count"] == 2 - index
             assert counts.loc[(unit_id, 1), "n_valid"] == 3
             assert counts.loc[(unit_id, 1), "proportion"] == pytest.approx((2 - index) / 3)
-    xr.testing.assert_identical(state.data, before)
+    xr.testing.assert_identical(runtime_snapshot(state), before)
 
 
 @pytest.mark.parametrize("categories", [(1, "1", "'1'"), (1, "1", "'1'", '"1"')])
@@ -1646,7 +1662,7 @@ def test_response_display_labels_do_not_merge_cascading_collisions(categories):
         response_format=None,
         scale=fc.CategoryScale(categories),
     )
-    state = fc.PreparedInputs.from_inputs(source)
+    state = fc.PreparedData.from_inputs(source)
     long = fc.response_data(state)
     summary = fc.response_counts(long)
     assert summary.category.tolist() == list(categories)
@@ -1667,8 +1683,8 @@ def test_graded_dyad_display_projects_whole_block_to_its_single_pair():
         response_format=None,
         scale=fc.CategoryScale((0, 1, 2, 3, 4)),
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
-    assert prepared.constant_data.obs_pair.values.tolist() == [-1]
+    prepared = fc.PreparedData.from_inputs(source)
+    assert prepared.observations.index.pair.tolist() == [-1]
     display = fc.response_data(prepared, representation="pairwise")
     assert display.pair.tolist() == [(11, 7)]
     assert display.category.tolist() == [4]
@@ -1691,7 +1707,7 @@ def test_rank_categories_recover_from_object_typed_comparisons(model):
         model=model,
         response_format="rank",
     )
-    prepared = fc.PreparedInputs.from_inputs(source)
+    prepared = fc.PreparedData.from_inputs(source)
     categories = fc.response_data(prepared, representation="categories").set_index("person")
     assert categories.loc["p1", "category"] == ("a", "b", "c")
     assert categories.loc["p2", "category"] == ("c", "b", "a")
@@ -1735,14 +1751,16 @@ def test_measurement_coef_empty_context_is_not_inferred():
 
 
 def test_measurement_coef_short_labels_preserve_native_variable_and_coord_filters():
-    model = fc.Model(fc.PreparedInputs.from_inputs(fc.load_example("joint_fc", model="TIRT").data))
-    constant = model.prepared.data["constant_data"]
-    layout = next(p for p in model.prepared.parameters if p.kind == "residual_variance")
+    model = fc.Model(fc.PreparedData.from_inputs(fc.load_example("joint_fc", model="TIRT").data))
+    coords = model.prepared.coords
+    layout = next(
+        p for p in model.prepared.parameters.layouts.values() if p.kind == "residual_variance"
+    )
     values = np.broadcast_to(np.linspace(0.5, 1.5, 24).reshape(2, 12, 1), (2, 12, *layout.shape))
     _stored_draws(model, [layout], {"residual_variance": values})
     dimension = layout.dims[0]
     position = layout.free_flat[0]
-    statement = constant[dimension].values[position]
+    statement = coords[dimension][position]
     before = model.idata.copy(deep=True)
     result = fc.coef(model, var_names=[layout.kind], coords={dimension: [statement]}, kind="stats")
     short = fc.coef(
@@ -1769,9 +1787,11 @@ def test_measurement_coef_mixed_fc_families_keep_model_response_format_and_owner
         ),
         blocks={"pair": {"model": "TwoPLRank"}},
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     layouts = [
-        p for p in model.prepared.parameters if (p.entry_data.component == "measurement").any()
+        p
+        for p in model.prepared.parameters.layouts.values()
+        if (p.entry_data.component == "measurement").any()
     ]
     values = {
         layout.kind: np.broadcast_to(
@@ -1821,8 +1841,10 @@ def test_compact_measurement_labels_keep_declared_integer_categories_distinct(ca
         model="GPCM",
         categories=categories,
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
-    layout = next(p for p in model.prepared.parameters if p.kind == "category_intercept")
+    model = fc.Model(fc.PreparedData.from_inputs(source))
+    layout = next(
+        p for p in model.prepared.parameters.layouts.values() if p.kind == "category_intercept"
+    )
     values = np.broadcast_to(np.linspace(0.3, 1.4, 24).reshape(2, 12, 1), (2, 12, *layout.shape))
     _stored_draws(model, [layout], {"category_intercept": values})
     result = fc.coef(model, var_names=[layout.kind], kind="stats")
@@ -1858,7 +1880,7 @@ def test_coef_canonical_matching_rejects_aliases_and_unknown_names(unknown):
 def test_coef_exclusions_and_empty_selections_keep_native_semantics():
     model = coefficient_model()
     actual = fc.coef(model, var_names=["~loading"], kind="stats")
-    names = [p.kind for p in model.prepared.parameters if p.kind != "loading"]
+    names = [p.kind for p in model.prepared.parameters.layouts.values() if p.kind != "loading"]
     expected = fc.coef(model, var_names=names, kind="stats")
     pd.testing.assert_frame_equal(actual, expected)
     assert fc.coef(model, var_names=[], kind="stats").empty
@@ -1871,7 +1893,7 @@ def test_tirt_coef_omits_statement_effects_by_default_but_keeps_explicit_selecti
     monkeypatch, selection
 ):
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             fc.FCInput(
                 {"traits": {"A": ["a", "c"], "B": ["b"]}, "blocks": {"triple": ["a", "b", "c"]}},
                 fc.ResponseTable(
@@ -1885,7 +1907,9 @@ def test_tirt_coef_omits_statement_effects_by_default_but_keeps_explicit_selecti
         )
     )
     layouts = [
-        p for p in model.prepared.parameters if (p.entry_data.component == "measurement").any()
+        p
+        for p in model.prepared.parameters.layouts.values()
+        if (p.entry_data.component == "measurement").any()
     ]
     values = {
         layout.kind: np.where(
@@ -1934,7 +1958,7 @@ def test_coef_pattern_filtering_matches_native_canonical_names(filter_vars, quer
     from arviz_base import extract
 
     model = coefficient_model()
-    names = [p.kind for p in model.prepared.parameters]
+    names = [p.kind for p in model.prepared.parameters.layouts.values()]
     selected = extract(
         xr.Dataset({name: 0 for name in names}),
         var_names=queries,
@@ -1951,7 +1975,7 @@ def test_coef_pattern_filtering_matches_native_canonical_names(filter_vars, quer
 @pytest.mark.parametrize("kind", ["population_mean", "regression_coefficient", "regression_sd"])
 def test_regression_coef_canonical_kinds_follow_component_metadata(kind):
     model = _item_regression_draws(mode="mixed")
-    layout = next(p for p in model.prepared.parameters if p.kind == kind)
+    layout = next(p for p in model.prepared.parameters.layouts.values() if p.kind == kind)
     assert (layout.entry_data.component == "regression").all()
     actual = fc.coef(model, component="regression", var_names=[kind], kind="stats")
     assert len(actual) and actual.index.is_unique

@@ -15,7 +15,7 @@ from pyfcirt.covariates.pairwise import PairwiseL1, PairwiseL1RV
 from pyfcirt.models.priors import bind_prior
 
 if TYPE_CHECKING:
-    from pyfcirt.data.coordinates import PreparedRegression
+    from pyfcirt.data.parameters import PreparedRegression
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

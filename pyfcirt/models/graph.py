@@ -29,7 +29,7 @@ from pyfcirt.models.priors import (
 )
 
 if TYPE_CHECKING:
-    from pyfcirt.data.coordinates import PreparedBatch
+    from pyfcirt.data.encoding import PreparedBatch
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -56,13 +56,13 @@ class ParameterFactory:
     """
 
     def __init__(self, prepared):
-        self.layouts = prepared.parameter_layouts
-        self.blocks = prepared.blocks_by_kind
+        self.layouts = prepared.parameters.layouts
+        self.blocks = prepared.parameters.blocks_by_kind
         self.bindings = {}
         self.reported = set()
         self._dif_strengths = {
             plan.blocks[0].binding_id: plan.dif_strength
-            for plan in prepared.regressions
+            for plan in prepared.parameters.regressions
             if plan.dif_strength is not None
         }
 

@@ -9,7 +9,7 @@ import pandas as pd
 import xarray as xr
 
 from pyfcirt.analysis.output import parameter_point, posterior_samples, read_parameter_point
-from pyfcirt.data.prepare import prepare_scoring
+from pyfcirt.data.prepare import Calibration, prepare_scoring
 from pyfcirt.models.assembly import ModelGraph
 from pyfcirt.scoring.approximation import PosteriorApproximation
 
@@ -124,7 +124,7 @@ def score_model(
             point_source = "fixed_parameters"
         else:
             fixed, point_source = parameter_point(reference, include_person=False), "posterior_mean"
-        attrs = {"calibration_uncertainty": "fixed_final_point", "point_source": point_source}
+        conditioning = Calibration(fixed, "fixed_final_point", point_source)
     elif calibration == "posterior":
         if parameters is not None:
             raise ValueError("parameters cannot be supplied with posterior calibration")
@@ -143,20 +143,19 @@ def score_model(
                 raise ValueError("Approximation requires matching native calibration coordinates")
             excluded_people = model_runtime(reference).scoring_exclusions(approximation)
         fixed = approximation.fixed_parameters
-        attrs = {"calibration_uncertainty": POSTERIOR_CALIBRATION}
+        conditioning = Calibration(fixed, POSTERIOR_CALIBRATION)
     else:
         raise ValueError("calibration must be 'point' or 'posterior'")
     state = prepare_scoring(
         reference.prepared,
         new_responses,
         format=format,
-        fixed_parameters=fixed,
+        calibration=conditioning,
         partial=approximation is not None,
         excluded_people=excluded_people,
         person_data=person_data,
         administration=administration,
     )
-    state.data.attrs.update(attrs)
     return Model(state, _approximation=approximation)
 
 

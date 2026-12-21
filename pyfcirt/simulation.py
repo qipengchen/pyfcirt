@@ -20,7 +20,7 @@ from pyfcirt.data.generation import (
     prepare_generation,
     simulation_parameter_point,
 )
-from pyfcirt.data.validation import calibration_values, validate_parameters
+from pyfcirt.data.validation import validate_parameters
 from pyfcirt.models.assembly import ModelGraph
 
 if TYPE_CHECKING:
@@ -103,15 +103,10 @@ def simulate(
         if administration is None:
             graph = runtime.bindings
         else:
-            fixed = (
-                calibration_values(prepared, point, existing=prepared.fixed_parameters)
-                if point is not None
-                else None
-            )
-            prepared = prepare_generation(prepared, administration, fixed_parameters=fixed)
+            prepared = prepare_generation(prepared, administration, fixed_parameters=point)
             approximation = runtime.calibration_prior if source == "prior" else None
             graph = ModelGraph.build(prepared, approximation=approximation)
-    names = [*prepared.point_layouts, "theta"]
+    names = [*prepared.parameters.point_layouts, "theta"]
     response_names = [batch.response_name for batch in prepared.batches]
     if source == "prior" or administration is not None:
         # One native call shares the same joint parameter realization with its answers.

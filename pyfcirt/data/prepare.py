@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
-from collections.abc import Mapping
-from dataclasses import dataclass, replace
-from dataclasses import field as dataclass_field
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from functools import cached_property
 from types import MappingProxyType
 from typing import Literal
@@ -15,119 +13,84 @@ import pandas as pd
 import xarray as xr
 from pandas.api.typing import NAType
 
-from pyfcirt.common.validation import align_rows
-from pyfcirt.covariates.specification import regression_declarations
-from pyfcirt.data import validation
-from pyfcirt.data.arrays import LayoutBuilder, freeze_arrays, readonly
-from pyfcirt.data.constraints import freeze_layout, parameter_block_layout
-from pyfcirt.data.coordinates import (
-    ParameterBlock,
-    ParameterLayout,
-    PersonEffect,
-    PopulationLayout,
-    PreparedBatch,
-    PreparedRegression,
-    prepare_layout,
+from pyfcirt.common.validation import identifiers
+from pyfcirt.covariates.specification import (
+    DifDeclaration,
+    DifTarget,
+    Regression,
+    regression_declarations,
 )
-from pyfcirt.data.design import UnitRecord, apply_groups, normalize_design
-from pyfcirt.data.drafts import DesignDraft
+from pyfcirt.data import projection, validation
+from pyfcirt.data.constraints import pair_catalog, rebuild_person_blocks, resolve_structure
+from pyfcirt.data.design import (
+    Cohort,
+    MeasurementDesign,
+    fit_groups,
+    freeze_arrays,
+    indexed_units,
+    normalize_design,
+    prepare_design,
+    readonly,
+)
 from pyfcirt.data.encoding import (
-    encode_batches,
+    ObservationPlan,
+    PreparedBatch,
+    bind_batches,
+    encode_observations,
     index_response_rows,
     response_category_count,
     warn_unobserved_statements,
 )
 from pyfcirt.data.inputs import FCInput, ItemInput, ResponseTable
-from pyfcirt.data.metadata import (
-    calibration_identity,
-    measurement_catalog,
-    output_coords,
-    person_key,
-    response_metadata,
-    result_metadata,
-    scoring_batch_identity,
-)
+from pyfcirt.data.parameters import ParameterPlan, compile_parameters, rebind_cohort
 from pyfcirt.data.regressions import (
-    CompiledParameters,
-    ParameterDeclarations,
+    SpecState,
     TargetCatalogue,
-    compile_parameters,
+    declare_priors,
     declare_regressions,
+    rebind_predictors,
+    replay_predictors,
+    resize_priors,
 )
 from pyfcirt.data.responses import normalize_channel, normalize_new_channels
 from pyfcirt.models.population import PopulationFactory
 from pyfcirt.models.priors import PriorPreparation
-from pyfcirt.models.specification import MeasurementSpec, PopulationSpec
+from pyfcirt.models.specification import PopulationSpec
 
 
 @dataclass(frozen=True)
-class _FrozenDesign:
-    draft: DesignDraft
-    invariants: Mapping[str | tuple[int, str], np.ndarray] = dataclass_field(default_factory=dict)
+class Calibration:
+    """Fixed final parameters and the provenance of their conditioning law."""
 
-    @cached_property
-    def units_by_channel(self):
-        units = {}
-        for record in self.draft.units:
-            units.setdefault(record.channel, {})[record.unit_id] = record
-        return units
-
-    def candidate(self, layout=None):
-        layout = self.draft.arrays if layout is None else layout
-        arrays = LayoutBuilder(coords={})
-        arrays.update(layout)
-        return self.draft.fork(arrays)
-
-    def with_invariants(self, compiled: CompiledParameters):
-        """Share canonical fixed values and slot gathers across full compiles."""
-        catalogue = compiled.catalogue
-        invariants = {
-            kind: layout.fixed
-            for kind, layout in catalogue.layouts.items()
-            if kind not in {"regression_coefficient", "regression_sd"}
-        }
-        invariants.update(
-            ((unit, slot.key), slot.entry_index)
-            for unit, measurement in enumerate(catalogue.measurements)
-            for slot in measurement.slots
-        )
-        return replace(self, invariants=MappingProxyType(invariants))
+    fixed_parameters: xr.Dataset
+    uncertainty: str | None = None
+    point_source: str | None = None
 
 
 @dataclass(frozen=True)
-class _ParameterSource:
-    design: _FrozenDesign
-    declarations: ParameterDeclarations
-    compiled: CompiledParameters
-    batches: tuple[PreparedBatch, ...] = ()
+class PreparedData:
+    """Frozen measurement, respondent, parameter and response components."""
 
-    def __deepcopy__(self, memo):
-        # Runtime-only metadata is shared when xarray copies a tree. The source
-        # owns frozen buffers and native templates with identity semantics.
-        return self
+    design: MeasurementDesign
+    cohort: Cohort
+    parameters: ParameterPlan
+    observations: ObservationPlan
+    calibration: Calibration | None = None
+    intervention_values: Mapping[str, np.ndarray] = field(init=False, repr=False, compare=False)
 
-
-@dataclass(frozen=True)
-class PreparedInputs:
-    """Validated runtime inputs; native declarations and encoders are never persisted.
-
-    Compiled parameters and encoded batches provide the native runtime views.
-    The labelled tree exposes their projections and carries the runtime handoff.
-    """
-
-    data: xr.DataTree
-    _response_projection: Mapping[str, xr.Dataset] | None = dataclass_field(
-        default=None, repr=False, compare=False, kw_only=True
-    )
-    intervention_values: Mapping[str, np.ndarray] = dataclass_field(
-        init=False, repr=False, compare=False
-    )
+    @property
+    def fixed_parameters(self) -> xr.Dataset | None:
+        return None if self.calibration is None else self.calibration.fixed_parameters
 
     def __post_init__(self):
+        """Check shared population constraints before publishing a fixed candidate."""
         fixed = self.fixed_parameters
-        values = {name: value.values for name, value in fixed.data_vars.items()} if fixed else {}
+        values = {}
+        if fixed is not None:
+            freeze_arrays(fixed)
+            values = {name: value.values for name, value in fixed.data_vars.items()}
         if "covariance" in values:
-            template = self.parameter_layouts
+            template = self.parameters.layouts
             values.update(
                 PopulationFactory.fixed_covariance_values(
                     values["covariance"],
@@ -135,9 +98,8 @@ class PreparedInputs:
                     sd_shape=template["population_sd"].shape,
                 )
             )
-        object.__setattr__(self, "intervention_values", MappingProxyType(values))
-        for node in self.data.subtree:
-            freeze_arrays(node.dataset)
+        frozen = MappingProxyType({name: readonly(value) for name, value in values.items()})
+        object.__setattr__(self, "intervention_values", frozen)
 
     @classmethod
     def from_inputs(
@@ -156,7 +118,7 @@ class PreparedInputs:
         theta_parameterization: Literal["centered", "noncentered", "conditional"] = "centered",
         centered_traits: tuple | list | None = None,
         fixed_parameters: xr.Dataset | None = None,
-    ) -> PreparedInputs:
+    ) -> PreparedData:
         """Prepare declarations, coordinates and optional regressions before graph creation.
 
         Data preparation resolves response encoding and identification; the
@@ -214,20 +176,24 @@ class PreparedInputs:
             people = tuple(
                 dict.fromkeys(person for channel in channels for person in channel.people)
             )
-            draft, person_alignment = prepare_layout(
-                designs,
+            identifiers(people, "person_id across channels")
+            domain, groups, person_alignment = fit_groups(
+                population_data,
                 people,
-                population=PopulationSpec() if population is None else population,
-                person_data=population_data,
+                population or PopulationSpec(),
                 theta_parameterization=theta_parameterization,
-                centered_traits=centered_traits,
             )
-            freeze_layout(draft)
-            base = draft.build_arrays()
-            freeze_arrays(base)
-            frozen = _FrozenDesign(draft.fork(base))
-            snapshot = ParameterDeclarations(
-                TargetCatalogue(frozen.draft), next_binding_id=draft.next_binding_id
+            units = indexed_units(designs)
+            design = prepare_design(
+                designs, units, domain, pair_catalog(units), centered_traits=centered_traits
+            )
+            cohort = Cohort(
+                np.asarray(people, dtype=object), tuple(map(projection.person_key, people)), groups
+            )
+            structure = resolve_structure(design, len(people))
+            snapshot = SpecState(
+                TargetCatalogue(structure),
+                next_binding_id=sum(len(scope.blocks) for scope in structure.scopes),
             )
             if declarations:
                 theta = next(
@@ -240,167 +206,44 @@ class PreparedInputs:
                     and theta.id in (person_id, (person_id,))
                 )
                 snapshot = declare_regressions(
-                    frozen.draft,
+                    design,
+                    cohort,
                     snapshot,
                     declarations,
                     qualified_priors=qualified_priors,
                     theta_alignment=person_alignment if same_person_table else None,
                 )
-            compiled, groups, snapshot = compile_parameters(draft, snapshot, frozen.invariants)
-            constant = groups["/constant_data"]
-            frozen = frozen.with_invariants(compiled)
-            source = _ParameterSource(frozen, snapshot, compiled)
-            if fixed_parameters is not None:
-                # Validate external values against the completed parameter catalogue.
-                tree = xr.DataTree.from_dict(groups)
-                tree.encoding["_pyfcirt_parameter_source"] = source
-                design = cls(tree)
-                groups["/fixed_parameters"] = validation.calibration_values(
-                    design, fixed_parameters
-                )
-            rows = index_response_rows(constant.person.values, frozen.units_by_channel, channels)
-            prepared = cls._from_rows(groups, rows, purpose=purpose, source=source)
-            if purpose == "observed" and fixed_parameters is None:
-                warn_unobserved_statements(
-                    prepared.constant_data, prepared._parameter_source.batches
-                )
-            return prepared
-
-    @classmethod
-    def _from_rows(cls, groups, rows, *, purpose, source):
-        """Publish one complete candidate using its prepared design and indexed rows."""
-        constant, observed, batches = encode_batches(
-            groups["/constant_data"],
-            *rows,
-            purpose=purpose,
-            measurements=source.compiled.catalogue.measurements,
-        )
-        root = groups.get("/")
-        groups.update({"/constant_data": constant, "/observed_data": observed})
-        groups["/"] = (xr.Dataset() if root is None else root).assign_attrs(
-            purpose=purpose,
-            theta_parameterization=source.compiled.population.theta_parameterization,
-        )
-        tree = xr.DataTree.from_dict(groups)
-        tree.encoding["_pyfcirt_parameter_source"] = replace(source, batches=batches)
-        return cls(tree)
-
-    @property
-    def _parameter_source(self) -> _ParameterSource:
-        return self.data.encoding["_pyfcirt_parameter_source"]
-
-    def _compile(self, declarations):
-        """Publish a full parameter candidate with the existing response buffers."""
-        frozen = self._parameter_source.design
-        compiled, groups, declarations = compile_parameters(
-            frozen.candidate(), declarations, frozen.invariants
-        )
-        current = self.constant_data
-        variables = current.attrs["observation_variables"]
-        response = current[list(variables)]
-        constant = xr.merge(
-            [groups.pop("/constant_data"), response], join="exact", combine_attrs="override"
-        )
-        constant.attrs["observation_variables"] = variables
-        result = self.data.to_dict()
-        result = {
-            path: dataset
-            for path, dataset in result.items()
-            if path != "/covariates" and not path.startswith("/covariates/")
-        }
-        result.update(groups)
-        result["/constant_data"] = constant
-        tree = xr.DataTree.from_dict(result, name=self.data.name)
-        tree.encoding["_pyfcirt_parameter_source"] = replace(
-            self._parameter_source, declarations=declarations, compiled=compiled
-        )
-        return type(self)(tree, _response_projection=self.response_metadata)
-
-    def _design_groups(self):
-        """Borrow the frozen design and fitted covariate encodings for a new response set."""
-        constant = self.constant_data
-        attrs = dict(constant.attrs)
-        design = constant.drop_vars(attrs.pop("observation_variables"))
-        design.attrs = attrs
-        return {
-            "/constant_data": design,
-            **{f"/covariates/{plan.name}": plan.design for plan in self.regressions},
-        }
-
-    @cached_property
-    def constant_data(self) -> xr.Dataset:
-        return self.data["constant_data"].dataset
-
-    @property
-    def unit_records(self) -> tuple[UnitRecord, ...]:
-        """Indexed declarations for the complete measurement design."""
-        return self._parameter_source.design.draft.units
-
-    @cached_property
-    def observed_data(self) -> xr.Dataset:
-        return self.data["observed_data"].dataset
-
-    @cached_property
-    def fixed_parameters(self) -> xr.Dataset | None:
-        """The validated conditioning values owned by this prepared analysis."""
-        node = self.data.get("fixed_parameters")
-        return None if node is None else node.dataset
+            parameters, _ = compile_parameters(design, structure, cohort, snapshot)
+        rows = index_response_rows(cohort.people, design.units_by_channel, channels)
+        prepared = with_observations(design, cohort, parameters, rows, purpose=purpose)
+        if fixed_parameters is not None:
+            fixed = validation.calibration_values(prepared, fixed_parameters)
+            prepared = replace(prepared, calibration=Calibration(fixed))
+        elif purpose == "observed":
+            warn_unobserved_statements(design, prepared.observations.batches)
+        return prepared
 
     @cached_property
     def coords(self) -> Mapping[str, np.ndarray]:
-        return MappingProxyType(
-            {
-                name: self._array(name)
-                for name, value in self.constant_data.coords.variables.items()
-                if value.dims == (name,)
-            }
-        )
-
-    def _array(self, name):
-        return readonly(self.constant_data.variables[name].values)
+        return MappingProxyType(projection.graph_coords(self))
 
     @cached_property
-    def parameters(self) -> tuple[ParameterLayout, ...]:
-        """Final parameter layouts in preparation order."""
-        return tuple(self.parameter_layouts.values())
-
-    @property
-    def parameter_layouts(self) -> Mapping[str, ParameterLayout]:
-        """The prepared final parameter layouts keyed by kind."""
-        return self._parameter_source.compiled.catalogue.layouts
+    def observed_data(self) -> xr.Dataset:
+        return projection.observed_data(self.observations)
 
     @cached_property
-    def blocks(self) -> tuple[ParameterBlock, ...]:
-        return tuple(
-            block
-            for blocks in self._parameter_source.compiled.catalogue.blocks_by_scope.values()
-            for block in blocks
-        )
+    def _measurement_catalog(self):
+        return projection.measurement_catalog(self.design)
 
     @cached_property
-    def blocks_by_kind(self) -> MappingProxyType[str, tuple[ParameterBlock, ...]]:
-        groups = defaultdict(list)
-        for block in self.blocks:
-            groups[block.kind].append(block)
-        return MappingProxyType({kind: tuple(blocks) for kind, blocks in groups.items()})
+    def _categories(self):
+        return projection.category_catalog(self.design)
 
-    @property
-    def parameter_uses(self) -> xr.Dataset:
-        return self._parameter_source.compiled.catalogue.uses
-
-    @cached_property
-    def parameter_units(self) -> pd.DataFrame:
-        """Reuse the full projection across model and coefficient summaries."""
-        return self.parameter_unit_table()
-
-    def parameter_unit_table(self, units=None) -> pd.DataFrame:
-        """Project distinct entry memberships for the requested unit positions."""
-        uses = self.parameter_uses[["kind", "entry_index", "unit_index"]]
-        if units is not None:
-            uses = uses.isel(parameter_use=np.flatnonzero(np.isin(uses.unit_index.values, units)))
-        return uses.to_dataframe().drop_duplicates().set_index(["kind", "entry_index"])
-
-    output_coords = cached_property(output_coords)
+    design_dataset = cached_property(projection.design_dataset)
+    output_coords = cached_property(projection.output_coords)
+    result_metadata = cached_property(projection.result_metadata)
+    calibration_identity = cached_property(projection.calibration_identity)
+    scoring_batch_identity = cached_property(projection.scoring_batch_identity)
 
     def annotate_coordinates(
         self,
@@ -409,155 +252,29 @@ class PreparedInputs:
         positions: Mapping[str, np.ndarray] | None = None,
         require: bool = False,
     ) -> xr.Dataset:
-        """Attach prepared identities using labels or already resolved positions."""
-        identities = self.output_coords
-        names = [name for name in identities if identities.variables[name].dims[0] in dataset.dims]
-        if require:
-            for name in names:
-                if name not in dataset.coords:
-                    raise ValueError(f"Missing prepared parameter identity coordinate: {name}")
-        selected = identities[names]
-        if positions is None:
-            if missing := selected.sizes.keys() - dataset.coords.keys():
-                raise ValueError(
-                    f"Result labels must match the frozen design: missing {sorted(missing)}"
-                )
-            try:
-                selected = selected.sel({dim: dataset[dim].values for dim in selected.dims})
-            except KeyError as error:
-                raise ValueError(
-                    f"Result labels must match the frozen design: {error.args[0]}"
-                ) from None
-        elif positions:
-            selected = selected.isel(
-                {dim: positions[dim] for dim in positions if dim in selected.dims}
-            )
-        coordinates = {name: selected.variables[name] for name in names}
-        for name, expected in coordinates.items():
-            if name in dataset.coords and not dataset.variables[name].equals(expected):
-                raise ValueError(
-                    f"{name}: coordinate conflicts with the prepared parameter contract"
-                )
-        return dataset.assign_coords(coordinates)
-
-    @cached_property
-    def person_keys(self) -> tuple[str, ...]:
-        """Stable typed identities for the recursive scoring evidence history."""
-        return tuple(person_key(label) for label in self.coords["person"])
+        return projection.annotate_coordinates(
+            self.output_coords, dataset, positions=positions, require=require
+        )
 
     @cached_property
     def observed_person_keys(self) -> frozenset[str]:
-        """People contributing actual likelihood factors in this prepared batch."""
-        if "obs_person" not in self.constant_data or self.data.attrs["purpose"] != "observed":
+        if self.observations.purpose != "observed":
             return frozenset()
         return frozenset(
-            self.person_keys[position] for position in np.unique(self.constant_data.obs_person)
+            self.cohort.person_keys[i] for i in np.unique(self.observations.index.person)
         )
-
-    @cached_property
-    def point_layouts(self) -> Mapping[str, ParameterLayout]:
-        """Canonical final parameters for posterior point extraction and simulation truth."""
-        return MappingProxyType(
-            {layout.kind: layout for layout in self.parameters if layout.point_parameter}
-        )
-
-    @cached_property
-    def shared_parameters(self) -> tuple[ParameterLayout, ...]:
-        """Calibration entries with identity independent of the current people."""
-        return tuple(
-            layout
-            for layout in self.parameters
-            if layout.fixed.size and not (layout.entry_data.person_index.values >= 0).any()
-        )
-
-    scoring_batch_identity = cached_property(scoring_batch_identity)
-
-    calibration_identity = cached_property(calibration_identity)
-
-    _measurement_catalog = cached_property(measurement_catalog)
-
-    result_metadata = cached_property(result_metadata)
-
-    response_metadata = cached_property(response_metadata)
-
-    @cached_property
-    def person_effect_pools(
-        self,
-    ) -> Mapping[str, tuple[tuple[PreparedRegression, np.ndarray, str], ...]]:
-        by_kind = defaultdict(list)
-        for plan in self.person_effect_regressions:
-            lookups = {}
-            for target in plan.targets:
-                block = target.block
-                entries = block.entry_index
-                if block.ordered:
-                    entries = entries.reshape(-1, block.shape[-1])[target.local_position]
-                    pools = np.broadcast_to(target.pool_index[:, None], entries.shape)
-                else:
-                    entries = entries.ravel()[target.local_position]
-                    pools = target.pool_index
-                link = target.conditional["link"]
-                key = (block.kind, link)
-                if key not in lookups:
-                    lookups[key] = np.full(
-                        self.parameter_layouts[block.kind].fixed.size, -1, dtype=np.int64
-                    )
-                lookups[key][entries.ravel()] = pools.ravel()
-            for (kind, link), lookup in lookups.items():
-                lookup.flags.writeable = False
-                by_kind[kind].append((plan, lookup, link))
-        return MappingProxyType({kind: tuple(bindings) for kind, bindings in by_kind.items()})
-
-    def _batch_slot(self, slot, people):
-        entries = slot.entry_index
-        effects = []
-        for plan, lookup, link in self.person_effect_pools.get(slot.kind, ()):
-            pools = lookup[entries.ravel()]
-            position = np.flatnonzero(pools >= 0)
-            if position.size:
-                stride = int(np.prod(entries.shape[1:]))
-                effects.append(
-                    PersonEffect(
-                        regression_name=plan.name,
-                        position=readonly(position),
-                        person=readonly(people[position // stride]),
-                        pool=readonly(pools[position]),
-                        link=link,
-                    )
-                )
-        return replace(slot, effects=tuple(effects))
 
     @cached_property
     def batches(self) -> tuple[PreparedBatch, ...]:
-        """Native batches in global observation order."""
-        observed = self.data.attrs["purpose"] == "observed"
-        return tuple(
-            replace(
-                batch,
-                specification=self.measurement_specs[batch.unit_index],
-                slots=tuple(self._batch_slot(slot, batch.person) for slot in batch.slots)
-                if self.person_effect_regressions
-                else batch.slots,
-                y=batch.y if observed else None,
-            )
-            for batch in self._parameter_source.batches
-        )
+        return bind_batches(self.observations, self.parameters)
 
     @cached_property
     def batches_by_unit(self) -> tuple[tuple[PreparedBatch, ...], ...]:
         """Group the existing batches in measurement and observation order."""
-        by_unit = [[] for _ in range(self.constant_data.sizes["unit"])]
+        by_unit = [[] for _ in self.design.units]
         for batch in self.batches:
             by_unit[batch.unit_index].append(batch)
         return tuple(map(tuple, by_unit))
-
-    @cached_property
-    def measurement_specs(self) -> tuple[MeasurementSpec, ...]:
-        """Declared measurement laws in unit order, including unanswered units."""
-        return tuple(
-            measurement.specification
-            for measurement in self._parameter_source.compiled.catalogue.measurements
-        )
 
     @cached_property
     def measurement_overview(
@@ -567,9 +284,10 @@ class PreparedInputs:
     ]:
         """Return unit size, declared link and both support counts in unit order."""
         rows = []
-        for unit, spec, batches in zip(
-            self.unit_records, self.measurement_specs, self.batches_by_unit, strict=True
+        for unit, measurement, batches in zip(
+            self.design.units, self.parameters.measurements, self.batches_by_unit, strict=True
         ):
+            spec = measurement.specification
             declared = response_category_count(unit)
             nominal = 2 if spec.comparison_based and unit.response_format else declared
             actual = sorted({len(batch.events.labels) for batch in batches})
@@ -584,50 +302,97 @@ class PreparedInputs:
             rows.append((unit.size, link, multiplier, categories or pd.NA, declared or pd.NA))
         return tuple(rows)
 
-    @property
-    def regressions(self) -> tuple[PreparedRegression, ...]:
-        return self._parameter_source.compiled.regressions
-
-    @cached_property
-    def person_effect_regressions(self) -> tuple[PreparedRegression, ...]:
-        """The regressions whose design rows correspond to current people."""
-        return tuple(plan for plan in self.regressions if plan.person_effects)
-
-    @property
-    def dif_anchors(
-        self,
-    ) -> Mapping[tuple[str, str], tuple[str | int | tuple[str | int, ...], ...]]:
-        """Report resolved anchor labels by baseline role and respondent formula."""
-        return self._parameter_source.compiled.dif_anchors
-
-    @property
-    def theta_regression(self) -> PreparedRegression | None:
-        return self._parameter_source.compiled.theta_regression
-
-    @property
-    def marginal_correlation(self) -> bool:
-        return self._parameter_source.compiled.marginal_correlation
-
     @cached_property
     def has_composite_rank(self) -> bool:
         """Whether any declared unit encodes a ranking task with pairwise likelihoods."""
         return any(
-            spec.comparison_based
+            measurement.specification.comparison_based
             and unit.response_format in {"rank", "pick", "mole"}
             and unit.size > 2
-            for unit, spec in zip(self.unit_records, self.measurement_specs, strict=True)
+            for unit, measurement in zip(
+                self.design.units, self.parameters.measurements, strict=True
+            )
         )
 
-    @property
-    def population(self) -> PopulationLayout:
-        return self._parameter_source.compiled.population
+    def parameter_unit_table(self, units=None) -> pd.DataFrame:
+        """Project distinct entry memberships for the requested unit positions."""
+        uses = self.parameters.uses[["kind", "entry_index", "unit_index"]]
+        if units is not None:
+            uses = uses.isel(parameter_use=np.flatnonzero(np.isin(uses.unit_index.values, units)))
+        return uses.to_dataframe().drop_duplicates().set_index(["kind", "entry_index"])
+
+
+def _compile_candidate(prepared: PreparedData, state: SpecState) -> PreparedData:
+    plan, _ = compile_parameters(
+        prepared.design,
+        prepared.parameters.structure,
+        prepared.cohort,
+        state,
+        prev_plan=prepared.parameters,
+    )
+    return replace(prepared, parameters=plan)
+
+
+def _require_mutable(prepared: PreparedData, *, marginal=False):
+    if prepared.calibration is not None:
+        if marginal:
+            raise ValueError("marginal_correlation is fixed after estimation or fixing parameters")
+        raise ValueError("Update priors and regressions before estimation or fixing parameters")
+
+
+def prepare_regressions(
+    prepared: PreparedData,
+    regressions: Sequence[tuple[str | tuple[str, str], Regression]] | None = None,
+    *,
+    marginal_correlation: bool | None = None,
+    qualified_priors: Mapping | None = None,
+    person_effects: bool = False,
+    dif_options: Mapping[tuple[DifTarget, str], DifDeclaration] | None = None,
+) -> PreparedData:
+    """Validate and replace declarations, then compile a complete candidate."""
+    if marginal_correlation is not None and not isinstance(marginal_correlation, bool):
+        raise TypeError("marginal_correlation must be a bool or None")
+    if regressions is None:
+        declarations = []
+    elif isinstance(regressions, Mapping):
+        declarations = list(regressions.items())
+    elif isinstance(regressions, Sequence) and not isinstance(regressions, str):
+        declarations = list(regressions)
+    else:
+        raise TypeError("regressions must be an ordered sequence of declarations")
+    changed = (
+        marginal_correlation is not None
+        and marginal_correlation != prepared.parameters.marginal_correlation
+    )
+    if not declarations and not changed:
+        return prepared
+    _require_mutable(prepared, marginal=not declarations)
+    snapshot = prepared.parameters.spec_state
+    if declarations:
+        snapshot = declare_regressions(
+            prepared.design,
+            prepared.cohort,
+            snapshot,
+            declarations,
+            qualified_priors=qualified_priors,
+            person_effects=person_effects,
+            dif_options=dif_options,
+        )
+    if changed:
+        snapshot = replace(snapshot, marginal_correlation=marginal_correlation)
+    return _compile_candidate(prepared, snapshot)
+
+
+def prepare_priors(prepared: PreparedData, priors: Mapping) -> PreparedData:
+    """Validate ordinary replacements before publishing a complete candidate."""
+    _require_mutable(prepared)
+    return _compile_candidate(prepared, declare_priors(prepared.parameters.spec_state, priors))
 
 
 def _scheduled_person_inputs(reference, people, schedule):
     """Validate and copy saved encodings in their frozen respondent order."""
-    constant = reference.constant_data
-    recipe = reference.population.recipe
-    person_effects = reference.person_effect_regressions
+    recipe = reference.design.population.recipe(reference.parameters.population.regression_name)
+    person_effects = reference.parameters.person_effect_regressions
     if schedule.attrs.get("population_recipe") != recipe:
         raise ValueError("The generation schedule must use the frozen population recipe")
     if tuple(schedule.person.values) != tuple(people):
@@ -635,13 +400,15 @@ def _scheduled_person_inputs(reference, people, schedule):
     predictors, groups = schedule.predictors, schedule.person_group
     if (
         predictors.dims != ("person", "theta_predictor")
-        or not predictors.theta_predictor.equals(constant.theta_predictor)
+        or not np.array_equal(predictors.theta_predictor, reference.coords["theta_predictor"])
         or groups.dims != ("person",)
         or not np.issubdtype(groups.dtype, np.integer)
         or not np.issubdtype(predictors.dtype, np.number)
         or not np.isrealobj(predictors.values)
         or not np.isfinite(predictors.values).all()
-        or np.any((groups.values < 0) | (groups.values >= constant.sizes["population_group"]))
+        or np.any(
+            (groups.values < 0) | (groups.values >= len(reference.coords["population_group"]))
+        )
     ):
         raise ValueError("The generation schedule has invalid frozen population arrays")
     if (person_effects or "calibration_identity" in schedule.attrs) and (
@@ -662,171 +429,65 @@ def _scheduled_person_inputs(reference, people, schedule):
         ):
             raise ValueError("The generation schedule has invalid frozen measurement predictors")
         effects[plan.name] = values.values.copy()
-    return predictors.values.copy(), groups.values.copy(), effects
+    if (theta := reference.parameters.theta_regression) is not None:
+        effects[theta.name] = predictors.values.copy()
+    return groups.values.copy(), effects
 
 
-def _person_inputs(reference: PreparedInputs, people, *, person_data=None, administration=None):
-    """Resolve respondent inputs from a saved schedule or new covariates."""
-    from pyfcirt.covariates.design import apply_design
-
+def replay_cohort(
+    reference: PreparedData, people, *, person_data=None, administration=None
+) -> tuple[Cohort, ParameterPlan]:
+    """Bind new people to the same calibration, rebuilding only resized measurement effects."""
+    plan = reference.parameters
+    design = reference.design
+    labels = np.array(people, dtype=object, copy=True)
     if (
         person_data is None
         and isinstance(administration, xr.Dataset)
         and "predictors" in administration
     ):
-        return _scheduled_person_inputs(reference, people, administration)
-
-    constant = reference.constant_data
-    recipe = reference.population.recipe
-    theta = reference.theta_regression
-    design = None if theta is None else theta.design
-    person_effects = reference.person_effect_regressions
-    if person_data is None and tuple(people) == tuple(constant.person.values):
-        return None
-    grouped = recipe["group"] is not None
-    if person_data is None:
-        if grouped:
-            raise ValueError("person_data is required for the population group column")
-        if person_effects:
-            raise ValueError("person_data is required for person measurement effects")
-
-    alignments = {}
-
-    def rows(column):
-        if column not in alignments:
-            keys = pd.DataFrame({column: pd.Series(people, dtype=object)})
-            alignments[column] = align_rows(person_data, keys, (column,), "person_data")
-        return alignments[column]
-
-    def replay(current):
-        (column,) = current.attrs["id_columns"]
-        return apply_design(current, person_data, *rows(column)).values
-
-    groups = (
-        apply_groups(
-            recipe,
-            person_data,
-            *rows("person_id" if design is None else design.attrs["id_columns"][0]),
-        )
-        if grouped
-        else np.zeros(len(people), dtype=np.int64)
-    )
-    predictors = np.empty((len(people), 0)) if design is None else replay(design)
-    effects = {plan.name: replay(plan.design) for plan in person_effects}
-    return predictors, groups, effects
-
-
-def _replace_people(
-    reference: PreparedInputs, people, *, person_data=None, administration=None
-) -> tuple[dict[str, xr.Dataset], _ParameterSource]:
-    """Bind a replacement person axis in the candidate design groups."""
-    population_inputs = _person_inputs(
-        reference, people, person_data=person_data, administration=administration
-    )
-    if population_inputs is None:
-        return reference._design_groups(), reference._parameter_source
-    predictors, person_groups, effects = population_inputs
-    source = reference._parameter_source
-    frozen, snapshot = source.design, source.declarations
-    old = frozen.draft.arrays
-    resize = len(people) != old.sizes["person"]
-    drop = {"person"} if resize else set()
-    person_blocks = []
-    invalidated = set()
-    if resize:
-        for scope in frozen.draft.measurements:
-            slots = {slot.binding_id: index for index, slot in enumerate(scope.slots)}
-            for block_index, layout in enumerate(scope.blocks):
-                if "person" in layout.dims:
-                    slot_index = slots[layout.binding_id]
-                    slot = scope.slots[slot_index]
-                    person_blocks.append((scope.unit_index, slot_index, block_index))
-                    for variable in (layout.free_flat, layout.fixed_flat):
-                        drop.update(old[variable].dims)
-                    invalidated.update(
-                        (
-                            layout.kind,
-                            (scope.unit_index, slot.key),
-                        )
-                    )
-    labels = np.asarray(people, dtype=object)
-    base = (old.drop_dims(drop) if drop else old).assign_coords(person=labels)
-    draft = frozen.candidate(base)
-    arrays = draft.arrays
-    arrays["person_group"] = "person", person_groups
-    arrays["predictors"] = ("person", "theta_predictor"), np.empty((len(labels), 0))
-    draft.next_binding_id = max(draft.next_binding_id, snapshot.next_binding_id)
-    resized = []
+        groups, matrices = _scheduled_person_inputs(reference, labels, administration)
+    elif person_data is None and np.array_equal(labels, reference.cohort.people):
+        return reference.cohort, plan
+    else:
+        groups, matrices = replay_predictors(design, plan.spec_state, labels, person_data)
+    cohort = Cohort(labels, tuple(map(projection.person_key, labels)), groups)
+    state = rebind_predictors(design, cohort, plan.spec_state, matrices)
+    structure = plan.structure
+    if len(labels) != len(reference.cohort.people):
+        structure = rebuild_person_blocks(structure, len(labels))
+    if structure is plan.structure:
+        return cohort, rebind_cohort(plan, cohort, state)
     with PriorPreparation():
-        for unit, slot_index, block_index in person_blocks:
-            scope = draft.measurements[unit]
-            slot = scope.slots[slot_index]
-            old_block = scope.blocks[block_index]
-            layout = parameter_block_layout(
-                arrays,
-                scope.name,
-                old_block.key,
-                tuple(old_block.dims),
-                old_block.prior_role,
-                fixed_for_scoring=old_block.fixed_for_scoring,
-                domain=old_block.domain,
-                kind=old_block.kind,
-                component=old_block.component,
-                summary_default=old_block.summary_default,
-                binding_id=draft.allocate_binding(),
-            )
-            resized.append((old_block.binding_id, layout, scope.specification.priors))
-            scope.blocks[block_index] = layout
-            slot.binding_id = layout.binding_id
-            arrays[slot.positions] = "person", np.arange(len(people), dtype=np.int64)
-        snapshot = snapshot.for_people(draft, predictors, effects, resized)
-        layout = draft.build_arrays()
-        freeze_arrays(layout)
-        frozen = _FrozenDesign(
-            replace(draft, arrays=layout),
-            MappingProxyType(
-                {
-                    name: value
-                    for name, value in frozen.invariants.items()
-                    if name not in invalidated
-                }
-            ),
-        )
-        if person_blocks:
-            compiled, groups, snapshot = compile_parameters(
-                frozen.candidate(), snapshot, frozen.invariants
-            )
-            frozen = frozen.with_invariants(compiled)
-        else:
-            # Only row bindings change. The compiled parameter catalogues and
-            # measurement gathers belong to the same calibration design.
-            groups = reference._design_groups()
-            constant = groups["/constant_data"]
-            constant = (constant.drop_dims("person") if resize else constant).assign_coords(
-                person=labels
-            )
-            compiled, variables = source.compiled.for_people(snapshot, person_groups, predictors)
-            constant = constant.assign(
-                person_group=("person", compiled.population.person_group), **variables
-            )
-            groups.update(
-                {f"/covariates/{plan.name}": plan.design for plan in compiled.regressions}
-            )
-            groups["/constant_data"] = constant
-    return groups, _ParameterSource(frozen, snapshot, compiled)
+        structure, state = resize_priors(structure, state)
+        parameters, _ = compile_parameters(design, structure, cohort, state, prev_plan=plan)
+    return cohort, parameters
+
+
+def with_observations(
+    design: MeasurementDesign,
+    cohort: Cohort,
+    parameters: ParameterPlan,
+    rows,
+    *,
+    purpose: str,
+    calibration: Calibration | None = None,
+) -> PreparedData:
+    observations = encode_observations(design, cohort, parameters, rows, purpose=purpose)
+    return PreparedData(design, cohort, parameters, observations, calibration)
 
 
 def prepare_scoring(
-    reference: PreparedInputs,
+    reference: PreparedData,
     new_responses: pd.DataFrame | ResponseTable | Mapping[str, ResponseTable],
     *,
     format: str | None = None,
-    fixed_parameters: xr.Dataset | None = None,
+    calibration: Calibration | None = None,
     partial: bool = False,
     excluded_people: frozenset[str] = frozenset(),
     person_data=None,
     administration=None,
-) -> PreparedInputs:
+) -> PreparedData:
     """Prepare an independent scoring analysis against the exact frozen measurement design."""
     if isinstance(new_responses, pd.DataFrame):
         if format is None:
@@ -834,22 +495,23 @@ def prepare_scoring(
         new_responses = ResponseTable(new_responses, format=format)
     elif format is not None:
         raise TypeError("format applies to a new response DataFrame")
-    units = reference._parameter_source.design.units_by_channel
+    design = reference.design
     channels, people, omitted = normalize_new_channels(
-        reference.constant_data, units, new_responses, administration
+        design, reference.cohort.people, new_responses, administration
     )
-    if excluded_people and any(person_key(label) in excluded_people for label in people):
+    if excluded_people and any(projection.person_key(label) in excluded_people for label in people):
         raise ValueError("Posterior scoring requires respondents absent from prior evidence")
-    if fixed_parameters is not None and (
-        partial or fixed_parameters is not reference.fixed_parameters
-    ):
-        fixed_parameters = validation.calibration_values(
-            reference, fixed_parameters, partial=partial
-        )
-    groups, source = _replace_people(
+    if calibration is not None:
+        fixed = calibration.fixed_parameters
+        if partial or fixed is not reference.fixed_parameters:
+            calibration = replace(
+                calibration,
+                fixed_parameters=validation.calibration_values(reference, fixed, partial=partial),
+            )
+    cohort, parameters = replay_cohort(
         reference, people, person_data=person_data, administration=administration
     )
-    if fixed_parameters is not None:
-        groups["/fixed_parameters"] = fixed_parameters
-    rows = index_response_rows(people, units, channels, omitted=omitted)
-    return PreparedInputs._from_rows(groups, rows, purpose="observed", source=source)
+    rows = index_response_rows(people, design.units_by_channel, channels, omitted=omitted)
+    return with_observations(
+        design, cohort, parameters, rows, purpose="observed", calibration=calibration
+    )

@@ -4,7 +4,7 @@
 
 backend <- function() {
   module <- reticulate::import("pyfcirt", convert = FALSE)
-  if (!reticulate::py_has_attr(module, "data_coverage")) {
+  if (!reticulate::py_has_attr(module, "PreparedData")) {
     stop("Install PyFCIRT from the matching checkout in the Python environment used by R.",
          call. = FALSE)
   }

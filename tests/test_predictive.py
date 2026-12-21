@@ -96,7 +96,7 @@ def test_covariate_ancestors_do_not_change_forward_likelihood_given_final_nodes(
 
     from tests.helpers import mixed_inputs, supplied_posterior, workflow_point
 
-    model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()))
     model.add_regressions(
         {
             "theta": fc.Regression(
@@ -154,7 +154,7 @@ def test_log_likelihood_matches_direct_native_event_logp(supplied_model):
     actual = fc.log_likelihood(model, progressbar=False)
     assert actual.dims == ("chain", "draw", "obs")
     assert actual.attrs["observation_unit"] == "prepared actual events"
-    np.testing.assert_array_equal(actual.obs, model.prepared.constant_data.obs)
+    np.testing.assert_array_equal(actual.obs, model.prepared.coords["obs"])
     for name, value in model.prepared.output_coords.items():
         if name.startswith("obs_"):
             assert name in actual.coords
@@ -239,7 +239,7 @@ def test_pooled_likelihood_keeps_joint_comparison_and_beta_units_without_augment
             },
         },
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     # Native prior values serve only as explicitly supplied final-array test inputs.
     point = (
         fc.prior_predictive(model, draws=1, random_seed=79, store=False)["prior"]
@@ -306,7 +306,7 @@ def test_native_partial_likelihood_retains_true_obs_labels_and_reuses_cached_bat
             format="item_long",
         ),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs((forced_choice, items)))
+    model = fc.Model(fc.PreparedData.from_inputs((forced_choice, items)))
     point = (
         fc.prior_predictive(model, draws=1, random_seed=53, store=False)["prior"]
         .to_dataset()
@@ -390,7 +390,7 @@ def test_long_posterior_mean_keeps_structural_anchors_exact_for_new_person_scori
         fc.ResponseTable(answers, format="comparison_long"),
         blocks={"pair": {"model": fc.TIRT(loading_anchors={"a": 1.1, "b": 0.7})}},
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs))
     point = xr.Dataset(
         {
             layout.kind: xr.DataArray(
@@ -398,7 +398,7 @@ def test_long_posterior_mean_keeps_structural_anchors_exact_for_new_person_scori
                 dims=layout.dims,
                 coords={dim: model.prepared.coords[dim] for dim in layout.dims},
             )
-            for layout in model.prepared.parameters
+            for layout in model.prepared.parameters.layouts.values()
         }
     )
     point["theta"] = xr.DataArray(
@@ -412,7 +412,7 @@ def test_long_posterior_mean_keeps_structural_anchors_exact_for_new_person_scori
     np.testing.assert_array_equal(extracted.loading, point.loading)
     scored = fc.score_model(model, new_answers, parameters=extracted)
     np.testing.assert_array_equal(scored.idata["fixed_parameters"].loading, point.loading)
-    assert scored.prepared.constant_data.person.values.tolist() == [7]
+    assert scored.prepared.cohort.people.tolist() == [7]
 
     # Invalid externally assigned draws cannot be hidden by restoring known constants.
     posterior = model.idata["posterior"].to_dataset().copy(deep=True)
@@ -615,7 +615,7 @@ def test_partial_ranking_with_different_pairs_has_distinct_predictive_support(tm
         ),
         model="TwoPLRank",
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     result = fc.prior_predictive(model, draws=2, random_seed=17, store=False)
     with pytest.raises(ValueError, match="consistent support"):
         fc.predictive_view(result, block="triplet")
@@ -630,7 +630,7 @@ def test_parameter_point_reads_fixed_global_parameters_without_reconstructing_dr
     from tests.helpers import mixed_inputs, supplied_posterior
 
     point = fc.parameter_point(supplied_model)
-    fixed = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=point))
+    fixed = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
     supplied_posterior(fixed, point[["theta"]], inference_method="mcmc")
     actual = fc.parameter_point(fixed)
     for name in point:
@@ -644,7 +644,7 @@ def test_fixed_graph_roots_cannot_be_overridden_by_extra_posterior_values(suppli
     from tests.helpers import mixed_inputs, supplied_posterior
 
     point = fc.parameter_point(supplied_model)
-    fixed = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=point))
+    fixed = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
     supplied_posterior(fixed, point[["theta"]], inference_method="mcmc")
     expected = fc.posterior_predictive(fixed, random_seed=14, store=False, progressbar=False)
     posterior = fixed.idata["posterior"].to_dataset()
@@ -675,7 +675,7 @@ def test_attachment_rejects_conflicting_fixed_entries_atomically(supplied_model,
 
     point = fc.parameter_point(supplied_model)
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             mixed_inputs(), **({"fixed_parameters": point} if fixed_analysis else {})
         )
     )
@@ -695,7 +695,7 @@ def test_attachment_checks_full_calibration_conditions_as_well_as_structural_ent
     from tests.helpers import mixed_inputs
 
     point = fc.parameter_point(supplied_model)
-    model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=point))
+    model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
     posterior = point.expand_dims(chain=[0], draw=[0, 1])
     conflict = posterior.copy(deep=True)
     conflict["loading"][..., 1] += 0.2

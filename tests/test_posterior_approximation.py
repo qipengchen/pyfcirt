@@ -106,7 +106,7 @@ def test_scoring_graph_applies_fixed_input_inside_native_dependent_transform(mon
     source = replace(
         source, responses=fc.ResponseTable(table, format="item_long"), administration=None
     )
-    reference = fc.Model(fc.PreparedInputs.from_inputs(source))
+    reference = fc.Model(fc.PreparedData.from_inputs(source))
     native = reference.build()
     lower, upper = native["lower_asymptote"], native["upper_asymptote"]
     free = set(native.free_RVs)
@@ -443,7 +443,7 @@ def test_default_groups_dependent_asymptotes_by_native_owner():
 
 def test_pyfcirt_rejects_person_rvs_before_reading_draws():
     source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
-    reference = fc.Model(fc.PreparedInputs.from_inputs(source))
+    reference = fc.Model(fc.PreparedData.from_inputs(source))
     graph = reference.build()
     (theta,) = (
         rv for rv in graph.free_RVs if "person" in graph.named_vars_to_dims.get(rv.name, ())
@@ -467,7 +467,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
 
     pytest.importorskip("h5netcdf")
     source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
-    reference = fc.Model(fc.PreparedInputs.from_inputs(source))
+    reference = fc.Model(fc.PreparedData.from_inputs(source))
     graph = reference.build()
     selected = [
         rv.name for rv in graph.free_RVs if rv in set(ancestors([graph["statement_intercept"]]))
@@ -515,7 +515,7 @@ def test_runtime_approximation_reuses_rank_scoring_graph_and_saves_only_evidence
         pytest.fail("Evidence validation must precede rebuilding the person axis")
 
     with monkeypatch.context() as patch:
-        patch.setattr(prepare, "_replace_people", replace_people)
+        patch.setattr(prepare, "replay_cohort", replace_people)
         for person in ("p", "first"):
             with pytest.raises(ValueError, match="respondents absent"):
                 scored.score_model(
@@ -731,7 +731,7 @@ def test_calibration_reuse_checks_frozen_item_predictors():
     features = pd.DataFrame({"item_id": items, "x": [0.0, 1.0, 3.0, 6.0]})
 
     def reference(frame):
-        model = fc.Model(fc.PreparedInputs.from_inputs(source))
+        model = fc.Model(fc.PreparedData.from_inputs(source))
         model.add_regressions("items.loading_magnitude ~ x", item_data=frame)
         return model
 
@@ -761,7 +761,8 @@ def test_calibration_reuse_checks_frozen_item_predictors():
 
     changed = reference(features.assign(x=[0.0, 2.0, 2.0, 6.0]))
     np.testing.assert_array_equal(
-        changed.prepared.regressions[0].design.term, training.prepared.regressions[0].design.term
+        changed.prepared.parameters.regressions[0].design.term,
+        training.prepared.parameters.regressions[0].design.term,
     )
     with pytest.raises(ValueError, match="different calibration design"):
         fc.score_model(changed, new, calibration="posterior", approximation=approximation)

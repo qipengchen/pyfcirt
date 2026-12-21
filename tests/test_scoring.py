@@ -52,12 +52,12 @@ def test_scoring_fixes_final_nodes_and_owns_independent_state(monkeypatch):
     assert calls[0][1]["draws"] == 2
     assert calls[0][1]["nuts_sampler"] == "blackjax"
     assert scored.idata.attrs["sampling_nuts_sampler"] == "blackjax"
-    assert scored.prepared.data["constant_data"].person.values.tolist() == [7, 8]
+    assert scored.prepared.cohort.people.tolist() == [7, 8]
     xr.testing.assert_identical(
         scored.idata["fixed_parameters"].to_dataset().reset_coords(drop=True), point
     )
     xr.testing.assert_identical(reference.idata, before)
-    assert [u["response_format"] for u in scored.prepared.data["constant_data"].attrs["units"]] == [
+    assert [u.response_format for u in scored.prepared.design.units] == [
         "rank",
         "pick",
         "mole",
@@ -99,7 +99,7 @@ def test_conditional_joint_density_and_gradient_match_scalar_target():
             format="block_long",
         ),
     )
-    reference = fc.Model(fc.PreparedInputs.from_inputs(data))
+    reference = fc.Model(fc.PreparedData.from_inputs(data))
     parameters = labelled_point(
         reference,
         {
@@ -147,7 +147,7 @@ def test_partial_scoring_density_and_gradient_match_enumerated_complete_orders(
         ),
         response_format=response_format,
     )
-    reference = fc.Model(fc.PreparedInputs.from_inputs(data))
+    reference = fc.Model(fc.PreparedData.from_inputs(data))
     loading = np.linspace(1.0, 1.3, size)
     intercept = np.linspace(0.0, 0.3, size)
     theta = np.linspace(-0.4, 0.6, size)
@@ -216,7 +216,7 @@ def test_score_model_constructs_native_target_without_running_an_estimator(monke
     )
     assert {rv.name for rv in restored.build().free_RVs} == {"theta"}
     xr.testing.assert_identical(
-        restored.prepared.data["constant_data"].person, scored.prepared.data["constant_data"].person
+        restored.prepared.design_dataset.person, scored.prepared.design_dataset.person
     )
 
 
@@ -250,7 +250,7 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
         model=fc.DichotomousIRT(),
     )
     reference = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             data,
             person_data=people,
             population=fc.PopulationSpec(group="school", reference_group="A"),
@@ -269,7 +269,7 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
     )
     coefficient = next(
         layout
-        for layout in reference.prepared.parameters
+        for layout in reference.prepared.parameters.layouts.values()
         if layout.kind == "regression_coefficient"
     )
     coefficient_values = np.zeros(coefficient.shape)
@@ -295,13 +295,14 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
         [1] * len(coefficient_ids),
     )
     before = reference.idata.copy(deep=True)
-    original = reference.prepared.theta_regression.targets[0]
+    original = reference.prepared.parameters.theta_regression.targets[0]
     same_people = reference.score_model(data.responses, parameters=point).prepared
-    reused = same_people.theta_regression.targets[0]
+    reused = same_people.parameters.theta_regression.targets[0]
     assert np.shares_memory(original.row_index, reused.row_index)
     assert np.shares_memory(original.pool_index, reused.pool_index)
     assert np.shares_memory(
-        reference.prepared.population.predictors, same_people.population.predictors
+        reference.prepared.parameters.theta_regression.design.X.values,
+        same_people.parameters.theta_regression.design.X.values,
     )
 
     new_answers = fc.ResponseTable(
@@ -312,29 +313,29 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
     new_people = pd.DataFrame(
         {"participant": ["unused", "new"], "school": ["unknown", "B"], "age": [np.nan, 50.0]}
     )
-    finalize, align = regressions.finalize_parameters, prepare.align_rows
+    finalize, align = prepare.compile_parameters, regressions.align_rows
     finalizations, matches = [], []
 
     def record_match(data, keys, columns, context):
         matches.append(columns)
         return align(data, keys, columns, context)
 
-    monkeypatch.setattr(prepare, "align_rows", record_match)
+    monkeypatch.setattr(regressions, "align_rows", record_match)
 
     def record_finalization(constant, *args):
         finalizations.append(constant)
         return finalize(constant, *args)
 
-    monkeypatch.setattr(regressions, "finalize_parameters", record_finalization)
+    monkeypatch.setattr(prepare, "compile_parameters", record_finalization)
     scored = fc.score_model(reference, new_answers, parameters=point, person_data=new_people)
     assert not finalizations
     assert matches == [("participant",)]
     graph = scored.build()
     assert {rv.name for rv in graph.free_RVs} == {"theta"}
     assert not any(rv in graph.free_RVs for rv in [graph["item_intercept"]])
-    assert scored.prepared.data["constant_data"].person.values.tolist() == ["new"]
-    np.testing.assert_array_equal(scored.prepared.data["constant_data"].person_group, [1])
-    np.testing.assert_allclose(scored.prepared.data["covariates/r1"].X, [[30.0]])
+    assert scored.prepared.cohort.people.tolist() == ["new"]
+    np.testing.assert_array_equal(scored.prepared.cohort.person_group, [1])
+    np.testing.assert_allclose(scored.prepared.parameters.regressions[1].design.X, [[30.0]])
     node = graph["theta"].owner
     mean, _ = node.op.dist_params(node)
     mean = pytensor.function([], mean, mode="JAX")()
@@ -366,7 +367,8 @@ def test_single_person_scoring_uses_custom_theta_id_group_and_frozen_regressions
     restored = fc.Model(scored.prepared)
     rescored = fc.score_model(restored, new_answers, person_data=new_people)
     xr.testing.assert_identical(
-        rescored.prepared.data["covariates/r1"].X, scored.prepared.data["covariates/r1"].X
+        rescored.prepared.parameters.regressions[1].design.X,
+        scored.prepared.parameters.regressions[1].design.X,
     )
     assert {rv.name for rv in rescored.build().free_RVs} == {"theta"}
 
@@ -447,12 +449,15 @@ def test_setting_reference_priors_preserves_an_existing_scoring_layout():
         reference, responses, parameters=workflow_point(reference).drop_dims("person")
     )
     original_prepared = scored.prepared
-    (intercept,) = original_prepared.blocks_by_kind["item_intercept"]
+    (intercept,) = original_prepared.parameters.blocks_by_kind["item_intercept"]
     original_prior = intercept.priors["intercept"]
 
     reference.set_priors({"items.intercept": pm.Normal.dist(mu=3, sigma=1)})
 
-    assert scored.prepared.blocks_by_kind["item_intercept"][0].priors["intercept"] is original_prior
+    assert (
+        scored.prepared.parameters.blocks_by_kind["item_intercept"][0].priors["intercept"]
+        is original_prior
+    )
     assert np.isfinite(scored.build().compile_logp()(scored.build().initial_point()))
 
 
@@ -466,7 +471,7 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     from tests.helpers import supplied_posterior
 
     reference = fc.Model(
-        fc.PreparedInputs.from_inputs(mixed_inputs(), theta_parameterization="noncentered")
+        fc.PreparedData.from_inputs(mixed_inputs(), theta_parameterization="noncentered")
     )
     reference.add_regressions(
         {
@@ -481,7 +486,7 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     point = workflow_point(reference)
     coefficient = next(
         layout
-        for layout in reference.prepared.parameters
+        for layout in reference.prepared.parameters.layouts.values()
         if layout.kind == "regression_coefficient"
     )
     theta_coefficients = coefficient.entry_data.target_kind.values == "theta"
@@ -495,11 +500,11 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     with xr.open_datatree(tmp_path / "optional-noncentered.nc", engine="h5netcdf") as stored:
         if "posterior" in stored:
             restored.attach_samples(stored.load())
-    assert restored.prepared.population.theta_parameterization == "noncentered"
+    assert restored.prepared.parameters.population.theta_parameterization == "noncentered"
     assert restored.build()["theta_raw"] in restored.build().free_RVs
     xr.testing.assert_allclose(fc.parameter_point(restored).theta, point.theta)
     likelihood = fc.log_likelihood(restored, store=False, progressbar=False)
-    assert likelihood.sizes["obs"] == restored.prepared.data["constant_data"].sizes["obs"]
+    assert likelihood.sizes["obs"] == restored.prepared.design_dataset.sizes["obs"]
     assert np.isfinite(likelihood).all()
 
     responses = {}
@@ -510,9 +515,9 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     people = pd.DataFrame({"person_id": [7, 8], "age": [50.0, 70.0]})
     scored = fc.score_model(restored, responses, person_data=people)
     graph = scored.build()
-    assert scored.prepared.population.theta_parameterization == "noncentered"
+    assert scored.prepared.parameters.population.theta_parameterization == "noncentered"
     assert {rv.name for rv in graph.free_RVs} == {"theta_raw"}
-    for layout in scored.prepared.parameters:
+    for layout in scored.prepared.parameters.layouts.values():
         if layout.point_parameter:
             assert not set(graph.free_RVs).intersection(ancestors([graph[layout.kind]]))
     raw = pt.dmatrix("new_person_raw")
@@ -532,7 +537,7 @@ def test_optional_noncentered_scoring_roundtrip_uses_final_theta_without_raw_sam
     ) as stored:
         if "posterior" in stored:
             rescored.attach_samples(stored.load())
-    assert rescored.prepared.population.theta_parameterization == "noncentered"
+    assert rescored.prepared.parameters.population.theta_parameterization == "noncentered"
     assert {rv.name for rv in rescored.build().free_RVs} == {"theta_raw"}
 
 
@@ -563,11 +568,15 @@ def test_new_person_gtum_scoring_preserves_native_person_effect_shape(tmp_path):
     assert len(effect_ancestors.intersection(graph.free_RVs)) == 1
     assert graph["person_block_effect"].type.shape == (2,)
     effect = next(
-        layout for layout in scored.prepared.parameters if layout.kind == "person_block_effect"
+        layout
+        for layout in scored.prepared.parameters.layouts.values()
+        if layout.kind == "person_block_effect"
     )
     assert effect.entry_data.component.values.tolist() == ["observation", "observation"]
     reference = next(
-        layout for layout in model.prepared.parameters if layout.kind == "person_block_effect"
+        layout
+        for layout in model.prepared.parameters.layouts.values()
+        if layout.kind == "person_block_effect"
     )
     assert np.all(
         effect.entry_data.summary_default.values == reference.entry_data.summary_default.values[0]
@@ -579,7 +588,7 @@ def test_new_person_gtum_scoring_preserves_native_person_effect_shape(tmp_path):
     with xr.open_datatree(tmp_path / "gtum-person-effect.nc", engine="h5netcdf") as stored:
         if "posterior" in stored:
             restored.attach_samples(stored.load())
-    assert restored.prepared.data["constant_data"].person.values.tolist() == [7, 8]
+    assert restored.prepared.cohort.people.tolist() == [7, 8]
     assert restored.build()["person_block_effect"].type.shape == (2,)
 
 
@@ -587,11 +596,11 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     import pandas as pd
     from pytensor.graph.traversal import ancestors
 
-    from pyfcirt.data import prepare, regressions
+    from pyfcirt.data import prepare
     from tests.data.test_schema import pair_input
 
     source = pair_input(model=fc.TIRTRank(loading_anchors={"a": 1.0, "b": 0.8}))
-    reference = fc.Model(fc.PreparedInputs.from_inputs(source))
+    reference = fc.Model(fc.PreparedData.from_inputs(source))
     parameters = labelled_point(
         reference,
         {
@@ -606,7 +615,7 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     original_nodes = dict(calibration.named_vars)
     original_observed = tuple(calibration.observed_RVs)
     before = reference.idata.copy(deep=True)
-    constant = reference.prepared.data["constant_data"].copy(deep=True)
+    constant = reference.prepared.design_dataset.copy(deep=True)
     responses = fc.ResponseTable(
         pd.DataFrame(
             {
@@ -621,7 +630,7 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     def unexpected_refinalization(*args):
         pytest.fail("Scoring rebuilt unchanged measurement bindings")
 
-    monkeypatch.setattr(regressions, "finalize_parameters", unexpected_refinalization)
+    monkeypatch.setattr(prepare, "compile_parameters", unexpected_refinalization)
     scored = fc.score_model(reference, responses, parameters=parameters)
     graph = scored.build()
     response = model_runtime(scored).bindings.responses[0]
@@ -690,7 +699,7 @@ def test_new_person_gaussian_rank_scoring_owns_fresh_augmentation(monkeypatch):
     assert dict(calibration.named_vars) == original_nodes
     assert tuple(calibration.observed_RVs) == original_observed
     xr.testing.assert_identical(reference.idata, before)
-    xr.testing.assert_identical(reference.prepared.data["constant_data"], constant)
+    xr.testing.assert_identical(reference.prepared.design_dataset, constant)
 
     # A scheduled person without answers still has a score under the population law.
     empty = fc.ResponseTable(

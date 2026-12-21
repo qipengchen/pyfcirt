@@ -17,7 +17,10 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   }
 
   m <- prepare_calibration()
-  stopifnot(m$data_coverage()$n_persons == 90L)
+  prepared <- attr(m, "python")$prepared
+  stopifnot(m$data_coverage()$n_persons == 90L,
+            length(reticulate::py_to_r(prepared$cohort$people)) == 90L,
+            reticulate::py_to_r(prepared$observations$purpose) == "observed")
   observed <- m$response_data(blocks = "B1")
   counts <- response_counts(observed)
   stopifnot(sum(counts$count) == nrow(observed), all(counts$proportion >= 0))

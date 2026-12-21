@@ -31,12 +31,12 @@ from pyfcirt.data.design import select_units
 from pyfcirt.data.encoding import ResponseEncoding, observed_response_view
 
 if TYPE_CHECKING:
-    from pyfcirt.data.prepare import PreparedInputs
+    from pyfcirt.data.prepare import PreparedData
     from pyfcirt.model import Model
 
 
 def data_coverage(
-    data: Model | PreparedInputs,
+    data: Model | PreparedData,
     *,
     by: Literal["model", "block", "item"] = "model",
     details: bool = False,
@@ -52,14 +52,13 @@ def data_coverage(
         A coverage table with people deduplicated within each row's group.
 
     Raises:
-        TypeError: data is neither a Model nor PreparedInputs.
+        TypeError: data is neither a Model nor PreparedData.
         ValueError: by is not a supported grouping.
     """
     if by not in {"model", "block", "item"}:
         raise ValueError("by must be 'model', 'block' or 'item'")
     prepared = resolve_prepared_inputs(data)
-    constant = prepared.constant_data
-    administration = prepared.observed_data
+    administration = prepared.observations.administration
     table = measurement_table(prepared)
     group_index = table.index.to_numpy()
     if by == "model":
@@ -74,25 +73,23 @@ def data_coverage(
         channel = "fc" if by == "block" else "items"
         result = table.loc[table.channel == channel].copy()
         columns = ["model_response_format", *(["size"] if by == "block" else [])]
-    admin_group = group_index[administration.administration_unit.values]
-    people = pd.Series(administration.administration_person.values).groupby(admin_group, sort=False)
+    admin_group = group_index[administration.unit]
+    people = pd.Series(administration.person).groupby(admin_group, sort=False)
     result["n_persons"] = people.nunique().reindex(result.index, fill_value=0)
     statuses = ["answered", "missing", "refused", "not_administered"]
     status_columns = [f"n_{status}" for status in statuses]
-    if prepared.data.attrs["purpose"] == "generate":
+    if prepared.observations.purpose == "generate":
         result[status_columns] = pd.NA
         result["n_obs"] = 0
     else:
-        counts = pd.Series(admin_group).groupby(
-            [admin_group, administration.administration_status.values], sort=False
-        )
+        counts = pd.Series(admin_group).groupby([admin_group, administration.status], sort=False)
         result[status_columns] = (
             counts.size()
             .unstack(fill_value=0)
             .reindex(index=result.index, columns=statuses, fill_value=0)
             .to_numpy()
         )
-        events = pd.Series(group_index[constant.obs_unit.values]).value_counts()
+        events = pd.Series(group_index[prepared.observations.index.unit]).value_counts()
         result["n_obs"] = events.reindex(result.index, fill_value=0)
     columns += ["n_persons", "n_answered", "n_missing"]
     result = result.set_index("model_response_format" if by == "model" else "unit")
@@ -122,7 +119,7 @@ _RESPONSE_RESERVED_COLUMNS = {"category", "count", "n_valid", "proportion", *_RE
 
 
 def response_data(
-    data: Model | PreparedInputs,
+    data: Model | PreparedData,
     *,
     blocks: Sequence[str | int] | np.ndarray | None = None,
     items: Sequence[str | int] | np.ndarray | None = None,
@@ -146,18 +143,20 @@ def response_data(
         ValueError: A selection, representation or group table is invalid.
     """
     prepared = resolve_prepared_inputs(data)
-    constant = prepared.constant_data
-    selected = select_units(constant, blocks, items)
+    design = prepared.design
+    selected = select_units(design, blocks, items)
     modes = representation if isinstance(representation, Mapping) else {}
     options = modes.values() if isinstance(representation, Mapping) else [representation]
-    if set(modes) - set(constant.block.values) or any(
+    if set(modes) - set(design.blocks) or any(
         mode not in {"auto", "categories", "pairwise"} for mode in options
     ):
         raise ValueError("representation must be auto, categories, pairwise, or a block mapping")
     people = pd.DataFrame(
-        {name: coord.values for name, coord in constant.coords.items() if coord.dims == ("person",)}
+        {
+            "person": prepared.cohort.people,
+            "population_group": prepared.coords["population_group"][prepared.cohort.person_group],
+        }
     )
-    people["population_group"] = constant.population_group.values[constant.person_group.values]
     if groups is not None:
         identifiers(groups.index, "groups.person")
         if groups.index.name != "person":
@@ -169,9 +168,9 @@ def response_data(
         people = people.join(groups, on="person", validate="many_to_one")
     tables = []
     encoding = ResponseEncoding()
-    models = constant.unit_model.values.tolist()
+    models = design.unit_models.tolist()
     for index in selected:
-        unit = prepared.unit_records[index]
+        unit = prepared.design.units[index]
         label = unit.unit_id
         axis = "block" if unit.channel == "fc" else "item"
         if unit.scale.kind == "unit_interval":
@@ -182,7 +181,7 @@ def response_data(
         if axis == "item" and isinstance(representation, Mapping):
             mode = "auto"
         if mode == "auto":
-            spec = prepared.measurement_specs[index]
+            spec = prepared.parameters.measurements[index].specification
             mode = "pairwise" if spec.comparison_based else "categories"
         if axis == "item" and mode == "pairwise":
             raise ValueError(f"Item {label!r}: pairwise representation is unavailable")
@@ -491,14 +490,14 @@ def coef(
     if component == "regression" and (blocks is not None or items is not None):
         raise ValueError("blocks/items do not select regression coefficients")
     posterior, method = summary_samples(data, idata)
-    prepared, constant = data.prepared, data.prepared.constant_data
+    prepared, design = data.prepared, data.prepared.design
     options, columns = summary_options(
         dict(summary_kwargs, var_names=var_names, coords=coords, kind=kind),
         fmt="wide",
         ci_prob=ci_prob,
         ci_kind=ci_kind,
     )
-    layouts = prepared.parameter_layouts
+    layouts = prepared.parameters.layouts
     runtime = model_runtime(data)
     point_scoring = runtime.point_calibrated
     masks = {}
@@ -510,12 +509,8 @@ def coef(
         if var_names is None:
             mask &= entries.summary_default.values
         masks[name] = mask.reshape(layout.shape)
-    units = select_units(constant, blocks, items) if component == "measurement" else None
-    relations = (
-        prepared.parameter_units
-        if blocks is None and items is None
-        else prepared.parameter_unit_table(units)
-    )
+    units = select_units(design, blocks, items) if component == "measurement" else None
+    relations = prepared.parameter_unit_table(units)
     if units is not None:
         selected = entries_by_kind(relations)
         for name, mask in masks.items():
@@ -550,7 +545,7 @@ def coef(
             columns=columns,
             index=pd.MultiIndex.from_tuples([], names=["unit", "parameter"]),
         )
-    unit_records = prepared.unit_records
+    unit_records = prepared.design.units
     if component == "measurement":
         entries["_entry_order"] = np.arange(len(entries))
         order = relations.unit_index.map(dict(zip(units, range(len(units)), strict=True)))
@@ -558,18 +553,16 @@ def coef(
         entries = entries.join(relations.assign(_order=order), how="inner")
         entries = entries.sort_values(["_order", "_entry_order"], kind="stable")
         indices = entries.unit_index.to_numpy(dtype=int)
-        entries["channel"] = constant.unit_channel.values[indices]
-        entries["unit"] = pd.Series(
-            constant.unit_id.values[indices], index=entries.index, dtype=object
-        )
+        entries["channel"] = design.unit_channels[indices]
+        entries["unit"] = pd.Series(design.unit_ids[indices], index=entries.index, dtype=object)
         entries["model_response_format"] = list(
             map(
                 model_response_format,
-                constant.unit_model.values[indices],
-                constant.unit_response_format.values[indices],
+                design.unit_models[indices],
+                design.response_formats[indices],
             )
         )
-        entries = entries.assign(**measurement_entry_labels(constant, entries))
+        entries = entries.assign(**measurement_entry_labels(design, entries))
         entries["position"] = entries.position.astype(object).where(entries.position > 0, pd.NA)
         entries["category"] = pd.Series(
             [
@@ -591,8 +584,8 @@ def coef(
         ]
         context_fields = ["channel", "model_response_format"]
     else:
-        entries["trait"] = entity_labels(entries.trait_index, constant.trait.values)
-        names = constant.unit_model.values[relations.unit_index.values]
+        entries["trait"] = entity_labels(entries.trait_index, design.traits)
+        names = design.unit_models[relations.unit_index.values]
         models = (
             relations.assign(model=names)
             .groupby(level=["kind", "entry_index"], sort=False)
@@ -605,7 +598,7 @@ def coef(
             .where(entries.target_kind != "theta", "Population")
         )
         entries["population_group"] = entity_labels(
-            entries.population_group_index, constant.population_group.values
+            entries.population_group_index, prepared.coords["population_group"]
         )
         entries["target"] = entries.target_kind.replace("", pd.NA)
         entries["parameter"] = entries.term.where(entries.term != "", entries.parameter)

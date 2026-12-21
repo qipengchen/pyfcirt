@@ -11,32 +11,29 @@ import pyfcirt as fc
 
 def generated_pair_frame(prepared, values):
     """Read decoded values and verify their published comparison provenance."""
-    from pyfcirt.data.encoding import encode_batches, generated_rows
+    from pyfcirt.data.encoding import generated_rows
+    from pyfcirt.data.prepare import with_observations
 
-    design = prepared._design_groups()["/constant_data"]
+    design = prepared.design
     admin, responses = generated_rows(prepared, values)
-    _, observed, _ = encode_batches(
-        design,
-        admin,
-        responses,
-        purpose="observed",
-        measurements=prepared._parameter_source.compiled.catalogue.measurements,
-    )
+    observed = with_observations(
+        design, prepared.cohort, prepared.parameters, (admin, responses), purpose="observed"
+    ).observed_data
     for row in responses.index[responses.native_response.to_numpy(dtype=bool)]:
-        unit = design.attrs["units"][observed.response_unit.values[row]]
-        scale = unit["scale"]
+        unit = design.units[observed.response_unit.values[row]]
+        scale = unit.scale
         native = responses.at[row, "response"]
-        if scale["kind"] == "unit_interval":
-            response = 1 - native if scale["higher_prefers"] == "second" else native
+        if scale.kind == "unit_interval":
+            response = 1 - native if scale.higher_prefers == "second" else native
         else:
-            labels = (0, 1) if unit["response_format"] is not None else scale["categories"]
+            labels = (0, 1) if unit.response_format is not None else scale.categories
             response = labels[native]
         responses.at[row, "response"] = response
     return responses.assign(
-        person_id=design.person.values[observed.response_person.values],
-        unit_id=design.unit_id.values[observed.response_unit.values],
+        person_id=prepared.cohort.people[observed.response_person.values],
+        unit_id=design.unit_ids[observed.response_unit.values],
         **{
-            col: design.statement_label.values[observed[f"response_{col}"].values]
+            col: design.statement_labels[observed[f"response_{col}"].values]
             for col in ("statement_1", "statement_2", "source_statement_1", "source_statement_2")
         },
     )
@@ -55,10 +52,17 @@ def runtime_snapshot(prepared):
     """Snapshot arrays/metadata while retaining opaque templates and trained encoders."""
     objects = [
         value
-        for plan in prepared.regressions
+        for plan in prepared.parameters.regressions
         for value in (plan.design.attrs["encoder"], *plan.priors.values())
     ]
-    return deepcopy(prepared.data, memo={id(value): value for value in objects})
+    groups = {
+        **prepared.result_metadata,
+        "observed_data": prepared.observed_data,
+        **{f"covariates/{plan.name}": plan.design for plan in prepared.parameters.regressions},
+    }
+    tree = xr.DataTree.from_dict(groups)
+    tree.attrs["purpose"] = prepared.observations.purpose
+    return deepcopy(tree, memo={id(value): value for value in objects})
 
 
 def mixed_inputs():
@@ -97,7 +101,7 @@ def mixed_inputs():
 
 
 def mixed_model():
-    return fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()))
+    return fc.Model(fc.PreparedData.from_inputs(mixed_inputs()))
 
 
 def labelled_point(model, values):
@@ -141,7 +145,7 @@ def workflow_point(model):
         "category_intercept": [0.0, -0.3, -0.8],
         "theta": [[-0.4, 0.2], [0.6, -0.1]],
     }
-    for layout in model.prepared.parameters:
+    for layout in model.prepared.parameters.layouts.values():
         if layout.kind in {"regression_coefficient", "regression_sd"}:
             values[layout.kind] = np.where(
                 np.isfinite(layout.fixed),
@@ -155,26 +159,32 @@ def assert_same_preparation(actual, expected):
     """Compare arrays and native statistical declarations, not opaque object identities."""
     from pyfcirt.models.priors import PriorPreparation
 
-    xr.testing.assert_equal(actual.constant_data, expected.constant_data)
+    xr.testing.assert_equal(actual.design_dataset, expected.design_dataset)
+    xr.testing.assert_equal(actual.parameters.uses, expected.parameters.uses)
+    for name, layout in expected.parameters.layouts.items():
+        xr.testing.assert_equal(actual.parameters.layouts[name].entry_data, layout.entry_data)
     xr.testing.assert_equal(actual.observed_data, expected.observed_data)
     for a, b in zip(
         (
-            *actual.measurement_specs,
-            actual.population.specification,
+            *(m.specification for m in actual.parameters.measurements),
+            actual.parameters.population.specification,
         ),
         (
-            *expected.measurement_specs,
-            expected.population.specification,
+            *(m.specification for m in expected.parameters.measurements),
+            expected.parameters.population.specification,
         ),
         strict=True,
     ):
         assert type(a) is type(b)
         assert PriorPreparation.key(vars(a)) == PriorPreparation.key(vars(b))
-    for left, right in zip(actual.blocks, expected.blocks, strict=True):
+    for left, right in zip(actual.parameters.blocks, expected.parameters.blocks, strict=True):
         assert left.binding_id == right.binding_id
         assert PriorPreparation.key(dict(left.priors)) == PriorPreparation.key(dict(right.priors))
-    assert actual.population.theta_parameterization == expected.population.theta_parameterization
-    assert actual.data.attrs["purpose"] == expected.data.attrs["purpose"]
+    assert (
+        actual.parameters.population.theta_parameterization
+        == expected.parameters.population.theta_parameterization
+    )
+    assert actual.observations.purpose == expected.observations.purpose
     assert [(b.events.response_format, b.events.labels) for b in actual.batches] == [
         (b.events.response_format, b.events.labels) for b in expected.batches
     ]

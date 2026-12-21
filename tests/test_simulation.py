@@ -179,16 +179,12 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
     before = model.idata.copy(deep=True)
     generated = fc.simulate(model, source="fixed", parameters=point, random_seed=19)
     repeated = fc.simulate(model, source="fixed", parameters=point, random_seed=19)
-    xr.testing.assert_identical(
-        generated.prepared.data["observed_data"], repeated.prepared.data["observed_data"]
-    )
+    xr.testing.assert_identical(generated.prepared.observed_data, repeated.prepared.observed_data)
     xr.testing.assert_identical(model.idata, before)
     assert "posterior" not in generated.idata and "fixed_parameters" not in generated.idata
     assert "generation" in generated.idata["parameters"]
     assert generated.idata["parameters/generation"].attrs["source"] == "fixed"
-    assert [
-        u["response_format"] for u in generated.prepared.data["constant_data"].attrs["units"]
-    ] == [
+    assert [u.response_format for u in generated.prepared.design.units] == [
         "rank",
         "pick",
         "mole",
@@ -196,8 +192,7 @@ def test_fixed_generation_is_reproducible_and_never_a_posterior(monkeypatch):
         None,
     ]
     assert (
-        generated.prepared.data["constant_data"].sizes["obs"]
-        == model.prepared.data["constant_data"].sizes["obs"]
+        generated.prepared.design_dataset.sizes["obs"] == model.prepared.design_dataset.sizes["obs"]
     )
     assert not rebuilds
     assert model_runtime(model).bindings.evaluation() is forward
@@ -213,7 +208,7 @@ def test_fixed_generation_rejects_changing_existing_calibration_conditions(
     from tests.helpers import mixed_inputs
 
     point = workflow_point(mixed_model())
-    fixed = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=point))
+    fixed = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point))
     conflict = point.copy(deep=True)
     if parameter == "covariance":
         conflict[parameter].values[0, 1] = conflict[parameter].values[1, 0] = 0.2
@@ -253,7 +248,7 @@ def test_simulation_preserves_recorded_nonresponses_and_joint_origins():
     model = fc.Model(source)
     generated = model.simulate(random_seed=5)
     observed = generated.prepared.observed_data
-    design = generated.prepared.constant_data
+    design = generated.prepared.design_dataset
     assert sorted(observed.response_status.values) == ["answered", "answered", "missing", "refused"]
     unanswered = observed.isel(response_row=observed.response_status.isin(["refused", "missing"]))
     for side, label in ((1, "c"), (2, "a")):
@@ -352,19 +347,19 @@ def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     from pyfcirt.data import generation
     from tests.helpers import mixed_inputs, runtime_snapshot
 
-    replace_people = generation._replace_people
+    replace_people = generation.replay_cohort
     replacements = []
 
     def counted_replace(*args, **kwargs):
         replacements.append(1)
         return replace_people(*args, **kwargs)
 
-    monkeypatch.setattr(generation, "_replace_people", counted_replace)
+    monkeypatch.setattr(generation, "replay_cohort", counted_replace)
 
     if source == "conditioned_prior":
         point = fc.parameter_point(supplied_model, include_person=False)
         supplied_model = fc.Model(
-            fc.PreparedInputs.from_inputs(mixed_inputs(), fixed_parameters=point)
+            fc.PreparedData.from_inputs(mixed_inputs(), fixed_parameters=point)
         )
     schedule = fc.generation_schedule(supplied_model, person_ids=["new", "new2"])
     before = runtime_snapshot(supplied_model.prepared)
@@ -385,8 +380,8 @@ def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     assert len(replacements) == 1
     assert schedule.person_group.values.flags.writeable
     schedule.person_group.values[:] = -1
-    assert np.all(generated.prepared.constant_data.person_group.values >= 0)
-    xr.testing.assert_identical(supplied_model.prepared.data, before)
+    assert np.all(generated.prepared.cohort.person_group >= 0)
+    xr.testing.assert_identical(runtime_snapshot(supplied_model.prepared), before)
     xr.testing.assert_identical(supplied_model.idata, previous_results)
     truth = generated.idata["parameters/generation"]
     assert truth.person.values.tolist() == ["new", "new2"]
@@ -396,7 +391,7 @@ def test_generation_schedule_draws_new_people_and_preserves_global_conditions(
     assert "fixed_parameters" not in generated.idata
     if source != "prior":
         assert truth["loading"].values.tolist() == [1.0] * 11
-    assert generated.prepared.data.attrs["purpose"] == "observed"
+    assert generated.prepared.observations.purpose == "observed"
 
 
 def gtum_block_effect_model():
@@ -419,7 +414,7 @@ def gtum_block_effect_model():
         scale=fc.CategoryScale((0, 1, 2)),
     )
     with pytest.warns(UserWarning, match=r"^Statements without observed comparisons: \['c'\]"):
-        return fc.Model(fc.PreparedInputs.from_inputs(source))
+        return fc.Model(fc.PreparedData.from_inputs(source))
 
 
 def gtum_fixed_point(model):
@@ -450,14 +445,18 @@ def test_fixed_new_person_gtum_simulation_preserves_person_prior_shape():
     assert truth["person_block_effect"].shape == (2,)
     assert truth.person.values.tolist() == [7, 8]
     assert np.isfinite(truth["person_block_effect"]).all()
-    (effect,) = generated.prepared.blocks_by_kind["person_block_effect"]
+    (effect,) = generated.prepared.parameters.blocks_by_kind["person_block_effect"]
     assert tuple(effect.prior_shapes["person_block_effect"]) == (2,)
     layout = next(
-        layout for layout in generated.prepared.parameters if layout.kind == "person_block_effect"
+        layout
+        for layout in generated.prepared.parameters.layouts.values()
+        if layout.kind == "person_block_effect"
     )
     assert layout.entry_data.component.values.tolist() == ["observation", "observation"]
     reference = next(
-        layout for layout in model.prepared.parameters if layout.kind == "person_block_effect"
+        layout
+        for layout in model.prepared.parameters.layouts.values()
+        if layout.kind == "person_block_effect"
     )
     assert np.all(
         layout.entry_data.summary_default.values == reference.entry_data.summary_default.values[0]

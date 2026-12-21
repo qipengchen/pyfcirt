@@ -10,6 +10,7 @@ from uuid import uuid4
 import jax
 import jax.numpy as jnp
 import numpy as np
+import pandas as pd
 import xarray as xr
 
 from pyfcirt.analysis.output import (
@@ -146,7 +147,7 @@ def _prediction_result(model, groups, *, source, attrs, store, save_responses=Tr
         else prepare_output(prepared, ds, name)
         for name, ds in groups.items()
     }
-    metadata = prepared.response_metadata
+    metadata = prepared.result_metadata
     design = metadata["design"]
     groups["design"] = design[["unit_block", "unit_item", "obs_unit", "obs_batch"]].assign_coords(
         block=design.block, item=design.item
@@ -263,7 +264,7 @@ def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArra
         raise TypeError("store must be boolean")
     posterior = posterior_samples(model.idata, mcmc=True)
     prepared = model.prepared
-    obs = prepared.constant_data.get_index("obs")
+    obs = pd.Index(prepared.coords["obs"])
     cached = positions = None
     run = model.idata.attrs.get("posterior_run_id")
     group = model.idata.get("log_likelihood")

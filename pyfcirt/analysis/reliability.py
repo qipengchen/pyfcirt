@@ -195,12 +195,12 @@ def information_reliability(
     point = parameter_point_for_information(model, None, draw, None, posterior=posterior)
     bindings = model_runtime(model).bindings
     prepared = bindings.prepared
-    population = prepared.population
+    population = prepared.parameters.population
     if population.regression_name is not None or len(population.groups) > 1:
         raise NotImplementedError(
             "Information reliability does not integrate covariate/group populations"
         )
-    if any("person" in block.dims for block in prepared.blocks):
+    if any("person" in block.dims for block in prepared.parameters.blocks):
         raise NotImplementedError("Use posterior reliability for individual nuisance effects")
     if prepared.has_composite_rank:
         raise NotImplementedError(

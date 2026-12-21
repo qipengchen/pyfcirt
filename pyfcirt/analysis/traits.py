@@ -15,13 +15,13 @@ if TYPE_CHECKING:
     from pyfcirt.model import Model
 
 
-def _fixed_moments(constant, nodes, selected, regression):
+def _fixed_moments(prepared, nodes, selected, regression):
     """Propagate known constraints, including cancellation of common person means."""
-    groups = constant.person_group.values[selected]
+    groups = prepared.cohort.person_group[selected]
     present = np.unique(groups)
     means, mean_known = nodes["population_mean"]
     covariance, covariance_known = nodes["covariance"]
-    trait_count = constant.sizes["trait"]
+    trait_count = len(prepared.coords["trait"])
     person_mean = means[groups].copy()
     mean_fixed = mean_known[present].all(axis=0)
     centered_fixed = mean_fixed.copy() if len(present) > 1 else np.ones(trait_count, dtype=bool)
@@ -104,33 +104,31 @@ def trait_summary(
         raise TypeError("trait_summary requires the current Model for population layouts")
     posterior, method = summary_samples(data, idata)
     prepared = data.prepared
-    constant = prepared.constant_data
-    if not constant.sizes["person"]:
+    if not len(prepared.coords["person"]):
         raise ValueError("Marginal moments require at least one current person")
     options, statistics = summary_options(
         summary_kwargs, fmt="xarray", ci_prob=ci_prob, ci_kind=ci_kind
     )
     selection = {key: options.pop(key, None) for key in ("var_names", "filter_vars", "coords")}
-    recipe = prepared.population.recipe
-    grouped = by_group and bool(recipe["groups"])
+    grouped = by_group and bool(prepared.design.population.groups)
     indices = (
         [
-            np.flatnonzero(constant.person_group.values == index)
-            for index in range(constant.sizes["population_group"])
+            np.flatnonzero(prepared.cohort.person_group == index)
+            for index in range(len(prepared.coords["population_group"]))
         ]
         if grouped
-        else [np.arange(constant.sizes["person"])]
+        else [np.arange(len(prepared.coords["person"]))]
     )
     for index, selected in enumerate(indices):
         if not len(selected):
             raise ValueError(
-                f"Population group {constant.population_group.values[index]!r} has no people"
+                f"Population group {prepared.coords['population_group'][index]!r} has no people"
             )
-    layouts = prepared.parameter_layouts
+    layouts = prepared.parameters.layouts
     required = ["population_mean", "covariance"]
     regression = None
     coefficient_entries = None
-    if (plan := prepared.theta_regression) is not None:
+    if (plan := prepared.parameters.theta_regression) is not None:
         (binding,) = plan.targets
         # Other regressions can share the kind without affecting population moments.
         positions = plan.coefficient_entries
@@ -165,13 +163,13 @@ def trait_summary(
             raise ValueError("Sample selection must retain at least one chain and draw")
         if not has_labelled_axes(posterior, ("chain", "draw")):
             raise ValueError("Sample selection requires unique chain and draw labels")
-    trait_count = constant.sizes["trait"]
+    trait_count = len(prepared.coords["trait"])
     shapes = ((trait_count,), (trait_count,), (trait_count, trait_count))
     names = ("trait_mean", "trait_sd", "trait_correlation")
     dims = (("trait",), ("trait",), ("trait", "trait_aux"))
-    coordinates = {"trait": constant.trait.values, "trait_aux": constant.trait_aux.values}
+    coordinates = {"trait": prepared.coords["trait"], "trait_aux": prepared.coords["trait_aux"]}
     if grouped:
-        coordinates["population_group"] = constant.population_group.values
+        coordinates["population_group"] = prepared.coords["population_group"]
     axes = [(("population_group",) if grouped else ()) + dimensions for dimensions in dims]
     shapes = [((len(indices),) if grouped else ()) + shape for shape in shapes]
     # Select integer output positions first, without chain/draw-sized placeholders.
@@ -191,7 +189,7 @@ def trait_summary(
     ).sel({dim: labels for dim, labels in coords.items() if dim not in {"chain", "draw"}})
     output_positions = {name: value.values.ravel() for name, value in selectors.data_vars.items()}
     moment_index = {name: index for index, name in enumerate(names)}
-    known = [_fixed_moments(constant, nodes, selected, regression) for selected in indices]
+    known = [_fixed_moments(prepared, nodes, selected, regression) for selected in indices]
     fixed_masks = {
         name: np.stack([flags[moment_index[name]] for flags in known]).ravel()[positions]
         for name, positions in output_positions.items()
@@ -215,7 +213,7 @@ def trait_summary(
     for key in stochastic:
         if key not in posterior:
             raise ValueError(f"Missing required final posterior node: {key}")
-    group_index = jnp.asarray(constant.person_group.values)
+    group_index = jnp.asarray(prepared.cohort.person_group)
 
     def moments(positions, *values):
         final = dict(zip(required, values, strict=True))
@@ -256,7 +254,7 @@ def trait_summary(
         transform = jax.jit(jax.vmap(lambda *values: moments(free_positions, *values)))
     # Keep person-by-trait/matrix intermediates bounded; retain only selected free draws.
     predictor_count = 0 if regression is None else regression[0].shape[1]
-    cells_per_draw = constant.sizes["person"] * trait_count * (trait_count + predictor_count)
+    cells_per_draw = len(prepared.coords["person"]) * trait_count * (trait_count + predictor_count)
     batch_size = max(1, min(32, 262144 // cells_per_draw))
     coefficient_index = (
         {layouts["regression_coefficient"].dims[0]: coefficient_entries}

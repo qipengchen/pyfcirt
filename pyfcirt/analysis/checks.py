@@ -112,38 +112,38 @@ def _aggregate_pearson(log_terms, group_index, n_groups):
     return observed, replicated, raw_observed, raw_replicated, difference, indicator, count
 
 
-def _grouping(constant, groupby, selected):
+def _grouping(prepared, groupby, selected):
     """Group selected real events using the existing frozen coordinate relations."""
 
     if groupby == "overall":
         return np.zeros(len(selected), np.int64), 1, None, {}
     axis = "unit" if groupby == "measurement" else groupby
-    source = {
-        "person": "obs_person",
-        "unit": "obs_unit",
-        "block": "obs_block_index",
-        "item": "obs_item_index",
-        "pair": "obs_pair",
-    }
-    if axis not in source:
+    design = prepared.design
+    index = prepared.observations.index
+    if axis in {"block", "item"}:
+        relation = design.unit_block if axis == "block" else design.unit_item
+        values = relation[index.unit[selected]]
+    elif axis in {"person", "unit", "pair"}:
+        values = getattr(index, axis)[selected]
+    else:
         raise ValueError("groupby must be overall, person, block, item, measurement or pair")
-    positions, groups = np.unique(constant[source[axis]].values[selected], return_inverse=True)
+    positions, groups = np.unique(values, return_inverse=True)
     if positions[0] < 0:
         if axis == "pair":
             raise ValueError("groupby='pair' requires prepared pairs for every selected event")
         channel = "fc" if axis == "block" else "items"
         raise ValueError(f"groupby={groupby!r} requires an explicit {channel} selection")
-    coords = {axis: constant[axis].values[positions]}
+    coords = {axis: prepared.coords[axis][positions]}
     if axis == "unit":
         coords.update(
-            unit_id=("unit", constant.unit_id.values[positions]),
-            unit_channel=("unit", constant.unit_channel.values[positions]),
+            unit_id=("unit", design.unit_ids[positions]),
+            unit_channel=("unit", design.unit_channels[positions]),
         )
     if axis == "pair":
-        coords["unit"] = "pair", constant.pair_unit.values[positions]
-        labels = constant.statement_label.values
+        coords["unit"] = "pair", design.pair_unit[positions]
+        labels = design.statement_labels
         for side in ("statement_1", "statement_2"):
-            coords[side] = "pair", labels[constant[f"pair_{side}"].values[positions]]
+            coords[side] = "pair", labels[getattr(design, f"pair_{side}")[positions]]
     return groups, len(positions), axis, coords
 
 
@@ -232,14 +232,12 @@ def chi_ppp(
     from pyfcirt.model import model_runtime
 
     prepared = model.prepared
-    constant = prepared.constant_data
-    units = select_units(constant, blocks, items)
+    design = prepared.design
+    units = select_units(design, blocks, items)
     selected_units = set(units)
     batches = [batch for batch in prepared.batches if batch.unit_index in selected_units]
     beta_units = {
-        constant.unit_id.values[batch.unit_index]
-        for batch in batches
-        if batch.likelihood_kind == "beta"
+        design.unit_ids[batch.unit_index] for batch in batches if batch.likelihood_kind == "beta"
     }
     if beta_units:
         raise NotImplementedError(
@@ -255,7 +253,7 @@ def chi_ppp(
     )
     if not isinstance(save_discrepancy, bool) or not isinstance(store, bool):
         raise TypeError("save_discrepancy and store must be boolean")
-    grouping, count, group_dim, group_coords = _grouping(constant, groupby, selected)
+    grouping, count, group_dim, group_coords = _grouping(prepared, groupby, selected)
     if predictions is not None and draws is not None:
         raise ValueError("draws cannot select states again when predictions are supplied")
     if predictions is None and draws is None and "posterior_predictive" in model.idata:
@@ -365,7 +363,7 @@ def chi_ppp(
                 coords={
                     "chain": replicas.chain,
                     "draw": replicas.draw,
-                    "obs": constant.obs.values[selected],
+                    "obs": prepared.coords["obs"][selected],
                     **sources,
                 },
                 attrs=result.attrs,
@@ -441,7 +439,7 @@ def residuals(model, *, progressbar=True) -> xr.Dataset:
         )
     result = {}
     for batch in prepared.batches:
-        coords = {batch.obs_dim: prepared.constant_data[batch.obs_dim]}
+        coords = {batch.obs_dim: prepared.coords[batch.obs_dim]}
         if batch.likelihood_kind == "beta":
             alpha, beta = (evaluated[name] for name in batch.distribution_names)
             observed = xr.DataArray(batch.y, coords=coords, dims=batch.obs_dim)

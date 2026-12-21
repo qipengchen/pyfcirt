@@ -63,7 +63,7 @@ def _prior_as_samples(model, *, draws=1500):
     native = model.build()
     names = ["loading", "threshold", "regression_coefficient"]
     values = pm.draw([native[name] for name in names], draws=draws, random_seed=930)
-    dimensions = model.prepared.parameter_layouts
+    dimensions = model.prepared.parameters.layouts
     variables = {
         name: (("chain", "draw", *dimensions[name].dims), draws_array[None])
         for name, draws_array in zip(names, values, strict=True)
@@ -133,7 +133,8 @@ def test_dif_shared_strength_and_fixed_override(law):
 
     fixed = {"b": 0.3} if law == "laplace" else {"strength": 3.0}
     assert all(
-        plan.dif_strength is None for plan in _tirt(law, prior_options=fixed).prepared.regressions
+        plan.dif_strength is None
+        for plan in _tirt(law, prior_options=fixed).prepared.parameters.regressions
     )
     user = {"strength_prior": pm.Uniform.dist(1, 3)}
     custom = _tirt(law, prior_options=user).build()
@@ -186,17 +187,17 @@ def test_dif_evidence_validates_seed_and_scale_and_preserves_empty_columns(monke
         model.dif_summary(**options, random_seed=True)
 
     expected = model.dif_summary(**options, random_seed=np.int64(42))
-    pools = model.prepared.person_effect_pools
+    pools = model.prepared.parameters.person_effect_pools
     invalid = {
         **pools,
         "loading": [(plan, lookup, "identity") for plan, lookup, _ in pools["loading"]],
     }
     with monkeypatch.context() as patch:
-        patch.setitem(model.prepared.__dict__, "person_effect_pools", invalid)
+        patch.setitem(model.prepared.parameters.__dict__, "person_effect_pools", invalid)
         with pytest.raises(ValueError, match="'loading' with link 'identity'"):
             model.dif_summary(**options, random_seed=42)
 
-    monkeypatch.setitem(model.prepared.__dict__, "person_effect_pools", {})
+    monkeypatch.setitem(model.prepared.parameters.__dict__, "person_effect_pools", {})
     empty = model.dif_summary(**options, significant_only=True)
     assert empty.empty
     assert empty.columns.equals(expected.columns)
@@ -274,7 +275,7 @@ def test_spike_and_slab_native_prior_and_posterior_odds(monkeypatch):
     assert_allclose(result.BF10, (probability / (1 - probability)) * 3)
     assert_allclose(result.BF10 * result.BF01, 1)
 
-    monkeypatch.setitem(model.prepared.__dict__, "person_effect_pools", {})
+    monkeypatch.setitem(model.prepared.parameters.__dict__, "person_effect_pools", {})
     empty = model.dif_summary({"site": ("A", "B")}, bayes_factor=True)
     assert empty.empty
     assert empty.columns.equals(result.columns)

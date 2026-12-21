@@ -150,7 +150,7 @@ def parameter_point_for_information(model, parameters, draw, theta, *, posterior
     fixed = model_runtime(model).fixed_reference
     if parameters is None:
         point = read_parameter_point(model, posterior=posterior, draw=draw, theta=theta)
-        return constrain_parameter_point(point, model.prepared.parameter_layouts, fixed)
+        return constrain_parameter_point(point, model.prepared.parameters.layouts, fixed)
     return validate_parameters(
         model.prepared,
         parameters,
@@ -184,9 +184,9 @@ def information(
     point = parameter_point_for_information(model, parameters, draw, theta)
     runtime = model_runtime(model)
     built = runtime.bindings
-    constant = built.prepared.constant_data
-    trait_count = constant.sizes["trait"]
-    matrices = jnp.zeros((constant.sizes["obs"], trait_count, trait_count))
+    prepared = built.prepared
+    trait_count = len(prepared.coords["trait"])
+    matrices = jnp.zeros((len(prepared.coords["obs"]), trait_count, trait_count))
     extra, numerical_checks = {}, {}
     responses = track(
         built.iter_response_parameters(point),
@@ -211,44 +211,44 @@ def information(
         if scores is not None:
             beta = batch.likelihood_kind == "beta"
             axis = f"{batch.name}_beta_parameter" if beta else batch.category_dim
-            labels = ["alpha", "beta"] if beta else constant[axis].values
+            labels = ["alpha", "beta"] if beta else prepared.coords[axis]
             label = "shape_jacobian" if beta else "scores"
             extra[f"{batch.name}_{label}"] = xr.DataArray(
                 np.asarray(scores),
                 dims=(batch.obs_dim, axis, "trait"),
                 coords={
-                    batch.obs_dim: constant[batch.obs_dim].values,
+                    batch.obs_dim: prepared.coords[batch.obs_dim],
                     axis: labels,
-                    "trait": constant.trait.values,
+                    "trait": prepared.coords["trait"],
                 },
             )
     block, test = _aggregate_information(
         matrices,
-        constant.obs_person.values,
-        constant.obs_unit.values,
-        n_persons=constant.sizes["person"],
-        n_units=constant.sizes["unit"],
+        prepared.observations.index.person,
+        prepared.observations.index.unit,
+        n_persons=len(prepared.coords["person"]),
+        n_units=len(prepared.coords["unit"]),
     )
     result = xr.Dataset(
         extra,
         coords={
-            "person": constant.person.values,
-            "trait": constant.trait.values,
-            "trait_aux": constant.trait_aux.values,
+            "person": prepared.coords["person"],
+            "trait": prepared.coords["trait"],
+            "trait_aux": prepared.coords["trait_aux"],
         },
     )
     for channel, axis in (("fc", "block"), ("items", "item")):
-        selected = np.flatnonzero(constant.unit_channel.values == channel)
+        selected = np.flatnonzero(prepared.design.unit_channels == channel)
         if len(selected):
             result[f"{axis}_information"] = xr.DataArray(
                 np.asarray(block[:, selected]),
                 dims=("person", axis, "trait", "trait_aux"),
-                coords={axis: constant[axis].values},
+                coords={axis: prepared.coords[axis]},
             )
     result["test_information"] = ("person", "trait", "trait_aux"), np.asarray(test)
     if include_intermediates:
         result["observation_information"] = (("obs", "trait", "trait_aux"), np.asarray(matrices))
-        result = result.assign_coords(obs=constant.obs.values)
+        result = result.assign_coords(obs=prepared.coords["obs"])
     result.attrs.update(
         information_kind="expected_likelihood_fisher",
         prior_information=0,

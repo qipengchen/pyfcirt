@@ -10,10 +10,10 @@ from pyfcirt.data.inputs import (
     ResponseTable,
     UnitIntervalScale,
 )
-from pyfcirt.data.prepare import PreparedInputs
+from pyfcirt.data.prepare import PreparedData
 
 __all__ = [
-    "PreparedInputs",
+    "PreparedData",
     "ExampleData",
     "load_example",
     "CategoryScale",

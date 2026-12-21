@@ -16,6 +16,7 @@ from pyfcirt.data.design import _RESPONSE_FORMATS as _RESPONSE_FORMATS
 from pyfcirt.data.design import (
     UNIT_COLUMNS,
     DesignChannel,
+    MeasurementDesign,
     UnitRecord,
     _frame,
     _integer,
@@ -132,14 +133,14 @@ def _statement_order(units, statements, positions):
     return pd.Series(np.asarray(positions, dtype=np.int64), index=keys)
 
 
-def frozen_statement_order(constant, *, indexed=False):
+def frozen_statement_order(design, *, indexed=False):
     """Read presentation order from the frozen block membership array."""
-    membership = constant.fc_statement.values
+    membership = design.fc_statement
     block, position = np.nonzero(membership >= 0)
     statements = membership[block, position]
     if not indexed:
-        block = constant.block.values[block]
-        statements = constant.statement_label.values[statements]
+        block = design.blocks[block]
+        statements = design.statement_labels[statements]
     return _statement_order(block, statements, position + 1)
 
 
@@ -310,7 +311,7 @@ def _ordered_pair(first, second):
     return np.minimum(first, second), np.maximum(first, second), first > second
 
 
-def _schedule_positions(source, constant, person, unit):
+def _schedule_positions(source, design, person, unit):
     """Validate scheduled comparison keys and return canonical member positions."""
     positions = np.full((len(unit), 2), -1, dtype=np.int64)
     reversed_pair = np.zeros(len(unit), dtype=bool)
@@ -323,13 +324,13 @@ def _schedule_positions(source, constant, person, unit):
     if not (_integer_indices(first) and _integer_indices(second)):
         raise ValueError("Schedule statement indices must be integers")
     pair = (first != -1) | (second != -1)
-    if np.isin(unit[~pair], constant.pair_unit.values).any():
+    if np.isin(unit[~pair], design.pair_unit).any():
         raise ValueError("Comparison models require scheduled statement pairs")
     if pair.any():
-        block = constant.unit_block.values[unit[pair]]
+        block = design.unit_block[unit[pair]]
         if np.any(block < 0):
             raise ValueError("Item schedules use statement indices -1")
-        order = frozen_statement_order(constant, indexed=True)
+        order = frozen_statement_order(design, indexed=True)
         a, b = _comparison_member_positions(order, block, first[pair], second[pair])
         if np.any((a < 0) | (b < 0) | (a == b)):
             raise ValueError("Schedule comparisons must name two distinct unit members")
@@ -341,7 +342,9 @@ def _schedule_positions(source, constant, person, unit):
     return positions, reversed_pair, pair
 
 
-def normalize_indexed_administration(source, constant, *, purpose):
+def normalize_indexed_administration(
+    source, design: MeasurementDesign, *, purpose, default_people=()
+):
     """Validate indexed administration and preserve its frozen entity positions."""
     generate = purpose == "generate"
     prefix = "schedule" if "schedule_person" in source else "administration"
@@ -350,15 +353,21 @@ def normalize_indexed_administration(source, constant, *, purpose):
         raise ValueError("administration requires person, unit and status index arrays")
     if any(source[name].dims != (prefix,) for name in required):
         raise ValueError(f"administration arrays must use the {prefix!r} row dimension")
-    for name in ("unit_id", "unit_channel"):
-        if name in source.coords and not source[name].equals(constant[name]):
+    for name, expected in (
+        ("unit", np.arange(len(design.units))),
+        ("unit_id", design.unit_ids),
+        ("unit_channel", design.unit_channels),
+    ):
+        if name in source.coords and (
+            source[name].dims != ("unit",) or not np.array_equal(source[name], expected)
+        ):
             raise ValueError("Schedule unit coordinates must match the frozen measurement design")
-    ids = source.person if "person" in source.coords else constant.person
-    people = tuple(identifier(value, "person_id") for value in ids.values)
+    ids = source.person.values if "person" in source.coords else default_people
+    people = tuple(identifier(value, "person_id") for value in ids)
     if len(set(people)) != len(people) or generate and not people:
         raise ValueError("Administration person labels must be nonempty and unique")
     person, unit, status = (source[name].values for name in required)
-    for positions, count in ((person, len(people)), (unit, constant.sizes["unit"])):
+    for positions, count in ((person, len(people)), (unit, len(design.units))):
         if not _integer_indices(positions) or np.any((positions < 0) | (positions >= count)):
             raise ValueError("administration contains an invalid person or unit index")
     person, unit = person.astype(np.intp, copy=False), unit.astype(np.intp, copy=False)
@@ -368,14 +377,14 @@ def normalize_indexed_administration(source, constant, *, purpose):
     columns = ["person", "unit", "status"]
     rows = pd.DataFrame(dict(person=person, unit=unit, status=status))
     if prefix == "schedule":
-        positions, reversed_pair, pair = _schedule_positions(source, constant, person, unit)
+        positions, reversed_pair, pair = _schedule_positions(source, design, person, unit)
         if generate:
             if np.intersect1d(unit[pair], unit[~pair]).size:
                 raise ValueError("One unit cannot mix block events and scheduled comparisons")
             rows[list(_PAIR_POSITIONS)] = positions
             rows["pair_reversed"] = reversed_pair
     # Keep channel order from the frozen layout and row order within each channel.
-    channels = constant.unit_channel.values
+    channels = design.unit_channels
     codes = pd.Categorical(channels[unit], categories=pd.unique(channels)).codes
     rows = rows.iloc[np.argsort(codes, kind="stable")].reset_index(drop=True)
     parents = rows.groupby(columns[:2], sort=False).ngroup().to_numpy(dtype=np.int64)
@@ -673,12 +682,13 @@ def _labelled_administration(value, channels):
 
 
 def normalize_new_channels(
-    constant: xr.Dataset,
-    units: Mapping[str, Mapping[str | int, UnitRecord]],
+    design: MeasurementDesign,
+    default_people: np.ndarray,
     responses: ResponseTable | Mapping[str, ResponseTable],
     administration,
 ) -> tuple[list[ResponseChannel], tuple, set[str]]:
     """Align scoring channels and preserve indexed administration order when supplied."""
+    units = design.units_by_channel
     names = tuple(units)
     if isinstance(responses, ResponseTable):
         if len(names) != 1:
@@ -691,14 +701,14 @@ def normalize_new_channels(
     indexed = isinstance(administration, xr.Dataset)
     if indexed:
         rows, people, _ = normalize_indexed_administration(
-            administration, constant, purpose="observed"
+            administration, design, purpose="observed", default_people=default_people
         )
         # Labels match raw answers. The validated positions stay attached to each row.
         rows = rows.assign(
             person_id=np.asarray(people, dtype=object)[rows.person],
-            unit_id=constant.unit_id.values[rows.unit],
+            unit_id=design.unit_ids[rows.unit],
         )
-        channels = constant.unit_channel.values[rows.unit]
+        channels = design.unit_channels[rows.unit]
         administration = {name: rows.loc[channels == name] for name in names}
     else:
         administration = {
@@ -717,9 +727,7 @@ def normalize_new_channels(
         fc = name == "fc"
         source = responses.get(name)
         input_format = None if source is None else source.format
-        order = (
-            frozen_statement_order(constant) if fc and has_statement_rows(input_format) else None
-        )
+        order = frozen_statement_order(design) if fc and has_statement_rows(input_format) else None
         channel = normalize_responses(
             source,
             units[name],

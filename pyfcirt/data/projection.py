@@ -5,15 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import fields
+from dataclasses import asdict, fields
 
 import numpy as np
 import xarray as xr
 
-from pyfcirt.data.arrays import freeze_arrays
-from pyfcirt.data.coordinates import (
-    PARAMETER_INDEX_FIELDS,
-)
+from pyfcirt.data.design import MeasurementDesign, freeze_arrays, readonly
+from pyfcirt.data.encoding import ObservationPlan
+from pyfcirt.data.parameters import PARAMETER_INDEX_FIELDS
 
 
 def _scalar_categories(values, dimension):
@@ -94,10 +93,92 @@ def _semantic_identity_value(value):
     raise TypeError(f"Unsupported calibration semantic value: {type(value).__name__}")
 
 
+def graph_coords(prepared) -> Mapping[str, np.ndarray]:
+    """Expose only the axes used by construction, response support and results."""
+    design, plan, index = prepared.design, prepared.parameters, prepared.observations.index
+    theta = plan.theta_regression
+    axes = dict(
+        person=prepared.cohort.people,
+        trait=design.traits,
+        trait_aux=design.traits,
+        centered_trait=design.centered_traits,
+        noncentered_trait=design.noncentered_traits,
+        statement=design.statements,
+        block=design.blocks,
+        item=design.items,
+        unit=np.arange(len(design.units)),
+        pair=np.arange(len(design.pair_unit)),
+        population_group=design.population.labels,
+        theta_predictor=np.array([], dtype=object) if theta is None else theta.design.term.values,
+        obs=index.labels,
+    )
+    for layout in plan.layouts.values():
+        if layout.dims == (f"{layout.kind}_id",):
+            (dim,) = layout.dims
+            axes[dim] = layout.entry_data[dim].values
+    for batch in prepared.observations.batches:
+        axes[batch.obs_dim] = index.labels[batch.obs_slice]
+        axes[batch.category_dim] = np.arange(len(batch.events.labels), dtype=np.int64)
+        if batch.events.basis is not None:
+            axes[f"{batch.name}_difference"] = np.arange(
+                batch.events.basis.shape[1], dtype=np.int64
+            )
+    return {name: readonly(values) for name, values in axes.items()}
+
+
+def observed_data(observations: ObservationPlan) -> xr.Dataset:
+    """Label administration, source rows and native response values."""
+    admin, rows = observations.administration, observations.responses
+    parents = rows.administration_index
+    coords = dict(administration=np.arange(len(admin.person)), response_row=np.arange(len(parents)))
+    values = dict(
+        administration_person=("administration", admin.person),
+        administration_unit=("administration", admin.unit),
+        administration_status=("administration", admin.status),
+        response_person=("response_row", admin.person[parents]),
+        response_unit=("response_row", admin.unit[parents]),
+        response_status=("response_row", rows.status),
+        response_administration_index=("response_row", parents),
+    )
+    for prefix, statements in (
+        ("response", rows.statements),
+        ("response_source", rows.source_statements),
+    ):
+        for side, column in enumerate(statements.T, 1):
+            values[f"{prefix}_statement_{side}"] = ("response_row", column)
+    for batch in observations.batches:
+        coords[batch.obs_dim] = observations.index.labels[batch.obs_slice]
+        if batch.y is not None:
+            values[batch.response_name] = batch.obs_dim, batch.y
+    result = xr.Dataset(values, coords=coords)
+    freeze_arrays(result)
+    return result
+
+
+def _observation_columns(prepared):
+    design, cohort, index = prepared.design, prepared.cohort, prepared.observations.index
+    units = index.unit
+    return dict(
+        person=index.person,
+        unit=units,
+        pair=index.pair,
+        native_position=index.native_position,
+        batch=index.batch,
+        input_event_index=index.input_event_index,
+        person_id=cohort.people[index.person],
+        population_group_index=cohort.person_group[index.person],
+        channel=design.unit_channels[units],
+        model=design.unit_models[units],
+        response_format=design.response_formats[units],
+        block_index=design.unit_block[units],
+        item_index=design.unit_item[units],
+    )
+
+
 def output_coords(prepared) -> xr.Dataset:
     """Label the prepared identity columns on their authoritative axes."""
     result = {}
-    for layout in prepared.parameters:
+    for layout in prepared.parameters.layouts.values():
         kind, dims = layout.kind, layout.dims
         # Population matrices already carry their mathematical identity axes.
         if dims != (f"{kind}_id",):
@@ -107,13 +188,49 @@ def output_coords(prepared) -> xr.Dataset:
             value = layout.entry_data.variables[field]
             if np.any(value.values >= 0):
                 result[name] = value
-    for name, value in prepared.constant_data.variables.items():
-        if name.startswith("obs_") and value.dims == ("obs",):
-            field = name.removeprefix("obs_")
-            public = f"obs_{field}_index" if field in {"person", "unit", "pair", "batch"} else name
-            result[public] = value
+    for field, values in _observation_columns(prepared).items():
+        public = (
+            f"obs_{field}_index" if field in {"person", "unit", "pair", "batch"} else f"obs_{field}"
+        )
+        result[public] = xr.Variable("obs", values)
     axes = {dim for variable in result.values() for dim in variable.dims}
-    return xr.Dataset(result, coords={dim: prepared.constant_data.variables[dim] for dim in axes})
+    dataset = xr.Dataset(result, coords={dim: prepared.coords[dim] for dim in axes})
+    freeze_arrays(dataset)
+    return dataset
+
+
+def annotate_coordinates(
+    identities: xr.Dataset,
+    dataset: xr.Dataset,
+    *,
+    positions: Mapping[str, np.ndarray] | None = None,
+    require: bool = False,
+) -> xr.Dataset:
+    """Attach prepared identities using labels or already resolved positions."""
+    names = [name for name in identities if identities.variables[name].dims[0] in dataset.dims]
+    if require:
+        for name in names:
+            if name not in dataset.coords:
+                raise ValueError(f"Missing prepared parameter identity coordinate: {name}")
+    selected = identities[names]
+    if positions is None:
+        if missing := selected.sizes.keys() - dataset.coords.keys():
+            raise ValueError(
+                f"Result labels must match the frozen design: missing {sorted(missing)}"
+            )
+        try:
+            selected = selected.sel({dim: dataset[dim].values for dim in selected.dims})
+        except KeyError as error:
+            raise ValueError(
+                f"Result labels must match the frozen design: {error.args[0]}"
+            ) from None
+    elif positions:
+        selected = selected.isel({dim: positions[dim] for dim in positions if dim in selected.dims})
+    coordinates = {name: selected.variables[name] for name in names}
+    for name, expected in coordinates.items():
+        if name in dataset.coords and not dataset.variables[name].equals(expected):
+            raise ValueError(f"{name}: coordinate conflicts with the prepared parameter contract")
+    return dataset.assign_coords(coordinates)
 
 
 def scoring_batch_identity(prepared) -> str:
@@ -138,12 +255,14 @@ def scoring_batch_identity(prepared) -> str:
         (
             "batch-v2",
             prepared.calibration_identity,
-            prepared.person_keys,
-            prepared.population.person_group,
-            prepared.population.predictors,
+            prepared.cohort.person_keys,
+            prepared.cohort.person_group,
+            np.empty((len(prepared.cohort.people), 0))
+            if prepared.parameters.theta_regression is None
+            else prepared.parameters.theta_regression.design.X.values,
             *(
-                ([plan.design.X.values for plan in prepared.person_effect_regressions],)
-                if prepared.person_effect_regressions
+                ([plan.design.X.values for plan in prepared.parameters.person_effect_regressions],)
+                if prepared.parameters.person_effect_regressions
                 else ()
             ),
             batches,
@@ -154,15 +273,14 @@ def scoring_batch_identity(prepared) -> str:
 
 def calibration_identity(prepared) -> str:
     """Identify the frozen statistical design independently of the current responses."""
-    design, categories = prepared._measurement_catalog
-    catalog = dict(design.variables)
+    design = prepared.design
+    catalog = dict(prepared._measurement_catalog.variables)
     catalog.update(
-        {
-            name: prepared.constant_data.variables[name]
-            for name in ("unit_id", "item_statement", "item_location_side")
-            if name in prepared.constant_data
-        }
+        unit_id=xr.Variable("unit", design.unit_ids),
+        item_statement=xr.Variable("item", design.item_statement),
+        item_location_side=xr.Variable(("item", "trait"), design.item_location_side),
     )
+    categories = prepared._categories
     specifications = [
         (
             type(spec).__name__,
@@ -172,9 +290,9 @@ def calibration_identity(prepared) -> str:
                 if field.name not in {"priors", "statement_effect_parameterization"}
             },
         )
-        for spec in prepared.measurement_specs
+        for spec in (measurement.specification for measurement in prepared.parameters.measurements)
     ]
-    recipe = prepared.population.recipe
+    recipe = prepared.design.population.recipe()
     population = {
         name: recipe[name]
         for name in (
@@ -186,7 +304,7 @@ def calibration_identity(prepared) -> str:
         )
     }
     predictors = []
-    for regression in prepared.regressions:
+    for regression in prepared.parameters.regressions:
         design = regression.design
         encoding = {
             name: design.attrs[name]
@@ -264,9 +382,9 @@ def calibration_identity(prepared) -> str:
             {dim: prepared.coords[dim] for dim in layout.dims},
             layout.entry_data[entry_fields],
         )
-        for layout in prepared.shared_parameters
+        for layout in prepared.parameters.shared_parameters
     }
-    uses = prepared.parameter_uses
+    uses = prepared.parameters.uses
     if "kind" in uses:
         uses = uses.isel(parameter_use=uses.kind.isin(list(parameters)))
     return identity_digest(
@@ -275,7 +393,7 @@ def calibration_identity(prepared) -> str:
             catalog,
             categories,
             specifications,
-            [unit["scale"] for unit in prepared.constant_data.attrs["units"]],
+            [asdict(unit.scale) for unit in prepared.design.units],
             population,
             predictors,
             parameters,
@@ -284,59 +402,55 @@ def calibration_identity(prepared) -> str:
     )
 
 
-def measurement_catalog(prepared):
-    """Freeze the measurement variables used by identity and publication."""
-    constant = prepared.constant_data
-    names = [
-        name
-        for name, value in constant.variables.items()
-        if (
-            name.startswith("unit_")
-            and value.dims == ("unit",)
-            or name
-            in {
-                "statement_label",
-                "statement_channel",
-                "statement_trait",
-                "statement_keying",
-                "statement_location_side",
-            }
-            or name.startswith("pair_")
-            and value.dims == ("pair",)
+def measurement_catalog(design: MeasurementDesign) -> xr.Dataset:
+    """Select FC statements by global position so their saved labels retain item offsets."""
+    columns = dict(
+        unit_model=("unit", design.unit_models),
+        unit_response_format=("unit", design.response_formats),
+        unit_block=("unit", design.unit_block),
+        unit_item=("unit", design.unit_item),
+        statement_trait=("statement", design.statement_trait),
+        statement_keying=("statement", design.statement_keying),
+        statement_location_side=("statement", design.statement_location_side),
+        pair_unit=("pair", design.pair_unit),
+        pair_statement_1=("pair", design.pair_statement_1),
+        pair_statement_2=("pair", design.pair_statement_2),
+        item_q=(("item", "trait"), design.item_q),
+    )
+    if len(design.blocks):
+        columns.update(
+            fc_statement=(("block", "position"), design.fc_statement),
+            fc_size=("block", design.fc_size),
         )
-        and name != "unit_id"
-    ]
-    names.extend(
-        name for name in ("fc_statement", "fc_size", "item_q") if name in constant.variables
-    )
-    design = xr.Dataset(
-        {name: constant.variables[name] for name in names}, attrs={"parameter_contract": 1}
-    )
-    entity_dims = (
-        "trait",
-        "trait_aux",
-        "block",
-        "item",
-        "statement",
-        "unit",
-        "population_group",
-    )
-    design = design.assign_coords(
-        {dim: constant[dim].variable for dim in entity_dims if dim in constant.coords}
-    )
-    design = design.set_coords([name for name in names if name in constant.coords])
-    # Public entity domains stay separate; the internal kernel axis also has items.
-    design = design.isel(statement=np.flatnonzero(constant.statement_channel.values == "fc"))
-    units = constant.attrs["units"]
     for field in ("kind", "higher_prefers"):
-        design[f"unit_scale_{field}"] = (
+        columns[f"unit_scale_{field}"] = (
             "unit",
-            np.asarray([unit["scale"][field] for unit in units], dtype=str),
+            np.array([getattr(u.scale, field) for u in design.units], dtype=str),
         )
+    coords = dict(
+        trait=design.traits,
+        trait_aux=design.traits,
+        block=design.blocks,
+        item=design.items,
+        statement=design.statements,
+        unit=np.arange(len(design.units), dtype=np.int64),
+        population_group=design.population.labels,
+        unit_channel=("unit", design.unit_channels),
+        statement_label=("statement", design.statement_labels),
+        statement_channel=("statement", design.statement_channels),
+    )
+    result = xr.Dataset(columns, coords=coords, attrs={"parameter_contract": 1}).isel(
+        statement=np.flatnonzero(design.statement_channels == "fc")
+    )
+    freeze_arrays(result)
+    return result
+
+
+def category_catalog(design: MeasurementDesign) -> xr.Dataset:
     categories = [
         (index, position, value)
-        for index, unit in enumerate(units)
-        for position, value in enumerate(unit["scale"]["categories"])
+        for index, unit in enumerate(design.units)
+        for position, value in enumerate(unit.scale.categories)
     ]
     scalar = _scalar_categories([row[2] for row in categories], "category_entry")
     for position, field in enumerate(("unit_index", "position")):
@@ -344,68 +458,72 @@ def measurement_catalog(prepared):
             "category_entry",
             np.asarray([row[position] for row in categories], dtype=np.int64),
         )
-    return design, scalar
+    freeze_arrays(scalar)
+    return scalar
+
+
+def design_dataset(prepared) -> xr.Dataset:
+    """Saved measurement and observation identities, with no private construction state."""
+    index = prepared.observations.index
+    design = prepared._measurement_catalog.assign(
+        person_group=("person", prepared.cohort.person_group),
+        observation_source_obs_index=("observation_source", index.source_obs_index),
+        observation_source_response_row_index=(
+            "observation_source",
+            index.source_response_row_index,
+        ),
+        **{
+            f"obs_{name}": ("obs", values)
+            for name, values in _observation_columns(prepared).items()
+        },
+    ).assign_coords(
+        person=prepared.cohort.people,
+        obs=index.labels,
+        observation_source=np.arange(len(index.source_obs_index), dtype=np.int64),
+    )
+    freeze_arrays(design)
+    return design
 
 
 def result_metadata(prepared) -> dict[str, xr.Dataset]:
     """Publish the current parameter groups alongside the frozen response design."""
     result = {
-        "parameter_uses": prepared.parameter_uses.copy(deep=False),
+        "parameter_uses": prepared.parameters.uses.copy(deep=False),
         **{
             f"parameter_data/{layout.kind}": layout.entry_data.copy(deep=False)
-            for layout in prepared.parameters
+            for layout in prepared.parameters.layouts.values()
         },
     }
     if prepared.fixed_parameters is not None:
         result["fixed_parameters"] = prepared.annotate_coordinates(prepared.fixed_parameters)
-    for dataset in result.values():
-        freeze_arrays(dataset)
-    return {**prepared.response_metadata, **result}
-
-
-def response_metadata(prepared) -> Mapping[str, xr.Dataset]:
-    if prepared._response_projection is not None:
-        return prepared._response_projection
-    constant = prepared.constant_data
-    design, categories = prepared._measurement_catalog
-    observations = {
-        name: value
-        for name, value in constant.variables.items()
-        if name == "person_group"
-        or name.startswith("obs_")
-        and value.dims == ("obs",)
-        or name.startswith("observation_source_")
+    result = {
+        "design": prepared.design_dataset,
+        "categories": prepared._categories.copy(deep=False),
+        **result,
     }
-    design = design.assign(observations).assign_coords(
-        person=constant.person.variable, obs=constant.obs.variable
-    )
-    design = design.set_coords([name for name in observations if name in constant.coords])
-    result = {"design": design, "categories": categories.copy(deep=False)}
-    models = constant.unit_model.values.tolist()
     for batch_index, batch in enumerate(prepared.batches):
         events, dimension = batch.events, batch.category_dim
         pairs = batch.projected_pairs
         if events.orders is None:
             support = _scalar_categories(events.labels, dimension)
         else:
-            component = pairs.dims[0] if pairs is not None else f"{batch.name}_component"
+            component = f"{batch.name}_pair" if pairs is not None else f"{batch.name}_component"
             pattern = [[-1 if value is None else value for value in row] for row in events.labels]
             support = xr.Dataset(
                 {"pattern": ((dimension, component), np.asarray(pattern, dtype=np.int64))},
-                coords={dimension: constant[dimension]},
+                coords={dimension: prepared.coords[dimension]},
             )
             if pairs is not None:
-                support["pairs"] = pairs
+                support["pairs"] = (component, f"{batch.name}_pair_member"), pairs
             support.attrs["pattern_kind"] = (
                 "ranking_positions" if pairs is None else "comparison_signature"
             )
-        unit = constant.attrs["units"][batch.unit_index]
-        kind = unit["scale"]["kind"]
+        unit = prepared.design.units[batch.unit_index]
         support.attrs.update(
             batch_index=batch_index,
-            model=models[batch.unit_index],
+            model=type(unit.model).__name__,
             response_format=events.response_format or "",
-            response_kind=kind,
+            response_kind=unit.scale.kind,
             likelihood_kind=batch.likelihood_kind,
             response_name=batch.response_name,
             obs_dim=batch.obs_dim,

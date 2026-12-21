@@ -16,13 +16,13 @@ from tests.helpers import mixed_inputs, replay_design
 
 def test_person_predictors_align_by_typed_id_and_center_from_training_data():
     people = pd.DataFrame({"person_id": [2, 1], "age": [30.0, 10.0]})
-    model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()[1]))
+    model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()[1]))
     model.add_regressions({"theta": fc.Regression("age", people, id="person_id")})
-    design = model.prepared.data["covariates/r0"]
+    design = model.prepared.parameters.regressions[0].design
     np.testing.assert_allclose(design.X.values.ravel(), [-10.0, 10.0])
     assert design.attrs["feature_records"][0]["center"] == 20.0
     assert design.attrs["feature_records"][0]["scale"] == 1.0
-    assert "predictors" not in model.prepared.data["constant_data"]
+    assert not hasattr(model.prepared.cohort, "predictors")
     people.loc[:, "age"] = 999
     np.testing.assert_allclose(design.X.values.ravel(), [-10.0, 10.0])
 
@@ -30,7 +30,7 @@ def test_person_predictors_align_by_typed_id_and_center_from_training_data():
 @pytest.mark.parametrize("formula", ["age ** 2", "log(age)", "age - age", "person_id"])
 def test_unsupported_regression_formulas_fail_at_preparation(formula):
     with pytest.raises(ValueError):
-        model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()[1]))
+        model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()[1]))
         model.add_regressions(
             {
                 "theta": fc.Regression(
@@ -44,7 +44,7 @@ def test_unsupported_regression_formulas_fail_at_preparation(formula):
 
 def test_missing_person_covariates_are_not_imputed():
     with pytest.raises(ValueError, match="missing"):
-        model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()[1]))
+        model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()[1]))
         model.add_regressions(
             {
                 "theta": fc.Regression(
@@ -86,7 +86,7 @@ def test_bound_covariance_and_centered_gathers_match_gaussian_moments(precision,
     people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
     with jax.enable_x64(precision == "float64"), pytensor.config.change_flags(floatX=precision):
         model = fc.Model(
-            fc.PreparedInputs.from_inputs(
+            fc.PreparedData.from_inputs(
                 mixed_inputs(),
                 person_data=people,
                 population=population,
@@ -139,16 +139,16 @@ def test_bound_covariance_and_centered_gathers_match_gaussian_moments(precision,
 
 
 def test_conditional_parameterization_tracks_fc_and_noncentered_traits():
-    state = fc.PreparedInputs.from_inputs(mixed_inputs(), theta_parameterization="conditional")
-    c = state.data["constant_data"]
-    assert c.centered_trait.values.tolist() == ["A", "B"]
-    assert c.noncentered_trait.size == 0
-    assert state.population.theta_parameterization == "conditional"
+    state = fc.PreparedData.from_inputs(mixed_inputs(), theta_parameterization="conditional")
+    c = state.design
+    assert c.centered_traits.tolist() == ["A", "B"]
+    assert c.noncentered_traits.size == 0
+    assert state.parameters.population.theta_parameterization == "conditional"
 
 
 def test_centered_ability_parameterization_remains_the_default():
-    model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs()))
-    assert model.prepared.population.theta_parameterization == "centered"
+    model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs()))
+    assert model.prepared.parameters.population.theta_parameterization == "centered"
     graph = model.build()
     assert graph["theta"] in graph.free_RVs
     assert "theta_raw" not in graph
@@ -163,7 +163,7 @@ def test_optional_noncentered_theta_matches_regression_covariance_and_centered_l
     people = pd.DataFrame({"person_id": [1, 2], "age": [10.0, 30.0]})
     models = {}
     for mode in ("centered", "noncentered"):
-        model = fc.Model(fc.PreparedInputs.from_inputs(mixed_inputs(), theta_parameterization=mode))
+        model = fc.Model(fc.PreparedData.from_inputs(mixed_inputs(), theta_parameterization=mode))
         model.add_regressions({"theta": fc.Regression("age", people, id="person_id")})
         models[mode] = model
     coefficients = np.array([[0.15, -0.25]])
@@ -259,13 +259,13 @@ def test_group_scale_defaults_and_only_nonreference_sd_is_free(
     if theta_correlation == "shared":
         options["theta_correlation"] = "shared"
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             mixed_inputs(),
             person_data=people,
             population=fc.PopulationSpec(group="school", reference_group="A", **options),
         )
     )
-    layouts = {layout.kind: layout for layout in model.prepared.parameters}
+    layouts = {layout.kind: layout for layout in model.prepared.parameters.layouts.values()}
     sd = layouts["population_sd"]
     expected_free = [] if theta_residual_scale == "unit" else [2, 3]
     assert sd.free_flat.tolist() == expected_free
@@ -301,7 +301,7 @@ def test_fixed_scoring_binds_population_reports_from_shared_correlation():
     source = mixed_inputs()[1]
     people = pd.DataFrame({"person_id": [1, 2], "school": ["A", "B"]})
     reference = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             source,
             person_data=people,
             population=fc.PopulationSpec(
@@ -394,7 +394,7 @@ def test_population_consumes_the_unique_B_with_group_and_trait_order_preserved(b
         {"person_id": range(4), "group": ["ref", "ref", "other", "other"], "x": [10, 20, 30, 40]}
     )
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             source,
             person_data=people,
             population=fc.PopulationSpec(group="group", regression_by_group=by_group),
@@ -437,7 +437,7 @@ def test_conditional_ability_parameterization_builds_each_actual_trait_partition
     else:
         item_input = replace(item_input, design={"traits": {"C": ["pair", "ordinal"]}})
         inputs = (fc_input, item_input)
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs, theta_parameterization="conditional"))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs, theta_parameterization="conditional"))
     graph = model.build()
     assert any(variable.name == "theta" for variable in graph.deterministics)
     assert ("theta_centered_raw" in graph) is (channels != "items")
@@ -490,8 +490,8 @@ def test_group_recipe_uses_training_order_and_replays_custom_ids(groups):
     people = pd.DataFrame({"person_id": [2, 1, 9], "school": [reference, first, unseen]})
     population = fc.PopulationSpec(group="school", reference_group=reference)
     recipe, index, _ = fit_groups(people, [1, 2], population)
-    assert recipe["groups"] == [first, reference]
-    assert recipe["reference_group"] == reference
+    assert recipe.groups == (first, reference)
+    assert recipe.reference_group == reference
     np.testing.assert_array_equal(index, [0, 1])
     new = pd.DataFrame({"pid": [7], "school": [reference]})
     positions, identities = align_rows(new, new[["pid"]], ("pid",), "person_data")
@@ -501,7 +501,7 @@ def test_group_recipe_uses_training_order_and_replays_custom_ids(groups):
     ungrouped, index, _ = fit_groups(
         pd.DataFrame({"person_id": [2, 1]}), [1, 2], fc.PopulationSpec()
     )
-    assert ungrouped["groups"] == []
+    assert ungrouped.groups == ()
     np.testing.assert_array_equal(index, [0, 0])
 
 
@@ -517,7 +517,7 @@ def test_group_regression_requires_theta_without_repeating_group_indicators(case
             format="item_long",
         ),
     )
-    state = fc.PreparedInputs.from_inputs(
+    state = fc.PreparedData.from_inputs(
         data,
         person_data=people,
         population=fc.PopulationSpec(group="school", regression_by_group=True),
@@ -549,7 +549,7 @@ def test_explicit_trait_partition_builds_and_survives_scoring_and_generation(cen
 
     inputs = mixed_inputs()
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             inputs, theta_parameterization="conditional", centered_traits=centered
         )
     )
@@ -565,15 +565,15 @@ def test_explicit_trait_partition_builds_and_survives_scoring_and_generation(cen
     scored = fc.score_model(model, responses, parameters=point)
     generated = fc.simulate(model, source="fixed", parameters=point, random_seed=31)
     for candidate in (model, scored, generated):
-        constant = candidate.prepared.constant_data
-        assert constant.centered_trait.values.tolist() == expected
-        assert constant.noncentered_trait.values.tolist() == [
+        design = candidate.prepared.design
+        assert design.centered_traits.tolist() == expected
+        assert design.noncentered_traits.tolist() == [
             trait for trait in ("A", "B") if trait not in centered
         ]
         for kind in ("centered", "noncentered"):
             np.testing.assert_array_equal(
-                constant.trait.values[constant[f"{kind}_index"].values],
-                constant[f"{kind}_trait"].values,
+                design.traits[getattr(design, f"{kind}_index")],
+                getattr(design, f"{kind}_traits"),
             )
 
 
@@ -589,14 +589,14 @@ def test_explicit_trait_partition_builds_and_survives_scoring_and_generation(cen
 )
 def test_invalid_centered_trait_selection_fails_during_preparation(selection, mode, message):
     with pytest.raises(ValueError, match=message):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             mixed_inputs(), theta_parameterization=mode, centered_traits=selection
         )
 
 
 def test_centered_traits_rejects_a_bare_string():
     with pytest.raises(TypeError, match="sequence"):
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             mixed_inputs(), theta_parameterization="conditional", centered_traits="A"
         )
 
@@ -653,13 +653,13 @@ def test_selected_conditional_partition_preserves_joint_gaussian_and_gradients(c
 
 @pytest.mark.parametrize("mode,expected", [("centered", ["A", "B"]), ("noncentered", [])])
 def test_partition_coordinates_describe_uniform_modes(mode, expected):
-    prepared = fc.PreparedInputs.from_inputs(mixed_inputs(), theta_parameterization=mode)
-    assert prepared.constant_data.centered_trait.values.tolist() == expected
+    prepared = fc.PreparedData.from_inputs(mixed_inputs(), theta_parameterization=mode)
+    assert prepared.design.centered_traits.tolist() == expected
 
 
 def test_theta_regression_reuses_explicit_centered_trait_partition():
     model = fc.Model(
-        fc.PreparedInputs.from_inputs(
+        fc.PreparedData.from_inputs(
             mixed_inputs(), theta_parameterization="conditional", centered_traits=["B"]
         )
     )
@@ -670,8 +670,8 @@ def test_theta_regression_reuses_explicit_centered_trait_partition():
             )
         }
     )
-    np.testing.assert_array_equal(model.prepared.population.centered_index, [1])
-    np.testing.assert_array_equal(model.prepared.population.noncentered_index, [0])
+    np.testing.assert_array_equal(model.prepared.parameters.population.centered_index, [1])
+    np.testing.assert_array_equal(model.prepared.parameters.population.noncentered_index, [0])
     graph = model.build()
     assert "theta_centered_raw" in graph and "theta_noncentered_raw" in graph
     assert np.isfinite(graph.compile_logp(mode="JAX")(graph.initial_point(random_seed=15)))

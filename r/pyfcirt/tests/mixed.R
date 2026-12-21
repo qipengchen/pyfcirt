@@ -79,9 +79,9 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   scored <- m$score_model(fresh, format = c(fc = "comparison_long", items = "item_long"),
                           person_data = new)
   native <- attr(scored, "python")
-  population <- native$prepared$population
-  centered <- reticulate::py_to_r(population$predictors)
-  group <- reticulate::py_to_r(population$person_group)
+  prepared <- native$prepared
+  centered <- reticulate::py_to_r(prepared$parameters$theta_regression$design$X$values)
+  group <- reticulate::py_to_r(prepared$cohort$person_group)
   expected <- new$age[match(c("N1", "N2"), new$person_id)] - mean(people$age[people$school == "A"])
   graph <- native$build()
   stopifnot(all(scored$data_coverage()$n_persons == 2L),

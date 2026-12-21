@@ -12,7 +12,7 @@ from pyfcirt.analysis.output import fixed_entries, resolve_prepared_inputs
 from pyfcirt.models.priors import PriorPreparation, describe_prior
 
 if TYPE_CHECKING:
-    from pyfcirt.data.prepare import PreparedInputs
+    from pyfcirt.data.prepare import PreparedData
     from pyfcirt.model import Model
 
 
@@ -24,15 +24,15 @@ MEASUREMENT_GROUP = ("channel", "model_response_format", "link", "size", "n_cate
 
 
 def measurement_table(prepared):
-    arrays = prepared.constant_data.variables
+    design = prepared.design
     table = pd.DataFrame(
         prepared.measurement_overview,
         columns=["size", "link", "link_multiplier", "n_categories", "n_response_categories"],
     )
-    models, formats = (arrays[name].values for name in ("unit_model", "unit_response_format"))
+    models, formats = design.unit_models, design.response_formats
     return table.rename_axis("unit_index").assign(
-        channel=arrays["unit_channel"].values,
-        unit=arrays["unit_id"].values,
+        channel=design.unit_channels,
+        unit=design.unit_ids,
         model_response_format=list(map(model_response_format, models, formats)),
     )
 
@@ -83,11 +83,11 @@ class _LawPart(NamedTuple):
 
 def _model_laws(prepared, fixed, active, *, details):
     """Describe declared laws for the canonical entries supplied by each binding."""
-    population_ids = {block.binding_id for block in prepared.population.blocks}
+    population_ids = {block.binding_id for block in prepared.parameters.population.blocks}
     unit_membership = {}
-    for entry, unit in prepared.parameter_units.unit_index.items():
+    for entry, unit in prepared.parameter_unit_table().unit_index.items():
         unit_membership.setdefault(entry, []).append(unit)
-    unit_models = prepared.constant_data.unit_model.values
+    unit_models = prepared.design.unit_models
     conditionals = {
         (target.binding_id, target.prior_role): target
         for plan, targets in active
@@ -127,13 +127,13 @@ def _model_laws(prepared, fixed, active, *, details):
         )
         regressions.append((plan, ", ".join(target_names), applicable, len(pools), scale))
     entries_by_binding, templates = {}, {}
-    for layout in prepared.parameters:
+    for layout in prepared.parameters.layouts.values():
         owners = layout.entry_data.binding_id.values
         entries_by_binding.update(pd.RangeIndex(len(owners)).groupby(owners))
         templates[layout.kind] = fixed_entries(layout, fixed)
 
     supplied_covariance = "covariance" in fixed
-    for block in prepared.blocks:
+    for block in prepared.parameters.blocks:
         if (positions := entries_by_binding.get(block.binding_id)) is None:
             continue
         entries = positions.to_numpy()
@@ -167,7 +167,7 @@ def _model_laws(prepared, fixed, active, *, details):
             known_values = values.ravel()[known]
             for value in np.unique(known_values):
                 add_law(known[known_values == value], "fixed=" + _value_text(value))
-        roles = prepared.parameter_layouts[kind].entry_data.prior_role.values[entries]
+        roles = prepared.parameters.layouts[kind].entry_data.prior_role.values[entries]
         for role in dict.fromkeys(roles[~fixed_mask]):
             if not role:
                 continue
@@ -232,7 +232,7 @@ def _population_text(population, known, regression, *, details):
     return ["Population:", f"  theta ~ MvNormal(mu={mu}, cov={cov})"]
 
 
-def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str:
+def model_summary(data: Model | PreparedData, *, details: bool = False) -> str:
     """Render the prepared model's measurement, population, and parameter laws.
 
     Args:
@@ -243,36 +243,33 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         A multiline model description.
 
     Raises:
-        TypeError: If data is neither a Model nor PreparedInputs.
+        TypeError: If data is neither a Model nor PreparedData.
     """
 
     from pyfcirt.model import Model, model_runtime
 
     prepared = resolve_prepared_inputs(data)
-    constant = prepared.constant_data
-    arrays = constant.variables
-    unit_ids = arrays["unit_id"].values
-    models = list(dict.fromkeys(arrays["unit_model"].values))
+    design = prepared.design
+    unit_ids = design.unit_ids
+    models = list(dict.fromkeys(design.unit_models))
     mixed = len(models) > 1
     counts = [
-        f"{constant.sizes[d]:,} {label}"
+        f"{len(prepared.coords[d]):,} {label}"
         for d, label in (
             ("person", "people"),
             ("trait", "traits"),
             ("block", "blocks"),
             ("item", "items"),
         )
-        if constant.sizes[d]
+        if len(prepared.coords[d])
     ]
-    fc_statements = int((arrays["statement_channel"].values == "fc").sum())
+    fc_statements = int((design.statement_channels == "fc").sum())
     if fc_statements:
-        counts.append(
-            f"{fc_statements:,} {'FC statements' if constant.sizes['item'] else 'statements'}"
-        )
+        counts.append(f"{fc_statements:,} {'FC statements' if len(design.items) else 'statements'}")
     lines = [("Models: " if mixed else "Model: ") + ", ".join(models), ", ".join(counts)]
 
-    item_rows = arrays["obs_channel"].values == "items"
-    pair_rows = (arrays["obs_pair"].values >= 0) & ~item_rows
+    item_rows = design.unit_channels[prepared.observations.index.unit] == "items"
+    pair_rows = (prepared.observations.index.pair >= 0) & ~item_rows
     event_counts = [
         (int(pair_rows.sum()), "pair comparisons"),
         (int((~pair_rows & ~item_rows).sum()), "block events"),
@@ -287,7 +284,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
     for (channel, response_format, link, size, categories), group in groups:
         noun = "block" if channel == "fc" else "item"
         unit = group.index[0]
-        label = response_format if mixed else arrays["unit_response_format"].values[unit]
+        label = response_format if mixed else design.response_formats[unit]
         description = f"{len(group)} {noun}{'s' if len(group) != 1 else ''}"
         description += f", size={size}" if noun == "block" else ""
         description += f", link={link}" if pd.notna(link) else ""
@@ -308,14 +305,14 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
     if posterior_calibrated:
         lines.append("Calibration: posterior approximation")
     active = []
-    for plan in prepared.regressions:
+    for plan in prepared.parameters.regressions:
         targets = tuple(
             target for target in plan.targets if target.kind == "theta" or target.kind not in fixed
         )
         if targets:
             active.append((plan, targets))
     theta = next((plan for plan, targets in active if targets[0].kind == "theta"), None)
-    population = prepared.population
+    population = prepared.parameters.population
     with PriorPreparation():
         laws, regressions, known = _model_laws(prepared, fixed, active, details=details)
 
@@ -329,7 +326,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
         if key.model == "Population" and not key.is_fixed:
             count = sum(part.count for part in parts)
             if key.label == "R":
-                shape = prepared.parameter_layouts["trait_correlation"].shape
+                shape = prepared.parameters.layouts["trait_correlation"].shape
                 count = " x ".join(map(str, shape))
             lines.append(f"  {key.label} [{count}] ~ {key.law}")
     if details:
@@ -364,7 +361,7 @@ def model_summary(data: Model | PreparedInputs, *, details: bool = False) -> str
             )
             if reference:
                 lines.append(f"  Reference levels: {reference}")
-    for (role, formula), anchors in prepared.dif_anchors.items():
+    for (role, formula), anchors in prepared.parameters.dif_anchors.items():
         lines.append(f"DIF anchors ({role} ~ {formula}): {anchors!r}")
 
     sections = {}

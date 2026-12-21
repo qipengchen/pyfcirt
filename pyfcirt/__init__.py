@@ -31,7 +31,7 @@ from pyfcirt.data import (
     ExampleData,
     FCInput,
     ItemInput,
-    PreparedInputs,
+    PreparedData,
     ResponseTable,
     UnitIntervalScale,
     generation_schedule,
@@ -62,7 +62,7 @@ __version__ = _distribution_version("pyfcirt")
 __all__ = [
     "set_platform",
     "Model",
-    "PreparedInputs",
+    "PreparedData",
     "Regression",
     "RegressionOptions",
     "IdentificationWarning",

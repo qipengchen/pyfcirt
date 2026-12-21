@@ -142,7 +142,7 @@ def _draw_reader(model):
 
     def read(kind, entries):
         if kind not in cache:
-            layout = prepared.parameter_layouts[kind]
+            layout = prepared.parameters.layouts[kind]
             source, _, dimensions = next(
                 final_parameter_sources(prepared, {kind: layout}, fixed, posterior, sample_dims)
             )
@@ -170,13 +170,13 @@ def _coefficients(plan, read):
 
 
 def _entry_labels(prepared, kind, positions):
-    constant = prepared.constant_data
-    entries = prepared.parameter_layouts[kind].entry_data
+    design = prepared.design
+    entries = prepared.parameters.layouts[kind].entry_data
     axis = next(iter(entries.dims))
     selected = entries.isel({axis: positions})
-    units = prepared.parameter_units.loc[kind].groupby(level="entry_index").unit_index
-    membership = units.agg(lambda unit: tuple(constant.unit_id.values[unit.unique()]))
-    labels = pd.DataFrame(measurement_entry_labels(constant, selected))
+    units = prepared.parameter_unit_table().loc[kind].groupby(level="entry_index").unit_index
+    membership = units.agg(lambda unit: tuple(design.unit_ids[unit.unique()]))
+    labels = pd.DataFrame(measurement_entry_labels(design, selected))
     return labels.assign(
         parameter_id=selected[axis].values,
         units=[membership.get(entry, ()) for entry in positions],
@@ -195,7 +195,7 @@ def _check_bf_plan(prepared, plan, matrix, *, group_count):
     from pyfcirt.covariates.pairwise import PairwiseL1RV
     from pyfcirt.models.priors import describe_prior
 
-    models = prepared.constant_data.unit_model.values
+    models = prepared.design.unit_models
     if (
         group_count != 2
         or matrix.shape[1] != 1
@@ -325,7 +325,7 @@ def summarize_dif(
     if not isinstance(bayes_factor, bool):
         raise TypeError("bayes_factor must be boolean")
     prepared = model.prepared
-    plans = prepared.person_effect_regressions
+    plans = prepared.parameters.person_effect_regressions
     if not plans:
         raise ValueError("The model has no respondent-level DIF terms")
     pairs, encode = _profiles(
@@ -344,8 +344,8 @@ def summarize_dif(
     read = _draw_reader(model)
     coefficients = {plan.name: _coefficients(plan, read) for plan in plans}
     results = []
-    for kind, bindings in prepared.person_effect_pools.items():
-        entries = prepared.parameter_layouts[kind].fixed.size
+    for kind, bindings in prepared.parameters.person_effect_pools.items():
+        entries = prepared.parameters.layouts[kind].fixed.size
         for comparison, group_counts in pairs.items():
             name, _, low, high = comparison
             affected = np.zeros(entries, dtype=bool)

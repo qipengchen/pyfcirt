@@ -64,8 +64,8 @@ def samples(model):
 
 
 def test_preparation_and_results_have_separate_ownership():
-    prepared = fc.PreparedInputs.from_inputs(inputs())
-    assert isinstance(prepared, fc.PreparedInputs)
+    prepared = fc.PreparedData.from_inputs(inputs())
+    assert isinstance(prepared, fc.PreparedData)
     model = fc.Model(prepared)
     assert model.prepared is prepared
     assert set(model.idata.children) == {
@@ -85,11 +85,11 @@ def test_preparation_and_results_have_separate_ownership():
 @pytest.mark.parametrize("people", [(101, "102"), (True, 102), (None, 102)])
 def test_invalid_identifier_columns_fail_during_preparation(people):
     with pytest.raises(ValueError):
-        fc.PreparedInputs.from_inputs(inputs(people=people))
+        fc.PreparedData.from_inputs(inputs(people=people))
 
 
 def test_ids_can_differ_between_entity_domains():
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     assert model.prepared.coords["person"].tolist() == [101, 102]
     assert model.prepared.coords["block"].tolist() == ["B1"]
 
@@ -131,10 +131,10 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
         categories=(0, 1, 2),
     )
     sources = (item_source, fc_source) if item_first else (fc_source, item_source)
-    prepared = fc.PreparedInputs.from_inputs(sources)
+    prepared = fc.PreparedData.from_inputs(sources)
     model = fc.Model(prepared)
     values = {}
-    for layout in prepared.parameters:
+    for layout in prepared.parameters.layouts.values():
         value = np.where(np.isfinite(layout.fixed), layout.fixed, 0.0)
         if layout.kind == "loading":
             value = np.where(np.isfinite(layout.fixed), layout.fixed, 1.0)
@@ -189,7 +189,7 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
         statements[2],
         statements[2],
     ]
-    for layout in prepared.parameters:
+    for layout in prepared.parameters.layouts.values():
         entries = loaded[f"parameter_data/{layout.kind}"].to_dataset()
         references = entries.statement_index.values
         assert np.isin(references[references >= 0], design.statement.values).all()
@@ -206,7 +206,7 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
     )
     assert set(pooled.obs_block_index.values) == {-1, 0}
     assert set(pooled.obs_item_index.values) == {-1, 0}
-    restored = fc.Model(fc.PreparedInputs.from_inputs(sources))
+    restored = fc.Model(fc.PreparedData.from_inputs(sources))
     restored.attach_samples(loaded)
     xr.testing.assert_equal(
         restored.idata["posterior"].to_dataset(), loaded["posterior"].to_dataset()
@@ -215,7 +215,7 @@ def test_native_fulltree_keeps_typed_entity_domains_and_global_references(
 
 
 def test_native_roundtrip_requires_explicit_rebuild_and_attachment(tmp_path):
-    original = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    original = fc.Model(fc.PreparedData.from_inputs(inputs()))
     original.attach_samples(samples(original))
     path = tmp_path / "samples.nc"
     original.idata.to_netcdf(path, engine="h5netcdf")
@@ -233,7 +233,7 @@ def test_native_roundtrip_requires_explicit_rebuild_and_attachment(tmp_path):
     assert "loading" in idata["parameter_data"]
     assert "loading_parameter_set_index" in idata["posterior"].coords
     assert idata["parameter_uses"].entry_index.size > 0
-    restored = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    restored = fc.Model(fc.PreparedData.from_inputs(inputs()))
     restored.attach_samples(idata)
     xr.testing.assert_equal(original.idata, restored.idata)
     assert restored.summary() == original.summary()
@@ -258,7 +258,7 @@ def test_native_roundtrip_requires_explicit_rebuild_and_attachment(tmp_path):
     ],
 )
 def test_attachment_rejects_mismatches_atomically(problem):
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     idata = samples(model)
     if problem == "person":
         idata["posterior"] = idata["posterior"].to_dataset().sel(person=[102, 101])
@@ -309,7 +309,7 @@ def test_attachment_rejects_mismatches_atomically(problem):
     ],
 )
 def test_attachment_rejects_nonfinite_draws_and_allows_retry(variable, value):
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     valid = samples(model)
     valid["posterior"]["retained_raw"] = xr.zeros_like(valid["posterior"]["theta"])
     invalid = valid.copy(deep=True)
@@ -356,7 +356,7 @@ def test_attachment_validates_prepared_support_in_each_state(name, value, messag
 
 def test_attachment_checks_linked_asymptotes_within_each_draw():
     model = fc.Model(fc.load_example("single_binary", model=fc.DichotomousIRT(kind="4PL")).data)
-    shape = model.prepared.parameter_layouts["lower_asymptote"].shape
+    shape = model.prepared.parameters.layouts["lower_asymptote"].shape
     point = labelled_point(
         model, {"lower_asymptote": np.full(shape, 0.1), "upper_asymptote": np.full(shape, 0.3)}
     )
@@ -396,7 +396,7 @@ def test_attachment_uses_original_labels_for_joint_state_selection(indexed):
 
 
 def test_attachment_locks_declarations_and_does_not_import_saved_configuration():
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     idata = samples(model)
     idata["constant_data"] = xr.Dataset(attrs={"ignored": "not model declarations"})
     model.attach_samples(idata)
@@ -408,7 +408,7 @@ def test_attachment_locks_declarations_and_does_not_import_saved_configuration()
 
 
 def test_explicit_summary_samples_are_read_only():
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     idata = samples(model)
     result = fc.coef(model, idata=idata, kind="stats")
     assert not result.empty
@@ -418,7 +418,7 @@ def test_explicit_summary_samples_are_read_only():
 
 
 def test_rebuilt_model_scores_new_people_with_fixed_final_parameters():
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     model.attach_samples(samples(model))
     response = fc.ResponseTable(
         pd.DataFrame(
@@ -440,10 +440,10 @@ def test_rebuilt_model_scores_new_people_with_fixed_final_parameters():
 def test_runtime_covariate_encoder_is_reused_for_scoring(monkeypatch):
     from tests.helpers import replay_design
 
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     people = pd.DataFrame({"person_id": [101, 102], "age": [20.0, 40.0]})
     model.add_regressions("theta ~ age", person_data=people)
-    plan = model.prepared.regressions[0]
+    plan = model.prepared.parameters.regressions[0]
     assert "encoder" in plan.design.attrs
     monkeypatch.setattr(
         "pyfcirt.covariates.design._compile",
@@ -457,7 +457,7 @@ def test_runtime_covariate_encoder_is_reused_for_scoring(monkeypatch):
 
 
 def test_native_prediction_and_likelihood_outputs_can_be_saved(tmp_path):
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     model.attach_samples(samples(model))
     predictions = fc.posterior_predictive(model, progressbar=False)
     assert "response_probabilities" in predictions
@@ -484,7 +484,7 @@ def test_fc_families_build_from_native_runtime_declarations(family):
             "location_side": [1, -1, -1],
         }
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(replace(source, design=design)))
+    model = fc.Model(fc.PreparedData.from_inputs(replace(source, design=design)))
     assert model_runtime(model).bindings.prepared is model.prepared
     assert "theta" in model.build().named_vars
     assert set(model.idata.children) == {
@@ -510,7 +510,7 @@ def test_likert_families_and_mixed_models_keep_runtime_layouts(family):
         ),
         model=family,
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs((inputs(), item)))
+    model = fc.Model(fc.PreparedData.from_inputs((inputs(), item)))
     assert "theta" in model.build().named_vars
     assert set(fc.data_coverage(model, by="item").index) == {"I1"}
 
@@ -520,17 +520,17 @@ def test_item_prior_updates_do_not_restore_a_serialized_specification():
 
     from pyfcirt.models.priors import same_prior
 
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     prior = pm.LogNormal.dist(mu=0.1, sigma=0.3)
     model.set_priors({"fc.loading_magnitude": prior})
-    (loading,) = model.prepared.blocks_by_kind["loading"]
+    (loading,) = model.prepared.parameters.blocks_by_kind["loading"]
     assert same_prior(loading.priors["loading_magnitude"], prior)
     assert "mu=0.1" in model.summary()
     model.build()
 
 
 def test_loading_regression_builds_from_runtime_templates():
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     model.add_regressions(
         "fc.loading_magnitude ~ length",
         statement_data=pd.DataFrame(
@@ -540,14 +540,14 @@ def test_loading_regression_builds_from_runtime_templates():
             }
         ),
     )
-    assert len(model.prepared.regressions) == 1
+    assert len(model.prepared.parameters.regressions) == 1
     assert "regression_coefficient" in model.build().named_vars
 
 
 def test_native_results_include_checks_and_information_without_attribute_codec(tmp_path):
     import jax
 
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     model.attach_samples(samples(model))
     with jax.enable_x64():
         predictions = fc.posterior_predictive(model, progressbar=False)
@@ -559,7 +559,7 @@ def test_native_results_include_checks_and_information_without_attribute_codec(t
 def test_native_sampler_output_does_not_become_preparation(monkeypatch):
     import pymc as pm
 
-    model = fc.Model(fc.PreparedInputs.from_inputs(inputs()))
+    model = fc.Model(fc.PreparedData.from_inputs(inputs()))
     supplied = samples(model)
     supplied["constant_data"] = xr.Dataset({"backend_data": 1})
     monkeypatch.setattr(pm, "sample", lambda **kwargs: supplied)
@@ -567,7 +567,7 @@ def test_native_sampler_output_does_not_become_preparation(monkeypatch):
     assert "constant_data" not in result
     assert "posterior" in result and "sample_stats" in result
     assert result.attrs["scoring_batch_identity"] == model.prepared.scoring_batch_identity
-    assert model.prepared.constant_data.sizes["person"] == 2
+    assert len(model.prepared.cohort.people) == 2
 
 
 @pytest.mark.parametrize("family", [fc.GPCM(), fc.GGUM()])
@@ -581,7 +581,7 @@ def test_integer_item_categories_roundtrip_attach_summary_and_scoring(tmp_path, 
         model=family,
         categories=(1, 2, 3),
     )
-    model = fc.Model(fc.PreparedInputs.from_inputs(source))
+    model = fc.Model(fc.PreparedData.from_inputs(source))
     prior = fc.prior_predictive(model, draws=6, random_seed=19, store=False)
     # Supply real native prior draws to exercise the result contract, not inference.
     idata = xr.DataTree.from_dict({"posterior": prior["prior"].to_dataset()})
@@ -594,5 +594,5 @@ def test_integer_item_categories_roundtrip_attach_summary_and_scoring(tmp_path, 
     pd.testing.assert_frame_equal(explicit, fc.coef(model, kind="stats"))
     point = fc.parameter_point(model)
     scored = fc.score_model(model, source.responses, parameters=point)
-    assert scored.prepared.constant_data.m0_category.values.tolist() == [1, 2, 3]
+    assert list(scored.prepared.design.units[0].scale.categories) == [1, 2, 3]
     assert np.isfinite(fc.information(model, store=False).test_information).all()
