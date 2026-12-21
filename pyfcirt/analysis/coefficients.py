@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING, Any, Literal
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -20,10 +20,7 @@ from pyfcirt.analysis.samples import (
 )
 from pyfcirt.analysis.summary import SummarySpec, format_table
 from pyfcirt.data.design import select_units
-from pyfcirt.runtime import model_runtime
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
+from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 
 def _entry_positions(prepared, layout, mask, coords):
@@ -198,7 +195,7 @@ def _regression_rows(entries, prepared, relations):
 
 
 def coef(
-    data: Model,
+    data: RuntimeOwner,
     *,
     idata: xr.DataTree | None = None,
     component: Literal["measurement", "regression"] = "measurement",

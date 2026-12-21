@@ -154,6 +154,14 @@ def canonical_type_references(app, doctree):
             and node.get("py:module") == "pyfcirt.inference"
         ):
             node.replace_self(nodes.literal("", node.astext()))
+        elif target in {
+            "RuntimeOwner",
+            "pyfcirt.runtime.RuntimeOwner",
+            "_PreparedView",
+            "pyfcirt.data.generation._PreparedView",
+        }:
+            node["reftarget"] = "pyfcirt.Model"
+            node[:] = [nodes.Text("Model")]
         elif target in literals:
             node.replace_self(nodes.literal("", literals[target]))
         elif target in aliases:

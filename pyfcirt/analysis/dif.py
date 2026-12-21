@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from functools import cache
 from itertools import combinations
 from numbers import Integral, Real
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -19,12 +18,11 @@ from pyfcirt.analysis.labels import measurement_entry_labels
 from pyfcirt.analysis.samples import SampleSource
 from pyfcirt.common.validation import validate_seed
 from pyfcirt.covariates.design import apply_design
-from pyfcirt.covariates.model import effective_coefficients, offset_parameter
+from pyfcirt.covariates.effects import effective_coefficients, offset_parameter
+from pyfcirt.covariates.pairwise import PairwiseL1RV
 from pyfcirt.covariates.spike_slab import SpikeAndSlabRV
-from pyfcirt.runtime import model_runtime
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
+from pyfcirt.models.priors import describe_prior
+from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 type PredictorValue = str | int | float | bool
 type ContrastEndpoint = PredictorValue | tuple[PredictorValue, ...]
@@ -157,9 +155,6 @@ def _check_bf_plan(prepared, plan, matrix, *, group_count):
     """Check that the contrast frees one independent coefficient under the null."""
     import pymc as pm
 
-    from pyfcirt.covariates.pairwise import PairwiseL1RV
-    from pyfcirt.models.priors import describe_prior
-
     models = prepared.design.unit_models
     if (
         group_count != 2
@@ -263,9 +258,9 @@ def _result_columns(plans, tested):
 
 
 def summarize_dif(
-    model: Model,
-    *,
+    self: RuntimeOwner,
     contrasts: DIFContrasts | None = None,
+    *,
     at: DIFProfile | None = None,
     prob: float = 0.95,
     significant_only: bool = False,
@@ -276,7 +271,6 @@ def summarize_dif(
     """Summarize the to-minus-from draws on each measurement parameter's scale.
 
     Args:
-        model: Prepared model with respondent DIF terms and posterior draws.
         contrasts: Predictor or crossed-group names mapped to (from, to) values.
         at: Values held fixed when constructing the two profiles.
         prob: Posterior equal-tailed interval probability.
@@ -298,14 +292,14 @@ def summarize_dif(
         raise TypeError("significant_only must be boolean")
     if not isinstance(bayes_factor, bool):
         raise TypeError("bayes_factor must be boolean")
-    prepared = model.prepared
+    prepared = self.prepared
     plans = prepared.parameters.person_effect_regressions
     if not plans:
         raise ValueError("The model has no respondent-level DIF terms")
     pairs, encode = _profiles(
         plans, {} if at is None else at, {} if contrasts is None else contrasts
     )
-    runtime = model_runtime(model)
+    runtime = model_runtime(self)
     fixed = runtime.fixed_reference
     prior_reader = None
     if bayes_factor:
@@ -315,7 +309,7 @@ def summarize_dif(
             runtime, fixed=fixed, draws=prior_draws, random_seed=random_seed
         )
     columns = _result_columns(plans, next(iter(pairs.values())) if bayes_factor else None)
-    source = sample_source(model, fixed)
+    source = sample_source(self, fixed)
     unit_ids = prepared.design.unit_ids
     membership = (
         prepared.parameter_unit_table()

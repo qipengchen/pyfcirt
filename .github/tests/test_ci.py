@@ -1,11 +1,13 @@
 """Lightweight CI checks: no scientific dependencies and no real pytest invocation."""
 
+import ast
 import importlib.util
 import json
 import os
 import sys
 import tempfile
 import unittest
+from graphlib import TopologicalSorter
 from pathlib import Path
 from unittest.mock import patch
 
@@ -74,6 +76,67 @@ class CITests(unittest.TestCase):
         self.assertFalse(plan["full"])
         self.assertEqual(len(plan["tests"]), len(set(plan["tests"])))
 
+    def test_model_runtime_selection(self):
+        required = {
+            "tests/data/test_covariates.py",
+            "tests/data/test_schema.py",
+            "tests/models/test_population.py",
+            "tests/test_composition.py",
+            "tests/test_distributions.py",
+            "tests/test_model.py",
+            "tests/test_gtum_blackjax.py",
+            "tests/test_posterior_approximation.py",
+            "tests/test_scoring.py",
+            "tests/test_simulation.py",
+            "tests/test_io.py",
+            "tests/test_dif_evidence.py",
+            "tests/test_model_comparison.py",
+            "tests/test_priors.py",
+            "tests/test_predictive.py",
+            "tests/test_checks.py",
+            "tests/test_information.py",
+            "tests/test_reliability.py",
+            "tests/test_summary.py",
+        }
+        owners = ["pyfcirt/runtime.py", "pyfcirt/model.py", "pyfcirt/__init__.py"]
+        runtime = ci.select(ROOT, [("M", owners[0])])
+        self.assertLessEqual(required, set(runtime["tests"]))
+        for name in owners:
+            with self.subTest(name=name):
+                plan = ci.select(ROOT, [("M", name)])
+                self.assertFalse(plan["full"], plan["fallback"])
+                self.assertTrue(plan["run_r"])
+                self.assertEqual(plan["tests"], runtime["tests"])
+
+        changes = [("M", "pyfcirt/runtime.py"), ("M", "PROJECT_RULES.md")]
+        self.assertEqual(ci.select(ROOT, changes)["tests"], runtime["tests"])
+        changes.extend(
+            ("M", name)
+            for name in (
+                "pyfcirt/model.py",
+                "pyfcirt/scoring/scoring.py",
+                "tests/integration/test_mcmc_smoke.py",
+            )
+        )
+        combined = ci.select(ROOT, changes)
+        self.assertEqual(combined["docs"], ["PROJECT_RULES.md"])
+        self.assertEqual(combined["tests"], sorted(set(runtime["tests"])))
+        self.assertNotIn("tests/integration/test_mcmc_smoke.py", combined["tests"])
+        unknown = ci.select(ROOT, changes + [("A", "pyfcirt/unknown.py")])
+        self.assertTrue(unknown["fallback"] and unknown["full"])
+        self.assertEqual(unknown["tests"], ["tests"])
+
+    def test_scoring_selection(self):
+        required = {"scoring", "posterior_approximation", "io", "dif_evidence", "simulation"}
+        for module in ("__init__", "scoring", "approximation"):
+            with self.subTest(module=module):
+                plan = ci.select(ROOT, [("M", f"pyfcirt/scoring/{module}.py")])
+                self.assertFalse(plan["full"], plan["fallback"])
+                self.assertTrue(plan["run_r"])
+                self.assertLessEqual(
+                    {f"tests/test_{name}.py" for name in required}, set(plan["tests"])
+                )
+
     def test_deleted_and_renamed_paths(self):
         data = b"R100\0old file.py\0new\nfile.py\0D\0removed.py\0"
         with patch.object(ci, "git", return_value=data):
@@ -112,6 +175,7 @@ class CITests(unittest.TestCase):
             "r/pyfcirt/tests/tirt.R",
             "pyfcirt/__init__.py",
             "pyfcirt/model.py",
+            "pyfcirt/simulation.py",
             "pyfcirt/analysis/samples.py",
             "pyfcirt/analysis/publication.py",
             "pyfcirt/analysis/inputs.py",
@@ -240,6 +304,135 @@ class CITests(unittest.TestCase):
         self.assertNotIn("sphinx -", text)
         docs = (ROOT / ".github/workflows/docs.yml").read_text()
         self.assertIn("nb_execution_mode=off", docs)
+
+
+def _package_imports(node, package, modules, *, local=False, type_only=False):
+    """Resolve each import to the submodule if present, otherwise to the exporting module."""
+    if isinstance(node, ast.Import | ast.ImportFrom):
+        base = ""
+        if isinstance(node, ast.ImportFrom):
+            base = importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+        for alias in node.names:
+            target = alias.name if not base else f"{base}.{alias.name}"
+            if base and target not in modules:
+                target = base
+            if target == "pyfcirt" or target.startswith("pyfcirt."):
+                yield target, node.lineno, local, type_only
+        return
+
+    local = local or isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    guarded = isinstance(node, ast.If) and ast.unparse(node.test) in {
+        "TYPE_CHECKING",
+        "typing.TYPE_CHECKING",
+    }
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.stmt | ast.ExceptHandler | ast.match_case):
+            yield from _package_imports(
+                child,
+                package,
+                modules,
+                local=local,
+                type_only=type_only or (guarded and child in node.body),
+            )
+
+
+def _class_fields(tree, name):
+    owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == name)
+    for statement in owner.body:
+        if isinstance(statement, ast.FunctionDef | ast.AsyncFunctionDef):
+            yield statement.name  # Includes properties exposing private state.
+        elif isinstance(statement, ast.Assign | ast.AnnAssign):
+            for node in ast.walk(statement):
+                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+                    yield node.id
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    yield node.value  # Includes __slots__.
+    for node in ast.walk(owner):
+        match node:
+            case ast.Attribute(value=ast.Name(id="self" | "cls"), attr=field):
+                yield field
+            case ast.Call(
+                func=ast.Name(id="getattr" | "setattr"),
+                args=[ast.Name(id="self" | "cls"), ast.Constant(value=field), *_],
+            ):
+                yield field
+
+
+class PackageTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.trees = {}
+        packages = {}
+        for path in sorted((ROOT / "pyfcirt").rglob("*.py")):
+            package = ".".join(path.parent.relative_to(ROOT).parts)
+            module = package if path.stem == "__init__" else f"{package}.{path.stem}"
+            packages[module] = package
+            cls.trees[module] = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+
+        cls.dependencies = {module: set() for module in cls.trees}
+        cls.executable = {module: set() for module in cls.trees}
+        cls.local_imports = []
+        for module, tree in cls.trees.items():
+            for target, line, local, type_only in _package_imports(
+                tree, packages[module], cls.trees
+            ):
+                cls.dependencies[module].add(target)
+                if not type_only:
+                    cls.executable[module].add(target)
+                if local:
+                    cls.local_imports.append((module, line, target))
+
+    def test_package_import_graph(self):
+        for name, graph in (
+            ("executable", self.executable),
+            ("including types", self.dependencies),
+        ):
+            with self.subTest(graph=name):
+                self.assertEqual(set(TopologicalSorter(graph).static_order()), set(self.trees))
+        self.assertEqual(self.local_imports, [])
+
+    def test_runtime_ownership(self):
+        runtime = "pyfcirt.runtime"
+        self.assertFalse(
+            self.dependencies[runtime]
+            & {"pyfcirt.model", "pyfcirt.scoring.scoring", "pyfcirt.simulation"}
+        )
+        self.assertNotIn("_model", set(_class_fields(self.trees[runtime], "ModelRuntime")))
+        facade = self.trees["pyfcirt.model"]
+        state = {"_prepared", "_idata", "_built", "_calibration_prior", "_person_data"}
+        self.assertFalse(state & set(_class_fields(facade, "Model")))
+        publication = {"replace_output_groups", "prepare_outputs", "finalize_samples"}
+        aliases = {
+            alias.asname or alias.name: alias.name
+            for node in ast.walk(facade)
+            if isinstance(node, ast.ImportFrom)
+            for alias in node.names
+        }
+        for node in ast.walk(facade):
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name):
+                    self.assertNotIn(aliases.get(node.func.id, node.func.id), publication)
+                elif isinstance(node.func, ast.Attribute):
+                    self.assertNotIn(node.func.attr, publication)
+        for name in ("POSTERIOR_CALIBRATION", "CALIBRATION_COORDINATES"):
+            definitions = [
+                module
+                for module, tree in self.trees.items()
+                for node in ast.walk(tree)
+                if isinstance(node, ast.Name)
+                and isinstance(node.ctx, ast.Store)
+                and node.id == name
+            ]
+            self.assertEqual(definitions, [runtime], name)
+
+    def test_model_consumers(self):
+        consumers = {
+            module for module, deps in self.dependencies.items() if "pyfcirt.model" in deps
+        }
+        self.assertEqual(consumers, {"pyfcirt"})
+        for module, deps in self.dependencies.items():
+            if module == "pyfcirt.data" or module.startswith("pyfcirt.data."):
+                self.assertNotIn("pyfcirt.runtime", deps, module)
 
 
 if __name__ == "__main__":

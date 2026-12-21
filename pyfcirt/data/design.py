@@ -30,7 +30,7 @@ from pyfcirt.data.inputs import (
     parse_item_design,
 )
 from pyfcirt.models.priors import PriorPreparation
-from pyfcirt.models.specification import PopulationSpec
+from pyfcirt.models.specification import MEASUREMENT_MODELS, PopulationSpec
 
 UNIT_COLUMNS = {"fc": "block_id", "items": "item_id"}
 _RESPONSE_FORMATS = frozenset({"rank", "pick", "mole", None})
@@ -446,8 +446,6 @@ def _scale_record(value, *, unit, required=False):
 
 def model_declaration(value, *, channel):
     """Accept only current declarations; scientific resolution belongs to layout."""
-    from pyfcirt.models.specification import MEASUREMENT_MODELS
-
     names = tuple(name for name, model in MEASUREMENT_MODELS.items() if model.channel == channel)
     if isinstance(value, str | ModelDeclaration):
         name = value if isinstance(value, str) else value.name
@@ -483,8 +481,6 @@ def _measurement_options(values, *, channel, context):
 
 def _design_row_options(columns, positions, *, channel, context):
     """Require declarations repeated across the same unit to agree."""
-    from pyfcirt.models.priors import PriorPreparation
-
     result = {}
     for field, values in columns.items():
         declared = []

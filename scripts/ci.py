@@ -15,6 +15,11 @@ ANALYSIS_INPUTS = (
     "tests/test_simulation.py tests/test_posterior_approximation.py tests/test_model.py"
 )
 MODEL = "tests/models/test_*.py tests/test_distributions.py tests/test_model.py"
+MODEL_RUNTIME = (
+    f"{MODEL} {ANALYSIS_INPUTS} tests/test_gtum_blackjax.py tests/test_priors.py "
+    "tests/test_model_comparison.py tests/data/test_covariates.py tests/data/test_schema.py"
+)
+GTUM = "tests/test_gtum_blackjax.py tests/test_inference_runner.py tests/test_model.py"
 REGRESSION = (
     f"tests/data/test_covariates.py tests/test_summary.py tests/test_priors.py {DOWNSTREAM}"
 )
@@ -23,6 +28,10 @@ REGRESSION = (
 RULES = {
     "pyfcirt/data/examples.py": "tests/test_datasets.py tests/test_simulation.py",
     "pyfcirt/data/regressions.py": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
+    "pyfcirt/covariates/effects.py": (
+        f"{REGRESSION} {PREDICTION} tests/models/test_population.py tests/test_dif_evidence.py "
+        "tests/test_distributions.py"
+    ),
     "pyfcirt/config.py": f"{MODEL} {REGRESSION}",
     "pyfcirt/analysis/samples.py": ANALYSIS_INPUTS,
     "pyfcirt/analysis/inputs.py": ANALYSIS_INPUTS,
@@ -61,8 +70,12 @@ RULES = {
     "pyfcirt/models/thurstonian/gtum.py": (
         f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_gtum_*.py"
     ),
-    "pyfcirt/model.py": f"{MODEL} {DOWNSTREAM} {PREDICTION} tests/test_summary.py",
-    "pyfcirt/__init__.py": f"{MODEL} {DOWNSTREAM} {PREDICTION} tests/test_summary.py",
+    "pyfcirt/inference/gtum.py": GTUM,
+    "pyfcirt/inference/task.py": GTUM,
+    "pyfcirt/inference/conditional_mode.py": f"{GTUM} tests/test_conditional_mode.py",
+    "pyfcirt/model.py": MODEL_RUNTIME,
+    "pyfcirt/runtime.py": MODEL_RUNTIME,
+    "pyfcirt/__init__.py": MODEL_RUNTIME,
     "pyfcirt/simulation.py": "tests/test_simulation.py tests/test_datasets.py",
     "pyfcirt/plotting.py": "tests/test_plotting.py",
     "scripts/install_env.py": "tests/test_install_env.py",
@@ -76,7 +89,10 @@ FOLDERS = {
     "pyfcirt/models": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION} tests/test_priors.py",
     "pyfcirt/models/thurstonian": f"{MODEL} {DOWNSTREAM} {PREDICTION} {INFORMATION}",
     "pyfcirt/covariates": f"{REGRESSION} tests/models/test_population.py {PREDICTION}",
-    "pyfcirt/scoring": "tests/test_scoring.py tests/test_io.py",
+    "pyfcirt/scoring": (
+        "tests/test_scoring.py tests/test_io.py tests/test_posterior_approximation.py "
+        "tests/test_dif_evidence.py tests/test_simulation.py"
+    ),
 }
 CI_FILES = {
     ".github/workflows/ci.yml",
@@ -88,6 +104,11 @@ CI_FILES = {
 R_API_FILES = {
     "pyfcirt/__init__.py",
     "pyfcirt/model.py",
+    "pyfcirt/runtime.py",
+    "pyfcirt/scoring/__init__.py",
+    "pyfcirt/scoring/scoring.py",
+    "pyfcirt/scoring/approximation.py",
+    "pyfcirt/simulation.py",
     "pyfcirt/analysis/samples.py",
     "pyfcirt/analysis/publication.py",
     "pyfcirt/analysis/inputs.py",

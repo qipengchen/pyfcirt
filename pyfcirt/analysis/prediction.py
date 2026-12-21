@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from numbers import Integral
 from secrets import randbits
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import jax
@@ -22,10 +21,7 @@ from pyfcirt.analysis.samples import (
 )
 from pyfcirt.common.validation import has_labelled_axes, validate_seed
 from pyfcirt.data.design import select_units
-from pyfcirt.runtime import model_runtime
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
+from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 
 def jax_key(seed):
@@ -158,7 +154,7 @@ def sample_responses(runtime, posterior, batches, outputs, *, run, draws, seed, 
 
 
 def posterior_predictive(
-    model: Model,
+    model: RuntimeOwner,
     *,
     draws=None,
     random_seed=None,
@@ -200,7 +196,7 @@ def posterior_predictive(
 
 
 def prior_predictive(
-    model: Model, *, draws=500, random_seed=None, save_responses=False, store=True
+    model: RuntimeOwner, *, draws=500, random_seed=None, save_responses=False, store=True
 ) -> xr.DataTree:
     """Sample actual parameter and response priors, excluding calibration auxiliaries."""
     if isinstance(draws, (bool, np.bool_)) or not isinstance(draws, Integral) or draws <= 0:
@@ -232,7 +228,7 @@ def response_log_densities(bindings, posterior, batches, *, progressbar):
     return native_forward(bindings, posterior, nodes, progressbar=progressbar).rename(nodes)
 
 
-def log_likelihood(model: Model, *, store=True, progressbar=True) -> xr.DataArray:
+def log_likelihood(model: RuntimeOwner, *, store=True, progressbar=True) -> xr.DataArray:
     """Evaluate missing marginal factors at the current posterior's final nodes."""
     if not isinstance(store, bool):
         raise TypeError("store must be boolean")

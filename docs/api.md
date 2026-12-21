@@ -94,6 +94,10 @@ The [R DIF interface](reference/r_api.md) supports the same Bayes factor options
 
 ## Score new respondents or simulate data
 
+Each of `fc.score_model`, `fc.score` and `fc.simulate` returns an independent
+model. With an existing model, pass it first or call the corresponding method.
+For an automatic design, call `fc.simulate()` without a model.
+
 | API | Purpose |
 | --- | --- |
 | [`model.score()`](reference/generated/pyfcirt.score.md) | Estimate trait scores for new respondents using an existing calibration. |

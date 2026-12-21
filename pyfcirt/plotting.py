@@ -6,6 +6,8 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
+from pyfcirt.analysis.observed import response_counts
+
 
 def _select_coords(data, coords):
     """Select labels while keeping dimensions for scalar selectors."""
@@ -17,8 +19,6 @@ def _select_coords(data, coords):
 def plot_response_distribution(summary: pd.DataFrame, *, statistic="proportion", **kwargs):
     """Plot reusable response labels; return Seaborn's native FacetGrid."""
     import seaborn as sns
-
-    from pyfcirt.analysis.observed import response_counts
 
     if "n_valid" not in summary:
         summary = response_counts(summary, groupby=kwargs.get("hue"))

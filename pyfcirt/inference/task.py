@@ -6,7 +6,6 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import NamedTuple
 
-import blackjax
 import jax
 import jax.numpy as jnp
 import numpy as np
@@ -41,6 +40,9 @@ def warmup(
     max_num_doublings=10,
 ):
     """Reuse native window adaptation without retaining unused warmup histories."""
+    # BlackJAX initializes the JAX backend on import. Allow set_platform() first.
+    import blackjax
+
     adaptation = blackjax.window_adaptation(
         blackjax.nuts,
         logdensity,
@@ -66,6 +68,8 @@ def run_chain(
     extra_step=None,
 ):
     """Compose native NUTS with an optional independently valid extra transition."""
+    import blackjax
+
     kernel = blackjax.nuts(
         logdensity, step_size, inverse_mass_matrix, max_num_doublings=max_num_doublings
     ).step

@@ -23,6 +23,7 @@ from pyfcirt.analysis.samples import (
     take_states,
 )
 from pyfcirt.common.validation import validate_seed
+from pyfcirt.data.design import select_units
 from pyfcirt.runtime import model_runtime
 
 
@@ -225,8 +226,6 @@ def chi_ppp(
         ValueError: If observations, grouping, or matched posterior states are invalid.
         NotImplementedError: If selected responses are Beta or posterior draws are not MCMC.
     """
-    from pyfcirt.data.design import select_units
-
     prepared = model.prepared
     design = prepared.design
     units = select_units(design, blocks, items)

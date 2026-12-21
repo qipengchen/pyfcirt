@@ -16,7 +16,7 @@ import pandas as pd
 import pymc as pm
 
 from pyfcirt.common.validation import align_rows, identifier, identity_index, match_rows
-from pyfcirt.covariates.design import fit_design, pairwise_design
+from pyfcirt.covariates.design import apply_design, fit_design, pairwise_design
 from pyfcirt.covariates.pairwise import PairwiseL1, truncated_normalizer
 from pyfcirt.covariates.specification import (
     DifDeclaration,
@@ -943,8 +943,6 @@ def resize_priors(structure: Structure, state: SpecState) -> tuple[Structure, Sp
 
 def replay_predictors(design: MeasurementDesign, state: SpecState, people: np.ndarray, person_data):
     """Apply the frozen encoders with one alignment per distinct person identifier."""
-    from pyfcirt.covariates.design import apply_design
-
     grouped = design.population.specification.group is not None
     if person_data is None:
         if grouped:

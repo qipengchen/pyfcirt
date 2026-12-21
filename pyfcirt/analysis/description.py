@@ -10,10 +10,10 @@ import pandas as pd
 
 from pyfcirt.analysis import inputs, labels, samples
 from pyfcirt.models.priors import PriorPreparation, describe_prior
+from pyfcirt.runtime import RuntimeOwner
 
 if TYPE_CHECKING:
     from pyfcirt.data.prepare import PreparedData
-    from pyfcirt.model import Model
 
 
 def _value_text(value, *, details=False):
@@ -245,7 +245,7 @@ def _population_text(population, known, regression, *, details):
     return ["Population:", f"  theta ~ MvNormal(mu={mu}, cov={cov})"]
 
 
-def model_summary(data: Model | PreparedData, *, details: bool = False) -> str:
+def model_summary(data: RuntimeOwner | PreparedData, *, details: bool = False) -> str:
     """Render the prepared model's measurement, population, and parameter laws.
 
     Args:

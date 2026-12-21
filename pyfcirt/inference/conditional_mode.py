@@ -8,7 +8,6 @@ from typing import NamedTuple
 
 import jax
 import jax.numpy as jnp
-from blackjax.mcmc.proposal import safe_energy_diff, static_binomial_sampling
 from jax.scipy.special import logsumexp
 from jax.scipy.stats import norm
 
@@ -133,6 +132,9 @@ def independence_step(key, value, *, logdensity, proposal: ModeProposal):
     separable targets once as vectors, then vmap only the native accept/reject
     primitive; do not replicate the whole observation graph for every block.
     """
+    # Importing BlackJAX selects a device, so defer it until the transition is used.
+    from blackjax.mcmc.proposal import safe_energy_diff, static_binomial_sampling
+
     sample_key, accept_key = jax.random.split(key)
     value = jnp.asarray(value, dtype=proposal.centers.dtype)
     candidate = proposal.sample(sample_key)

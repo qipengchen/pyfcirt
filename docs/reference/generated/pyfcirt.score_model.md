@@ -4,7 +4,9 @@
 .. autofunction:: pyfcirt.score_model
 ```
 
-Build an independent scoring model without estimating it.
+Build an independent scoring model without estimating it. Calling
+`fc.score_model(reference, new_responses)` is equivalent to
+`reference.score_model(new_responses)`.
 
 ## Parameters
 

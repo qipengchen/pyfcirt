@@ -28,6 +28,7 @@ from pyfcirt.models.population import MARGINAL_CORRELATION, PopulationFactory
 from pyfcirt.models.priors import prior_coordinates
 
 if TYPE_CHECKING:
+    from pyfcirt.data.encoding import PreparedBatch
     from pyfcirt.data.prepare import PreparedData
     from pyfcirt.scoring.approximation import PosteriorApproximation
 
@@ -39,7 +40,7 @@ class ModelGraph:
     model: pm.Model
     prepared: PreparedData
     parameters: dict[str, TensorVariable]
-    responses: tuple[ResponseBinding, ...] = ()
+    responses: tuple[ResponseBinding[PreparedBatch], ...] = ()
     sampling_outputs: frozenset[str] = frozenset()
     _forward: bool = field(default=False, repr=False)
     _calibration_graph: tuple[pm.Model, dict[str, TensorVariable]] | None = field(

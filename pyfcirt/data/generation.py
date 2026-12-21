@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from numbers import Integral
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 import numpy as np
 import pandas as pd
 import xarray as xr
 
+from pyfcirt.common.validation import identifier
 from pyfcirt.data.design import model_declaration
 from pyfcirt.data.encoding import generated_rows
 from pyfcirt.data.inputs import FCInput, ResponseTable
@@ -18,12 +19,17 @@ from pyfcirt.data.regressions import replay_predictors
 from pyfcirt.data.responses import normalize_indexed_administration
 from pyfcirt.data.validation import calibration_values
 
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
+
+class _PreparedView(Protocol):
+    @property
+    def prepared(self) -> PreparedData: ...
 
 
 def generation_schedule(
-    model: Model, person_ids: Sequence[str | int], *, person_data: pd.DataFrame | None = None
+    model: _PreparedView,
+    person_ids: Sequence[str | int],
+    *,
+    person_data: pd.DataFrame | None = None,
 ) -> xr.Dataset:
     """Return complete unobserved events and frozen population inputs for new people.
 
@@ -40,8 +46,6 @@ def generation_schedule(
         TypeError: Person IDs or predictor inputs have invalid types.
         ValueError: IDs are empty or duplicated, or required predictors cannot be aligned.
     """
-    from pyfcirt.common.validation import identifier
-
     if isinstance(person_ids, (str, bytes)):
         raise TypeError("person_ids must be a sequence of string or integer labels")
     people = tuple(identifier(person, "person_ids") for person in person_ids)
@@ -83,7 +87,7 @@ def generation_schedule(
         ),
     )
     if effects:
-        schedule.attrs["calibration_identity"] = model.prepared.calibration_identity
+        schedule.attrs["calibration_identity"] = prepared.calibration_identity
     for regression in plan.person_effect_regressions:
         term = f"{regression.name}_term"
         schedule = schedule.assign_coords({term: regression.design.term.values.copy()})

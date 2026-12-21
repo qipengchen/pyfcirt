@@ -15,6 +15,7 @@ import pymc as pm
 from pytensor.tensor.variable import TensorVariable
 
 from pyfcirt.common.validation import require_frame
+from pyfcirt.covariates import spike_slab
 
 
 def _is_positive_real(value):
@@ -446,9 +447,7 @@ def dif_declarations(
         elif laplace and "b" in settings:
             regression_options = {"priors": {"common": pm.Laplace.dist(mu=0, b=settings["b"])}}
         elif name == "spike_and_slab":
-            from pyfcirt.covariates.spike_slab import spike_and_slab
-
-            template = spike_and_slab(settings["inclusion_prob"], settings["slab_sd"])
+            template = spike_slab.spike_and_slab(settings["inclusion_prob"], settings["slab_sd"])
             regression_options = {"priors": {"common": template}}
         elif name == "hierarchical":
             regression_options = settings

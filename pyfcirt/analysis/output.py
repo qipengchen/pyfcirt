@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Hashable, Mapping, Sequence
-from typing import TYPE_CHECKING
 
 import numpy as np
 import pandas as pd
@@ -12,9 +11,7 @@ import xarray as xr
 
 from pyfcirt.analysis import labels, samples
 from pyfcirt.data.design import select_units
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
+from pyfcirt.runtime import RuntimeOwner
 
 
 def _integer_labels(values):
@@ -52,7 +49,7 @@ def draw_labels(coordinate: xr.DataArray, *, format_names: bool = False) -> np.n
 
 
 def select_posterior_draws(
-    model: Model, variables: Sequence[str] | None, coords: Mapping[str, Sequence[Hashable]]
+    model: RuntimeOwner, variables: Sequence[str] | None, coords: Mapping[str, Sequence[Hashable]]
 ) -> xr.Dataset:
     """Select labelled posterior entries for clients that materialize draws."""
     posterior = samples.posterior_samples(model.idata)

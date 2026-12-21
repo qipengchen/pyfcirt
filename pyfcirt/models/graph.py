@@ -6,7 +6,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from functools import partial, wraps
 from math import lgamma
-from typing import TYPE_CHECKING
 
 import jax
 import numpy as np
@@ -18,7 +17,7 @@ from pymc.logprob.transforms import IntervalTransform, LogTransform
 from pytensor import config, wrap_jax
 from pytensor.tensor.variable import TensorVariable
 
-from pyfcirt.covariates.model import apply_person_effects, bind_dif_coefficient
+from pyfcirt.covariates.effects import apply_person_effects, bind_dif_coefficient
 from pyfcirt.models.categorical import StableCategorical
 from pyfcirt.models.priors import (
     bind_prior,
@@ -28,19 +27,16 @@ from pyfcirt.models.priors import (
     scalar_prior_bounds,
 )
 
-if TYPE_CHECKING:
-    from pyfcirt.data.encoding import PreparedBatch
-
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class ResponseBinding:
+class ResponseBinding[Batch]:
     """Bind the response law and the observation registered in this model view.
 
     The distribution is the native marginal response RV. Augmented fitting
     retains its contrast and membership RVs separately in `augmentation`.
     """
 
-    batch: PreparedBatch
+    batch: Batch
     parameters: tuple[TensorVariable, ...]
     kernel: Callable[..., jax.Array | tuple[jax.Array, jax.Array]]
     distribution: TensorVariable

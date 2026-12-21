@@ -11,6 +11,17 @@ from numpy.testing import assert_allclose
 from pyfcirt.runtime import model_runtime
 
 
+@pytest.fixture(autouse=True)
+def forbid_gtum_sampling(monkeypatch):
+    """Stop before adaptation even if a call bypasses a test's sample_task replacement."""
+    from pyfcirt.inference import runner
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("GTUM sampling is forbidden in ordinary tests")
+
+    monkeypatch.setattr(runner, "warmup", forbidden)
+
+
 def gtum_model(*, block_effect=False, fixed_parameters=None):
     import pandas as pd
 

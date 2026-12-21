@@ -18,12 +18,12 @@ from pyfcirt.analysis.information import (
 )
 from pyfcirt.analysis.samples import APPROXIMATE_METHODS, inference_method, posterior_samples
 from pyfcirt.common.validation import has_labelled_axes, identifier, validate_seed
-from pyfcirt.runtime import model_runtime
+from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 if TYPE_CHECKING:
     from jax import Array
 
-    from pyfcirt.model import Model
+    from pyfcirt.data.encoding import PreparedBatch
     from pyfcirt.models.graph import ResponseBinding
 
 _SOURCE_FIELDS = (
@@ -102,7 +102,9 @@ def empirical_reliability(
     )
 
 
-def reliability(model: Model, *, method="ratio", person_ids: Sequence | None = None) -> xr.Dataset:
+def reliability(
+    model: RuntimeOwner, *, method="ratio", person_ids: Sequence | None = None
+) -> xr.Dataset:
     """Summarize genuine theta samples, including explicitly sourced approximate samples."""
     posterior = posterior_samples(model.idata)
     provenance = inference_method(model.idata)
@@ -211,7 +213,7 @@ class AnsweredForm:
     """Observed information and one aligned set of common rows for population integration."""
 
     empirical_information: Array
-    components: tuple[tuple[ResponseBinding, np.ndarray, tuple[Array, ...]], ...]
+    components: tuple[tuple[ResponseBinding[PreparedBatch], np.ndarray, tuple[Array, ...]], ...]
 
     @classmethod
     def align(cls, bindings, point, theta_hat, chunk_size) -> AnsweredForm:
@@ -306,7 +308,7 @@ def _sobol_variances(form: AnsweredForm, covariance, precision, rule: _SobolRule
 
 
 def information_reliability(
-    model: Model,
+    model: RuntimeOwner,
     *,
     draw=None,
     points=4096,

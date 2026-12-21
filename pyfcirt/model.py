@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Hashable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, Self
 
 import jax
@@ -38,11 +38,122 @@ from pyfcirt.scoring import scoring
 
 if TYPE_CHECKING:
     import pandas as pd
+    from numpy.typing import ArrayLike
     from pymc.util import RandomState
     from pytensor.tensor.variable import TensorVariable
 
-    from pyfcirt.analysis.dif import DIFContrasts, DIFProfile
     from pyfcirt.covariates.specification import Regression, RegressionOptions
+    from pyfcirt.models.specification import MeasurementSpec
+
+
+def score_model(
+    reference: Model,
+    new_responses,
+    *,
+    format: str | None = None,
+    person_data: pd.DataFrame | None = None,
+    administration=None,
+    parameters: xr.Dataset | None = None,
+    calibration="point",
+    approximation=None,
+) -> Model:
+    """Construct an independent scoring graph without running an estimator.
+
+    Point mode uses explicit parameters, an existing fixed snapshot, or final
+    posterior means, in that order. Posterior mode supplies calibration priors
+    estimated from the reference posterior by default.
+    """
+    prepared, incoming = scoring.prepare_scoring_model(
+        reference,
+        new_responses,
+        format=format,
+        person_data=person_data,
+        administration=administration,
+        parameters=parameters,
+        calibration=calibration,
+        approximation=approximation,
+    )
+    return Model(prepared, _approximation=incoming)
+
+
+def score(
+    model: Model,
+    new_responses,
+    *,
+    format: str | None = None,
+    person_data=None,
+    administration=None,
+    parameters: xr.Dataset | None = None,
+    calibration="point",
+    approximation=None,
+    var_names=None,
+    **sample_kwargs,
+) -> Model:
+    """Fit new abilities with native sampling and the selected calibration law.
+
+    Both modes call Model.fit. Posterior mode uses the feedback target: the new
+    responses can update shared calibration quantities. It is not an equal-weight
+    average of separately normalized conditional scoring posteriors.
+    """
+    scored = score_model(
+        model,
+        new_responses,
+        format=format,
+        person_data=person_data,
+        administration=administration,
+        parameters=parameters,
+        calibration=calibration,
+        approximation=approximation,
+    )
+    scored.fit(var_names=var_names, **sample_kwargs)
+    return scored
+
+
+def simulate(
+    model: Model | MeasurementSpec | str | None = None,
+    *,
+    source: Literal["prior", "posterior", "fixed"] = "prior",
+    parameters: xr.Dataset | Mapping[str, ArrayLike] | None = None,
+    draw: tuple[Hashable, Hashable] | None = None,
+    administration: xr.Dataset | None = None,
+    random_seed: int | None = None,
+    n_persons: int | None = None,
+    n_traits: int | None = None,
+    n_blocks: int | None = None,
+    block_size: int | None = None,
+    response_format: Literal["rank", "pick", "mole"] | None = None,
+) -> Model:
+    """Generate one real response draw and return an independent, unfitted Model.
+
+    Without a prepared model, generate a balanced forced-choice design and
+    simulate from its priors. Posterior generation selects one actual joint
+    sample. Fixed generation accepts a labelled parameter point or a mapping
+    of canonical parameter names to arrays. Existing people retain that point's
+    theta and individual effects. An explicit generation_schedule declares a
+    fresh population draw: only global parameters are fixed, and the same
+    population graph draws new theta and required person effects.
+
+    Without a schedule, existing administration and recorded nonresponse rows remain.
+    TIRT/GTUM produce explicit comparisons, with no joint ranking interpretation.
+    Truth is stored under parameters/generation, never as a posterior or as the
+    fixed conditions of the returned model. No posterior MCMC is performed.
+    """
+    prepared, truth = simulation.generate_simulation(
+        model,
+        source=source,
+        parameters=parameters,
+        draw=draw,
+        administration=administration,
+        random_seed=random_seed,
+        n_persons=n_persons,
+        n_traits=n_traits,
+        n_blocks=n_blocks,
+        block_size=block_size,
+        response_format=response_format,
+    )
+    result = Model(prepared)
+    result._runtime.publish_outputs({"parameters/generation": truth})
+    return result
 
 
 class Model(RuntimeOwner):
@@ -319,34 +430,6 @@ class Model(RuntimeOwner):
             dif_options=dif_options,
         )
 
-    def dif_summary(
-        self,
-        contrasts: DIFContrasts | None = None,
-        *,
-        at: DIFProfile | None = None,
-        prob: float = 0.95,
-        significant_only: bool = False,
-        bayes_factor: bool = False,
-        prior_draws: int = 4000,
-        random_seed: int | None = None,
-    ) -> pd.DataFrame:
-        """Summarize posterior profile contrasts on the measurement scale.
-
-        Request ``bayes_factor=True`` for per-parameter evidence against zero
-        for eligible TIRT terms. See the DIF reference for contrast and profile
-        options.
-        """
-        return dif.summarize_dif(
-            self,
-            contrasts=contrasts,
-            at=at,
-            prob=prob,
-            significant_only=significant_only,
-            bayes_factor=bayes_factor,
-            prior_draws=prior_draws,
-            random_seed=random_seed,
-        )
-
     def set_priors(self, priors: Mapping[str, TensorVariable]) -> None:
         """Replace selected ordinary priors or baseline regressions.
 
@@ -359,6 +442,7 @@ class Model(RuntimeOwner):
     data_coverage = observed.data_coverage
     response_data = observed.response_data
     coef = coefficients.coef
+    dif_summary = dif.summarize_dif
     summary = description.model_summary
     trait_summary = traits.trait_summary
     parameter_point = parameter_point
@@ -371,10 +455,10 @@ class Model(RuntimeOwner):
     information = information.information
     reliability = reliability.reliability
     generation_schedule = generation.generation_schedule
-    simulate = simulation.simulate
+    simulate = simulate
     posterior_approximation = scoring.posterior_approximation
-    score_model = scoring.score_model
-    score = scoring.score
+    score_model = score_model
+    score = score
 
     def fit(
         self,

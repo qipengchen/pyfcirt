@@ -13,6 +13,7 @@ from jax.scipy.special import polygamma
 from rich.progress import track
 
 from pyfcirt.analysis.inputs import read_parameter_point, sample_source
+from pyfcirt.data.validation import constrain_parameter_point, validate_parameters
 from pyfcirt.runtime import model_runtime
 
 FISHER_BATCH_SIZE = 64
@@ -143,8 +144,6 @@ def _aggregate_information(matrices, person, unit, *, n_persons, n_units):
 
 
 def parameter_point_for_information(model, runtime, parameters, draw, theta, *, mcmc=False):
-    from pyfcirt.data.validation import constrain_parameter_point, validate_parameters
-
     if parameters is not None and draw is not None:
         raise ValueError("parameters and draw are mutually exclusive")
     if parameters is None:

@@ -30,6 +30,24 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
   stopifnot(nrow(view$yrep) == 3L, ncol(view$yrep) == length(view$y),
             nrow(view$samples) == 3L, length(view$response_support) > 0L)
 
+  round_trip <- function(source) {
+    path <- tempfile(fileext = ".nc")
+    on.exit(unlink(path))
+    save_results(source, path)
+    restored <- prepare_calibration()
+    stopifnot(identical(restored$attach_samples(path), restored))
+    restored
+  }
+
+  # Supply the labelled prior arrays as a persistence fixture, leaving m unfitted.
+  xr <- reticulate::import("xarray", convert = FALSE)
+  supplied <- prepare_calibration()
+  arrays <- reticulate::py_get_item(prior, "prior")$to_dataset()
+  supplied$attach_samples(xr$DataTree$from_dict(list(posterior = arrays)))
+  restored <- round_trip(supplied)
+  stopifnot(identical(as_draws(supplied, variables = c("loading", "theta")),
+                      as_draws(restored, variables = c("loading", "theta"))))
+
   if (identical(Sys.getenv("PYFCIRT_R_SAMPLE"), "true")) {
     sample_args <- list(draws = 40L, tune = 40L, chains = 2L, progressbar = FALSE,
                         nuts_sampler = "numpyro", nuts = list(chain_method = "vectorized"))
@@ -47,13 +65,9 @@ if (identical(Sys.getenv("PYFCIRT_R_INTEGRATION"), "true")) {
     logs <- m$log_likelihood(store = FALSE, progressbar = FALSE)
     stopifnot(is.finite(waic(logs)$WAIC), is.finite(dic(logs)$DIC))
 
-    path <- tempfile(fileext = ".nc")
-    save_results(m, path)
-    restored <- prepare_calibration()
-    restored$attach_samples(path)
+    restored <- round_trip(m)
     stopifnot(identical(as_draws(m, variables = "loading"),
                         as_draws(restored, variables = "loading")))
-    unlink(path)
 
     scored <- do.call(restored$score, c(list(new_responses = answers[is_new, ],
                                              format = example$format, random_seed = 44L),

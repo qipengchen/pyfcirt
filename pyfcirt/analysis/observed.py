@@ -20,14 +20,14 @@ from pyfcirt.analysis.labels import (
 from pyfcirt.common.validation import identifiers
 from pyfcirt.data.design import select_units
 from pyfcirt.data.encoding import ResponseEncoding, observed_response_view
+from pyfcirt.runtime import RuntimeOwner
 
 if TYPE_CHECKING:
     from pyfcirt.data.prepare import PreparedData
-    from pyfcirt.model import Model
 
 
 def data_coverage(
-    data: Model | PreparedData,
+    data: RuntimeOwner | PreparedData,
     *,
     by: Literal["model", "block", "item"] = "model",
     details: bool = False,
@@ -110,7 +110,7 @@ _RESPONSE_RESERVED_COLUMNS = {"category", "count", "n_valid", "proportion", *_RE
 
 
 def response_data(
-    data: Model | PreparedData,
+    data: RuntimeOwner | PreparedData,
     *,
     blocks: Sequence[str | int] | np.ndarray | None = None,
     items: Sequence[str | int] | np.ndarray | None = None,

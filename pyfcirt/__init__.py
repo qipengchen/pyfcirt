@@ -39,7 +39,7 @@ from pyfcirt.data import (
     load_example,
 )
 from pyfcirt.inference import sample_gtum
-from pyfcirt.model import Model
+from pyfcirt.model import Model, score, score_model, simulate
 from pyfcirt.models import (
     GGUM,
     GPCM,
@@ -54,9 +54,7 @@ from pyfcirt.models import (
     TwoPLRank,
 )
 from pyfcirt.plotting import plot_ppp, plot_response_distribution, plot_ridge
-from pyfcirt.scoring import score, score_model
 from pyfcirt.scoring.approximation import PosteriorApproximation
-from pyfcirt.simulation import simulate
 
 __version__ = _distribution_version("pyfcirt")
 

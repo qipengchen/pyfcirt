@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal
+from typing import Literal
 
 import jax
 import jax.numpy as jnp
@@ -12,12 +12,9 @@ import xarray as xr
 from pyfcirt.analysis.inputs import summary_source
 from pyfcirt.analysis.samples import SAMPLE_AXES, SampleSource, fixed_entries, require_mcmc
 from pyfcirt.analysis.summary import SummarySpec
-from pyfcirt.covariates.model import indexed_mean
+from pyfcirt.covariates.effects import indexed_mean
 from pyfcirt.models.population import PopulationFactory
-from pyfcirt.runtime import model_runtime
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
+from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 
 def _fixed_moments(prepared, nodes, selected):
@@ -234,7 +231,7 @@ def _summarize_moments(spec: SummarySpec, selectors, fixed_values, draws):
 
 
 def trait_summary(
-    data: Model,
+    data: RuntimeOwner,
     *,
     idata: xr.DataTree | None = None,
     by_group: bool = False,

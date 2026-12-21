@@ -10,14 +10,14 @@ import numpy as np
 import pymc as pm
 import pytensor.tensor as pt
 
+from pyfcirt.inference import conditional_mode, runner, task
+from pyfcirt.models.specification import GTUM
 from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 
 def _require_gtum(bindings) -> None:
     """Check the actual supported target without rebuilding a comparison model."""
     from pytensor.graph.traversal import ancestors
-
-    from pyfcirt.models.specification import GTUM
 
     prepared, model = bindings.prepared, bindings.model
     if any(
@@ -74,8 +74,6 @@ def _trait_slots(bindings):
 
 def _conditional_task(bindings):
     """Get person factors and proposal bounds from the already declared native laws."""
-    from pyfcirt.inference.task import TaskGraph
-
     model = bindings.model
     theta = bindings.parameters["theta"]
     count = len(bindings.prepared.cohort.people)
@@ -91,7 +89,7 @@ def _conditional_task(bindings):
         # proposal bound only; the actual target remains the native log density.
         index = (batch.person[:, None] * traits + batch.trait).ravel()
         bound = pt.inc_subtensor(bound[index], pt.abs(response.parameters[0]).ravel())
-    return TaskGraph.from_model(
+    return task.TaskGraph.from_model(
         model,
         extra_outputs={
             "__mode_person_logp": person_logp,
@@ -102,8 +100,6 @@ def _conditional_task(bindings):
 
 def _mode_update(graph, bindings):
     """Supply verified GTUM geometry; generic proposal/MH code knows no model names."""
-    from pyfcirt.inference.conditional_mode import ModeProposal, independence_step
-
     slots, present = _trait_slots(bindings)
     theta_name = graph.model.rvs_to_values[graph.model[bindings.parameters["theta"].name]].name
     location_name = bindings.parameters["location"].name
@@ -140,14 +136,14 @@ def _mode_update(graph, bindings):
                 updated = {**position, theta_name: base_theta.at[:, trait].set(value)}
                 return person_logp(updated)[0]
 
-            proposal = ModeProposal.from_target(
+            proposal = conditional_mode.ModeProposal.from_target(
                 target,
                 breakpoints=knots,
                 search_bounds=(mu - radius, mu + radius),
                 tail_location=mu,
                 tail_scale=1 / jnp.sqrt(q),
             )
-            value, info = independence_step(
+            value, info = conditional_mode.independence_step(
                 key, theta[:, trait], logdensity=target, proposal=proposal
             )
             return theta.at[:, trait].set(value), info
@@ -168,7 +164,7 @@ def _mode_update(graph, bindings):
 
 
 def sample_gtum(
-    model,
+    model: RuntimeOwner,
     *,
     draws=1000,
     tune=1000,
@@ -191,8 +187,6 @@ def sample_gtum(
     ModeProposal and sample_task directly with their own validated geometry.
     Warmup is ordinary full-parameter NUTS; extra moves adapt nothing.
     """
-    from pyfcirt.inference.runner import sample_task
-
     if not isinstance(model, RuntimeOwner):
         raise TypeError("sample_gtum requires a Model")
     if not isinstance(compute_convergence_checks, bool):
@@ -205,7 +199,7 @@ def sample_gtum(
     _require_gtum(bindings)
     selected = runtime.final_sampling_names(var_names)
     graph = _conditional_task(bindings)
-    sampled, metadata = sample_task(
+    sampled, metadata = runner.sample_task(
         graph,
         draws=draws,
         tune=tune,

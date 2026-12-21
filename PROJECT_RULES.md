@@ -24,7 +24,10 @@ changing a boundary. Update this map in the same change when responsibilities mo
 - `pyfcirt/__init__.py` exposes the public interface; it is not a second execution
   path. Subpackage initialization files provide package documentation/exports.
 - `pyfcirt/model.py` owns pending Model declarations, the public configuration
-  interface and native fit orchestration.
+  interface, native fit orchestration and construction of independent Models.
+  Its `score_model`, `score` and `simulate` functions also serve as Model methods.
+  They consume complete scoring or simulation candidates, fit the scoring result
+  when requested and publish generation truth through the result's runtime.
 - `pyfcirt/runtime.py` owns each model's prepared state, respondent snapshot,
   lazy graph lifetime, calibration mode and verified incoming history, sample
   attachment and atomic configuration/result replacement. Consumers use `model_runtime(model)`
@@ -33,8 +36,8 @@ changing a boundary. Update this map in the same change when responsibilities mo
   can access the graph of a restored scoring round independently of prior
   execution, which requires the original runtime approximation.
 - `pyfcirt/config.py` owns process device/precision configuration through native APIs.
-- `pyfcirt/simulation.py` generates responses and records generation truth using
-  the existing measurement distributions and prepared schedules.
+- `pyfcirt/simulation.py` uses the existing measurement distributions and prepared
+  schedules to return prepared responses and validated generation truth.
 - `pyfcirt/plotting.py` displays existing responses/checks/posteriors, reusing
   native plotting facilities; it does not fit models or invent probability laws.
 
@@ -94,6 +97,7 @@ results atomically.
 - `pyfcirt/models/graph.py` owns canonical final parameter construction, keyed loading,
   likelihood gathers and native observation registration. Its categorical and Beta response
   builder binds the same model kernel arguments for inference and information.
+  Response bindings retain the supplied batch, whose concrete type is specified at assembly.
 - `pyfcirt/models/assembly.py` composes one native ModelGraph from prepared bindings.
   It owns native calibration interventions, retained and reported graph outputs, the evaluation
   clone, response-expression rebinding, bounded deterministic point compilation
@@ -125,6 +129,8 @@ results atomically.
 - `pyfcirt/covariates/pairwise.py` owns the normalized pairwise group prior and its RNG.
 - `pyfcirt/covariates/spike_slab.py` owns the point-zero prior declaration and its native
   indicator and slab nodes.
+- `pyfcirt/covariates/effects.py` binds DIF coefficients and applies indexed means,
+  coefficient scaling and respondent offsets for native graphs and analysis.
 - `pyfcirt/covariates/model.py` creates each prepared regression's mean/scale expressions
   once, then routes them to target nodes. It does not refit feature encoders.
 
@@ -156,8 +162,9 @@ results atomically.
 - `pyfcirt/analysis/coefficients.py` selects canonical measurement and regression
   entries, summarizes each once and associates them with their usage and context.
 - `pyfcirt/analysis/description.py` renders text descriptions of the prepared model and priors.
-- `pyfcirt/analysis/dif.py` contrasts respondent profiles using the fitted regression encoders
-  and posterior measurement parameters.
+- `pyfcirt/analysis/dif.py` owns the signature and computation of `summarize_dif`,
+  bound directly as `Model.dif_summary`. It contrasts respondent profiles using
+  the fitted regression encoders and posterior measurement parameters.
 - `pyfcirt/analysis/traits.py` summarizes final population/trait moments with current-person
   and group context; it does not re-estimate model parameters.
 - `pyfcirt/analysis/checks.py` computes Pearson PPP and residual discrepancies from the
@@ -175,10 +182,10 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
 
 ### Scoring, shared support and specialized inference
 
-- `pyfcirt/scoring/scoring.py` coordinates runtime posterior approximation and
-  independent point or posterior scoring models. It supplies remaining native
-  RV means for the fixed complement and passes Model-verified respondent exclusions
-  to data preparation. It reuses prior binding and ordinary Model.fit.
+- `pyfcirt/scoring/scoring.py` coordinates posterior approximation and selects
+  point or posterior calibration. It supplies native RV means for the fixed
+  complement, passes runtime-verified respondent exclusions to preparation
+  and returns prepared scoring data with the optional incoming approximation.
 - `pyfcirt/common/validation.py` owns shared identifier, frame and random seed validation
   and precision-aware comparison of fixed values.
 - `pyfcirt/scoring/approximation.py` fits per-kind densities in PyMC's
@@ -189,7 +196,8 @@ projection, not a serialized live graph, prior operator or Formulae encoder.
 - `pyfcirt/inference/runner.py` runs those tasks and converts native outputs; publication
   policy remains with the common result owner.
 - `pyfcirt/inference/gtum.py` supplies the specialized experimental GTUM applicability and
-  proposal geometry. Ordinary model estimation remains in Model.fit/native PyMC.
+  proposal geometry. It calls the shared runner and publishes samples through
+  the same runtime as ordinary Model.fit/native PyMC.
 
 ### Supporting project areas
 

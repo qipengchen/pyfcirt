@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Hashable, Mapping
 from secrets import randbits
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING
 
 import jax
 import jax.numpy as jnp
@@ -23,45 +23,29 @@ from pyfcirt.data.generation import (
 )
 from pyfcirt.data.validation import validate_parameters
 from pyfcirt.models.assembly import ModelGraph
-from pyfcirt.runtime import model_runtime
+from pyfcirt.runtime import RuntimeOwner, model_runtime
 
 if TYPE_CHECKING:
-    from pyfcirt.model import Model
+    from pyfcirt.data.prepare import PreparedData
     from pyfcirt.models.specification import MeasurementSpec
 
 
-def simulate(
-    model: Model | MeasurementSpec | str | None = None,
+def generate_simulation(
+    model: RuntimeOwner | MeasurementSpec | str | None,
     *,
-    source: Literal["prior", "posterior", "fixed"] = "prior",
-    parameters: xr.Dataset | Mapping[str, ArrayLike] | None = None,
-    draw: tuple[Hashable, Hashable] | None = None,
-    administration: xr.Dataset | None = None,
-    random_seed: int | None = None,
-    n_persons: int | None = None,
-    n_traits: int | None = None,
-    n_blocks: int | None = None,
-    block_size: int | None = None,
-    response_format: Literal["rank", "pick", "mole"] | None = None,
-) -> Model:
-    """Generate one real response draw and return an independent, unfitted Model.
-
-    Without a prepared model, generate a balanced forced-choice design and
-    simulate from its priors. Posterior generation selects one actual joint
-    sample. Fixed generation accepts a labelled parameter point or a mapping
-    of canonical parameter names to arrays. Existing people retain that point's
-    theta and individual effects. An explicit generation_schedule declares a
-    fresh population draw: only global parameters are fixed, and the same
-    population graph draws new theta and required person effects.
-
-    Without a schedule, existing administration and recorded nonresponse rows remain.
-    TIRT/GTUM produce explicit comparisons, with no joint ranking interpretation.
-    Truth is stored under parameters/generation, never as a posterior or as the
-    fixed conditions of the returned model. No posterior MCMC is performed.
-    """
-    from pyfcirt.model import Model
-
-    automatic = not isinstance(model, Model)
+    source: str,
+    parameters: xr.Dataset | Mapping[str, ArrayLike] | None,
+    draw: tuple[Hashable, Hashable] | None,
+    administration: xr.Dataset | None,
+    random_seed: int | None,
+    n_persons: int | None,
+    n_traits: int | None,
+    n_blocks: int | None,
+    block_size: int | None,
+    response_format: str | None,
+) -> tuple[PreparedData, xr.Dataset]:
+    """Return prepared generated responses and their validated joint parameter draw."""
+    automatic = not isinstance(model, RuntimeOwner)
     if source not in {"prior", "posterior", "fixed"}:
         raise ValueError("source must be prior, posterior or fixed")
     if (source == "fixed") != (parameters is not None):
@@ -152,9 +136,7 @@ def simulate(
         else "same people",
         "response_law": "native measurement events; TIRT/GTUM are comparisons, not joint rankings",
     }
-    result = Model(state)
-    model_runtime(result).publish_outputs({"parameters/generation": truth})
-    return result
+    return state, truth
 
 
 def _generation_point(model, runtime, source, parameters, draw, selection, *, existing_people):

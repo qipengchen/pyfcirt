@@ -5,6 +5,9 @@
 ```
 
 Simulate one dataset from a declared or calibrated measurement model.
+Use `fc.simulate()` for an automatic design. With a prepared model,
+`fc.simulate(model)` and `model.simulate()` use the same design and return
+an independent model containing the generated responses.
 
 ## Parameters
 

@@ -3,23 +3,19 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import TYPE_CHECKING
 
 import pandas as pd
 import xarray as xr
 
 from pyfcirt.analysis.inputs import read_parameter_point, sample_source
-from pyfcirt.data.prepare import Calibration, IncomingEvidence, prepare_scoring
+from pyfcirt.data.prepare import Calibration, IncomingEvidence, PreparedData, prepare_scoring
 from pyfcirt.models.assembly import ModelGraph
-from pyfcirt.runtime import POSTERIOR_CALIBRATION, model_runtime
+from pyfcirt.runtime import POSTERIOR_CALIBRATION, RuntimeOwner, model_runtime
 from pyfcirt.scoring.approximation import PosteriorApproximation
-
-if TYPE_CHECKING:
-    from pyfcirt.model import Model
 
 
 def posterior_approximation(
-    model: Model,
+    model: RuntimeOwner,
     *,
     var_names=None,
     joint: bool | None = None,
@@ -97,26 +93,19 @@ def posterior_approximation(
     )
 
 
-def score_model(
-    reference: Model,
+def prepare_scoring_model(
+    reference: RuntimeOwner,
     new_responses,
     *,
-    format: str | None = None,
-    person_data: pd.DataFrame | None = None,
-    administration=None,
-    parameters: xr.Dataset | None = None,
-    calibration="point",
-    approximation=None,
-) -> Model:
-    """Construct an independent scoring graph without running an estimator.
-
-    Point mode uses explicit parameters, an existing fixed snapshot, or final
-    posterior means, in that order. Posterior mode supplies calibration priors
-    estimated from the reference posterior by default.
-    """
-    from pyfcirt.model import Model
-
-    if not isinstance(reference, Model):
+    format: str | None,
+    person_data: pd.DataFrame | None,
+    administration,
+    parameters: xr.Dataset | None,
+    calibration: str,
+    approximation: PosteriorApproximation | None,
+) -> tuple[PreparedData, PosteriorApproximation | None]:
+    """Resolve the calibration law and prepare the new cohort for independent scoring."""
+    if not isinstance(reference, RuntimeOwner):
         raise TypeError("The scoring reference must be a Model")
     excluded_people = frozenset()
     if calibration == "point":
@@ -139,7 +128,7 @@ def score_model(
         if parameters is not None:
             raise ValueError("parameters cannot be supplied with posterior calibration")
         if approximation is None:
-            approximation = reference.posterior_approximation()
+            approximation = posterior_approximation(reference)
             # The fit already used this design, native coordinates and committed evidence.
             excluded_people = approximation.evidence_people
         else:
@@ -173,37 +162,4 @@ def score_model(
         person_data=person_data,
         administration=administration,
     )
-    return Model(state, _approximation=approximation)
-
-
-def score(
-    model: Model,
-    new_responses,
-    *,
-    format: str | None = None,
-    person_data=None,
-    administration=None,
-    parameters: xr.Dataset | None = None,
-    calibration="point",
-    approximation=None,
-    var_names=None,
-    **sample_kwargs,
-) -> Model:
-    """Fit new abilities with native sampling and the selected calibration law.
-
-    Both modes call Model.fit. Posterior mode uses the feedback target: the new
-    responses can update shared calibration quantities. It is not an equal-weight
-    average of separately normalized conditional scoring posteriors.
-    """
-    scored = score_model(
-        model,
-        new_responses,
-        format=format,
-        person_data=person_data,
-        administration=administration,
-        parameters=parameters,
-        calibration=calibration,
-        approximation=approximation,
-    )
-    scored.fit(var_names=var_names, **sample_kwargs)
-    return scored
+    return state, approximation

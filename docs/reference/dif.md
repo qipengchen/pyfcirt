@@ -110,6 +110,9 @@ the fitted means at those profiles. `mean`, `lower`, and `upper` summarize the
 to-minus-from difference. `detected` indicates whether the equal-tailed
 credible interval excludes zero.
 
+Call `model.dif_summary(contrasts)` or `model.dif_summary(contrasts=contrasts)`.
+Supply all other options by keyword.
+
 By default the table reports group pairs and one-unit numeric contrasts from
 each target's fitted levels and centers. Use `contrasts={"age": (20, 30)}` or
 `contrasts={"site": ("A", "B")}` to select nonmissing comparison endpoints. A crossed
